@@ -1,7 +1,8 @@
-const CACHE = 'kwikr-shell-v1';
+const CACHE = 'kwikr-shell-v2';
 const SHELL = [
   './',
   './index.html',
+  './jsqr.min.js',
   './kwikr-protocol.js',
   './kwikr-qr.js',
   './manifest.webmanifest',
