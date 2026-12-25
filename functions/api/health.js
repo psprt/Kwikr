@@ -5,8 +5,8 @@ export async function onRequestGet() {
       protocol: 'KTP/1',
       edge: true,
       surface: 'pages',
-      version: '3.0.0',
-      capabilities: { tcp: true, proxy: true, probe: true, lanTcp: false }
+      version: '3.1.0',
+      capabilities: { tcp: true, proxy: true, lanTcp: false }
     }),
     {
       status: 200,

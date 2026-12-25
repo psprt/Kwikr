@@ -800,18 +800,6 @@
       this._sendSignal(peerId, 'ktp-text', { cipher });
     }
 
-    /* Send encrypted whiteboard stroke / control event to all peers (or specific peer) */
-    async sendWhiteboardEvent(evtObj, targetPeerId = null) {
-      const targets = targetPeerId
-        ? [this.peers.get(targetPeerId)].filter(Boolean)
-        : Array.from(this.peers.values());
-      for (const peer of targets) {
-        if (!peer.aesKey) continue;
-        const cipher = await encryptJson(peer.aesKey, evtObj);
-        this._sendSignal(peer.id, 'ktp-wb', { cipher });
-      }
-    }
-
     async sendHandoff(obj, targetPeerId = null) {
       const targets = targetPeerId
         ? [this.peers.get(targetPeerId)].filter(Boolean)
@@ -820,17 +808,6 @@
         if (!peer.aesKey) continue;
         const cipher = await encryptJson(peer.aesKey, Object.assign({ ts: Date.now() }, obj));
         this._sendSignal(peer.id, 'ktp-handoff', { cipher });
-      }
-    }
-
-    async sendNoteSync(obj, targetPeerId = null) {
-      const targets = targetPeerId
-        ? [this.peers.get(targetPeerId)].filter(Boolean)
-        : Array.from(this.peers.values());
-      for (const peer of targets) {
-        if (!peer.aesKey) continue;
-        const cipher = await encryptJson(peer.aesKey, Object.assign({ ts: Date.now() }, obj));
-        this._sendSignal(peer.id, 'ktp-note', { cipher });
       }
     }
 
@@ -1005,26 +982,10 @@
         return;
       }
 
-      if (kind === 'ktp-wb') {
-        try {
-          const evt = await decryptJson(peer.aesKey, payload.cipher);
-          this._emit('wb-event', { peerId: peer.id, peerName: peer.name, evt });
-        } catch (_) {}
-        return;
-      }
-
       if (kind === 'ktp-handoff') {
         try {
           const item = await decryptJson(peer.aesKey, payload.cipher);
           this._emit('handoff-recv', { peerId: peer.id, peerName: peer.name, sas: peer.sas, item });
-        } catch (_) {}
-        return;
-      }
-
-      if (kind === 'ktp-note') {
-        try {
-          const note = await decryptJson(peer.aesKey, payload.cipher);
-          this._emit('note-sync', { peerId: peer.id, peerName: peer.name, note });
         } catch (_) {}
         return;
       }
