@@ -812,71 +812,47 @@
       padding: 11px 16px;
     }
     .handoff-banner.active { display: flex; }
-    .notes-split {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 12px;
-      min-height: 390px;
-    }
-    .notes-editor {
-      width: 100%;
-      min-height: 380px;
-      border-radius: 12px;
-      border: 1px solid var(--line-strong);
-      background: var(--surface);
+    /* Streamlined Kwikr v3.1 Drop Overlay & Peer Pinning */
+    .drop-overlay {
+      position: fixed;
+      inset: 14px;
+      z-index: 190;
+      border-radius: 22px;
+      border: 2.5px dashed var(--accent);
+      background: rgba(2, 132, 199, 0.14);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      gap: 10px;
       color: var(--ink);
-      padding: 12px;
-      font-family: var(--mono);
-      font-size: 12.5px;
-      line-height: 1.65;
-      resize: vertical;
-      outline: none;
+      pointer-events: none;
     }
-    .notes-preview {
-      min-height: 380px;
-      max-height: 540px;
-      overflow: auto;
-      border-radius: 12px;
+    .drop-overlay.show { display: flex; }
+    .pin-btn {
+      appearance: none;
       border: 1px solid var(--line);
-      background: var(--card);
-      padding: 14px 16px;
-      font-size: 14px;
-      line-height: 1.7;
+      background: transparent;
+      color: var(--muted);
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      font-size: 13px;
+      flex-shrink: 0;
     }
-    .notes-preview h1, .notes-preview h2, .notes-preview h3 { margin: 0.4em 0 0.5em; }
-    .notes-preview .math-inline, .notes-preview .math-display {
-      font-family: "STIX Two Text", "Cambria Math", "Times New Roman", Georgia, serif;
-    }
-    .notes-preview .math-display {
-      text-align: center; font-size: 1.22em; margin: 12px 0; padding: 12px;
-      background: var(--surface); border-radius: 10px; border: 1px solid var(--line);
-    }
-    .notes-preview .math-it { font-style: italic; }
-    .notes-preview .math-rm { font-style: normal; }
-    .notes-preview .math-frac {
-      display: inline-flex; flex-direction: column; align-items: center;
-      vertical-align: middle; margin: 0 3px; line-height: 1.1;
-    }
-    .notes-preview .math-num { border-bottom: 1px solid currentColor; padding: 0 3px; }
-    .notes-preview .math-den { padding: 0 3px; }
-    .notes-preview .math-sqrt { display: inline-flex; align-items: center; }
-    .notes-preview .math-radicand { border-top: 1px solid currentColor; padding: 0 2px; }
-    .notes-preview .md-pre { background: #0B0E14; color: #E2E8F0; padding: 12px; border-radius: 10px; overflow: auto; font-size: 12px; }
-    .notes-preview .md-code { background: var(--surface); padding: 1px 5px; border-radius: 5px; font-family: var(--mono); font-size: 0.9em; }
-    .notes-preview blockquote { border-left: 3px solid var(--accent); margin: 8px 0; padding: 4px 12px; color: var(--muted); }
-    .lan-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
-    .lan-card {
-      background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
-      padding: 12px; display: flex; flex-direction: column; gap: 6px;
-    }
+    .pin-btn:hover { background: var(--surface); color: var(--ink); }
+    .pin-btn.pinned { color: var(--warn); border-color: rgba(217, 119, 6, 0.4); background: var(--warn-soft); }
     .term-watch-pre {
       width: 100%; height: 340px; overflow: auto;
       background: #0B0E14; color: #E2E8F0; border-radius: 12px;
       padding: 12px; font-family: var(--mono); font-size: 12px;
       white-space: pre-wrap; word-break: break-all; margin: 0;
-    }
-    @media (max-width: 720px) {
-      .notes-split { grid-template-columns: 1fr; }
     }
 
     @media (max-width: 600px) {
@@ -1000,7 +976,7 @@
       </div>
     </section>
 
-    <!-- Workspace 6-Tab Navigation -->
+    <!-- Workspace 5-Tab Core Navigation -->
     <nav class="ws-tabs" id="ws-tabs" role="tablist">
       <button type="button" class="ws-tab active" data-tab="transfer">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3l4 4-4 4M3 7h18M7 21l-4-4 4-4M21 17H3"/></svg>
@@ -1022,18 +998,6 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
         <span>VNC</span>
       </button>
-      <button type="button" class="ws-tab" data-tab="wb">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>
-        <span data-zh>白板</span><span data-en>Board</span>
-      </button>
-      <button type="button" class="ws-tab" data-tab="notes">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
-        <span data-zh>笔记</span><span data-en>Notes</span>
-      </button>
-      <button type="button" class="ws-tab" data-tab="tools">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
-        <span data-zh>工具</span><span data-en>Tools</span>
-      </button>
     </nav>
 
     <!-- TAB 1: TRANSFER -->
@@ -1044,6 +1008,9 @@
           <span data-en>Drop folders (ZIP), Ctrl/Cmd+V paste images, resume large files</span>
         </span>
         <div class="row-wrap">
+          <button type="button" class="btn primary" id="btn-broadcast-file" style="height:32px;font-size:12px;">
+            <span data-zh>群发文件</span><span data-en>Broadcast</span>
+          </button>
           <button type="button" class="btn" id="btn-open-handoff" style="height:32px;font-size:12px;">
             <span data-zh>接力 Handoff</span><span data-en>Handoff</span>
           </button>
@@ -1073,9 +1040,14 @@
           <span class="sec-title">
             <span data-zh>传输队列</span><span data-en>Transfers</span>
           </span>
-          <button type="button" class="pill-btn" id="btn-clear-tx" style="height:26px;font-size:11px;">
-            <span data-zh>清除已完成</span><span data-en>Clear done</span>
-          </button>
+          <div class="row-wrap">
+            <button type="button" class="pill-btn primary" id="btn-zip-all-rx" style="height:26px;font-size:11px;display:none;">
+              <span data-zh>打包下载全部</span><span data-en>Download All ZIP</span>
+            </button>
+            <button type="button" class="pill-btn" id="btn-clear-tx" style="height:26px;font-size:11px;">
+              <span data-zh>清除已完成</span><span data-en>Clear done</span>
+            </button>
+          </div>
         </div>
         <div class="tx-list" id="tx-list"></div>
       </section>
@@ -1163,6 +1135,9 @@
             <button type="button" class="btn" id="btn-ssh-save-bm" style="height:28px;font-size:11.5px;">保存主机</button>
           </div>
           <div class="row-wrap">
+            <button type="button" class="btn" id="btn-ssh-clear" style="height:28px;font-size:11.5px;">清屏</button>
+            <button type="button" class="btn" id="btn-ssh-copy" style="height:28px;font-size:11.5px;">复制输出</button>
+            <button type="button" class="btn" id="btn-ssh-reconnect" style="height:28px;font-size:11.5px;">重连</button>
             <button type="button" class="btn" id="btn-ssh-bc" style="height:28px;font-size:11.5px;">广播终端</button>
             <button type="button" class="btn" id="btn-ssh-sftp" style="height:28px;font-size:11.5px;">打开 SFTP 文件</button>
           </div>
@@ -1237,137 +1212,17 @@
       </div>
     </div>
 
-    <!-- TAB 6: COLLABORATIVE WHITEBOARD -->
-    <div class="ws-view" id="view-wb">
-      <div class="panel-card">
-        <div class="wb-tools" id="wb-tools">
-          <div class="seg-inline" id="wb-tool-seg">
-            <button type="button" class="active" data-wb-tool="pen">画笔</button>
-            <button type="button" data-wb-tool="highlighter">荧光</button>
-            <button type="button" data-wb-tool="line">直线</button>
-            <button type="button" data-wb-tool="rect">矩形</button>
-            <button type="button" data-wb-tool="circle">椭圆</button>
-            <button type="button" data-wb-tool="eraser">橡皮</button>
-          </div>
-          <div class="row-wrap" id="wb-colors">
-            <button type="button" class="wb-swatch active" data-color="#0F172A" style="background:#0F172A;"></button>
-            <button type="button" class="wb-swatch" data-color="#0284C7" style="background:#0284C7;"></button>
-            <button type="button" class="wb-swatch" data-color="#059669" style="background:#059669;"></button>
-            <button type="button" class="wb-swatch" data-color="#DC2626" style="background:#DC2626;"></button>
-            <button type="button" class="wb-swatch" data-color="#D97706" style="background:#D97706;"></button>
-            <button type="button" class="wb-swatch" data-color="#7C3AED" style="background:#7C3AED;"></button>
-          </div>
-          <select class="inp" id="wb-width" style="width:74px;height:28px;font-size:11.5px;padding:0 6px;">
-            <option value="2">2px</option>
-            <option value="3" selected>3px</option>
-            <option value="5">5px</option>
-            <option value="8">8px</option>
-          </select>
-          <select class="inp" id="wb-paper" style="width:76px;height:28px;font-size:11.5px;padding:0 6px;">
-            <option value="blank">空白</option>
-            <option value="grid" selected>方格</option>
-            <option value="dot">点阵</option>
-          </select>
-          <button type="button" class="btn" id="btn-wb-undo" style="height:28px;font-size:11.5px;">撤销</button>
-          <button type="button" class="btn danger" id="btn-wb-clear" style="height:28px;font-size:11.5px;">清空</button>
-          <button type="button" class="btn" id="btn-wb-png" style="height:28px;font-size:11.5px;padding:0 9px;">PNG</button>
-          <button type="button" class="btn primary" id="btn-wb-svg" style="height:28px;font-size:11.5px;padding:0 9px;">SVG</button>
-          <span style="font-family:var(--mono);font-size:11px;color:var(--muted);margin-left:auto;" id="wb-count">0 strokes · E2EE</span>
-        </div>
-        <div class="wb-canvas-wrap">
-          <canvas id="wb-canvas"></canvas>
-        </div>
-      </div>
-    </div>
-    <!-- TAB 7: E2EE MARKDOWN + LATEX COLLABORATIVE NOTES -->
-    <div class="ws-view" id="view-notes">
-      <div class="panel-card">
-        <div class="row-wrap" style="justify-content:space-between;">
-          <input class="inp" id="note-title" value="未命名演算笔记" style="max-width:260px;height:32px;font-size:13.5px;font-weight:700;" />
-          <div class="row-wrap">
-            <span style="font-family:var(--mono);font-size:11px;color:var(--muted);" id="note-sync-status">E2EE 实时同步就绪</span>
-            <button type="button" class="btn" id="btn-note-md" style="height:28px;font-size:11.5px;">导出 .md</button>
-            <button type="button" class="btn primary" id="btn-note-html" style="height:28px;font-size:11.5px;">导出 .html</button>
-          </div>
-        </div>
-        <div class="notes-split">
-          <textarea class="notes-editor" id="note-editor" placeholder="输入 Markdown 与 LaTeX 公式（如 $\varphi(x)$ 或 $$\int_{-2}^{2} \varphi(x)\,dx$$）…"># 概率分布演算笔记
-
-标准正态分布密度函数与区间概率：
-
-$$\varphi(x) = \frac{1}{\sqrt{2\pi}} e^{-x^2/2}$$
-
-$$\int_{-2}^{2} \varphi(x) dx \approx 0.9545$$
-
-- 支持行内公式 $E[X] = \mu$ 与常见符号 $\sum, \prod, \nabla, \mathbb{R}$
-- 输入内容通过 KTP/1 自动端到端加密同步至同空间设备</textarea>
-          <div class="notes-preview" id="note-preview"></div>
-        </div>
-      </div>
-    </div>
-
-    <!-- TAB 8: TOOLS (PRIVACY MEDIA / PDF, LAN PROBE, ENCRYPTED VAULT) -->
-    <div class="ws-view" id="view-tools">
-      <!-- 1. Privacy Media & PDF Toolkit -->
-      <div class="panel-card">
-        <div class="row-wrap" style="justify-content:space-between;">
-          <strong style="font-size:14.5px;">隐私多媒体与 PDF 工具箱（全本地零上传）</strong>
-          <span class="tag p2p">100% Local</span>
-        </div>
-        <div class="row-wrap">
-          <select class="inp" id="img-fmt" style="width:128px;height:32px;font-size:12px;">
-            <option value="image/webp">转为 WebP</option>
-            <option value="image/jpeg">转为 JPEG</option>
-            <option value="image/png">转为 PNG</option>
-          </select>
-          <input class="inp" id="img-maxw" type="number" placeholder="最大宽度(px,0不限)" value="0" style="width:155px;height:32px;font-size:12px;" />
-          <input class="inp" id="img-qual" type="number" min="0.1" max="1" step="0.05" value="0.82" style="width:86px;height:32px;font-size:12px;" title="质量 0.1-1.0" />
-          <button type="button" class="btn primary" id="btn-img-scrub" style="height:32px;font-size:12px;">图片压缩 / 去 EXIF</button>
-          <button type="button" class="btn" id="btn-imgs-pdf" style="height:32px;font-size:12px;">多图合 PDF</button>
-        </div>
-        <div class="row-wrap">
-          <input class="inp" id="pdf-range" value="1" placeholder="页码范围 如 1,3-5" style="width:170px;height:32px;font-size:12px;font-family:var(--mono);" />
-          <button type="button" class="btn" id="btn-pdf-split" style="height:32px;font-size:12px;">选择 PDF 拆分</button>
-        </div>
-        <input type="file" id="tool-img-input" accept="image/*" hidden />
-        <input type="file" id="tool-pdf-imgs-input" accept="image/*" multiple hidden />
-        <input type="file" id="tool-pdf-split-input" accept="application/pdf" hidden />
-        <div id="tool-result" style="font-size:12.5px;color:var(--muted);"></div>
-      </div>
-
-      <!-- 2. LAN Service Dashboard & TCP Probe -->
-      <div class="panel-card">
-        <div class="row-wrap" style="justify-content:space-between;">
-          <strong style="font-size:14.5px;">局域网服务面板 &amp; TCP 探针</strong>
-          <div class="row-wrap">
-            <button type="button" class="btn" id="btn-lan-add" style="height:30px;font-size:12px;">添加服务</button>
-            <button type="button" class="btn primary" id="btn-lan-probe-all" style="height:30px;font-size:12px;">全部探测</button>
-          </div>
-        </div>
-        <div class="lan-grid" id="lan-grid"></div>
-      </div>
-
-      <!-- 3. Encrypted Host & Key Vault -->
-      <div class="panel-card">
-        <div class="row-wrap" style="justify-content:space-between;">
-          <strong style="font-size:14.5px;">加密主机与密钥库（PBKDF2 + AES-256-GCM）</strong>
-          <span class="tag" id="vault-state-tag">未解锁</span>
-        </div>
-        <div class="row-wrap">
-          <input class="inp" id="vault-pass" type="password" placeholder="输入主口令" style="width:190px;height:32px;font-size:12.5px;" />
-          <button type="button" class="btn primary" id="btn-vault-unlock" style="height:32px;font-size:12px;">解锁 / 初始化</button>
-          <button type="button" class="btn" id="btn-vault-lock" style="height:32px;font-size:12px;">锁定</button>
-          <button type="button" class="btn" id="btn-vault-export" style="height:32px;font-size:12px;">导出加密 JSON</button>
-          <button type="button" class="btn" id="btn-vault-import" style="height:32px;font-size:12px;">导入</button>
-          <input type="file" id="vault-file-input" accept="application/json,.json" hidden />
-        </div>
-        <div style="font-size:12px;color:var(--muted);" id="vault-info">主口令仅在浏览器内存派生密钥，导出文件可跨设备安全迁移 SSH 主机、私钥与云盘配置。</div>
-      </div>
-    </div>
   </main>
+
+  <!-- Global Full-Page Drag-and-Drop Overlay -->
+  <div class="drop-overlay" id="drop-overlay">
+    <div style="font-size:22px;font-weight:800;">松开即可加密发送</div>
+    <div style="font-size:13px;color:var(--ink-2);">支持多文件或整个文件夹（自动打包 ZIP）</div>
+  </div>
 
   <input type="file" id="file-picker" multiple hidden />
   <input type="file" id="folder-picker" webkitdirectory multiple hidden />
+  <input type="file" id="broadcast-picker" multiple hidden />
 
   <!-- Pairing / Personal Space Modal -->
   <div class="modal-backdrop" id="modal-pair">
@@ -1650,6 +1505,11 @@ $$\int_{-2}^{2} \varphi(x) dx \approx 0.9545$$
           <span data-zh>校验通过后自动保存下载</span>
           <span data-en>Auto-download verified files</span>
         </label>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+          <input type="checkbox" id="chk-sound" checked />
+          <span data-zh>传输完成提示音（Web Audio 合成）</span>
+          <span data-en>Play completion chime</span>
+        </label>
 
         <div>
           <label class="field-lbl" for="inp-relay">
@@ -1809,6 +1669,17 @@ $$\int_{-2}^{2} \varphi(x) dx \approx 0.9545$$
     </div>
   </div>
 
+  <!-- Drop Target Peer Picker Modal -->
+  <div class="modal-backdrop" id="modal-drop-target">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <span>选择接收设备</span>
+        <button type="button" class="pill-btn sq" data-close="modal-drop-target">✕</button>
+      </div>
+      <div class="modal-body" id="drop-target-list"></div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
   <script src="./vendor/xterm.js"></script>
@@ -1820,11 +1691,6 @@ $$\int_{-2}^{2} \varphi(x) dx \approx 0.9545$$
   <script src="./kwikr-cloud.js"></script>
   <script src="./kwikr-ssh.js"></script>
   <script src="./kwikr-vnc.js"></script>
-  <script src="./kwikr-whiteboard.js"></script>
-  <script src="./kwikr-vault.js"></script>
-  <script src="./kwikr-tools.js"></script>
-  <script src="./kwikr-notes.js"></script>
-  <script src="./kwikr-lan.js"></script>
   <script>
     (function () {
       'use strict';
@@ -1963,9 +1829,17 @@ $$\int_{-2}^{2} \varphi(x) dx \approx 0.9545$$
         $('diag-room').textContent = state.space ? `#${state.space}` : `LAN:${client.roomHint || '—'}`;
       }
 
+      function getPeerPrefs() { try { return JSON.parse(localStorage.getItem('kwikr_peer_prefs') || '{}'); } catch (_) { return {}; } }
+      function setPeerPrefs(obj) { try { localStorage.setItem('kwikr_peer_prefs', JSON.stringify(obj)); } catch (_) {} }
+
       function renderPeers() {
         const grid = $('peers-grid');
-        const list = Array.from(state.peers.values());
+        const prefs = getPeerPrefs();
+        const list = Array.from(state.peers.values()).sort((a, b) => {
+          const ap = prefs[a.name]?.pinned ? 1 : 0;
+          const bp = prefs[b.name]?.pinned ? 1 : 0;
+          return bp - ap;
+        });
         $('peer-count').textContent = `${list.length} online`;
         if (!list.length) {
           grid.innerHTML = `
@@ -1992,6 +1866,8 @@ $$\int_{-2}^{2} \varphi(x) dx \approx 0.9545$$
 
         grid.innerHTML = '';
         for (const p of list) {
+          const pref = prefs[p.name] || {};
+          const displayName = pref.alias || p.name;
           const card = document.createElement('div');
           card.className = 'peer-card';
           card.dataset.peerId = p.id;
@@ -2010,6 +1886,7 @@ $$\int_{-2}^{2} \varphi(x) dx \approx 0.9545$$
                 <div class="peer-name"></div>
                 <div class="peer-sub">${p.os} / ${p.browser}</div>
               </div>
+              <button type="button" class="pin-btn ${pref.pinned ? 'pinned' : ''}" data-act="pin" title="置顶 / 备注">${pref.pinned ? '★' : '☆'}</button>
             </div>
             <div class="peer-badges">${routeTag}${sasTag}</div>
             <div class="peer-actions">
@@ -2022,7 +1899,22 @@ $$\int_{-2}^{2} \varphi(x) dx \approx 0.9545$$
               <button type="button" class="btn" data-act="voice">${t('语音', 'Voice')}</button>
               ${client.peerDrives && client.peerDrives.has(p.id) ? `<button type="button" class="btn" data-act="drive">${t('共享盘', 'Drive')}</button>` : ''}
             </div>`;
-          card.querySelector('.peer-name').textContent = p.name;
+          card.querySelector('.peer-name').textContent = displayName;
+          card.querySelector('.peer-name').style.cursor = 'pointer';
+          card.querySelector('.peer-name').onclick = () => {
+            const next = prompt(t('为该设备设置本地备注名（留空恢复原名）：', 'Local alias (empty to reset):'), pref.alias || p.name);
+            if (next === null) return;
+            const cur = getPeerPrefs();
+            cur[p.name] = { ...(cur[p.name] || {}), alias: next.trim() || '' };
+            setPeerPrefs(cur);
+            renderPeers();
+          };
+          card.querySelector('[data-act="pin"]').onclick = () => {
+            const cur = getPeerPrefs();
+            cur[p.name] = { ...(cur[p.name] || {}), pinned: !(cur[p.name]?.pinned) };
+            setPeerPrefs(cur);
+            renderPeers();
+          };
           card.querySelector('[data-act="file"]').onclick = () => {
             state.fileTargetPeerId = p.id;
             $('file-picker').click();

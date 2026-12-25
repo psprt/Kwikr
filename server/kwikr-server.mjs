@@ -208,41 +208,9 @@ const server = http.createServer((req, res) => {
       ok: true,
       protocol: 'KTP/1',
       edge: false,
-      version: '3.0.0',
-      capabilities: { tcp: true, proxy: true, probe: true, lanTcp: true }
+      version: '3.1.0',
+      capabilities: { tcp: true, proxy: true, lanTcp: true }
     }));
-    return;
-  }
-
-  if (url.pathname === '/api/probe') {
-    const host = (url.searchParams.get('host') || '').trim();
-    const port = Number(url.searchParams.get('port') || '0');
-    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
-      res.writeHead(400, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(JSON.stringify({ ok: false, host, port, error: 'Invalid host or port' }));
-      return;
-    }
-    const started = Date.now();
-    let done = false;
-    const finish = (obj) => {
-      if (done) return;
-      done = true;
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(JSON.stringify(obj));
-    };
-    const s = net.createConnection({ host, port });
-    const t = setTimeout(() => { s.destroy(); finish({ ok: false, host, port, edge: false, error: 'timeout' }); }, 2500);
-    s.once('connect', () => {
-      clearTimeout(t);
-      const rttMs = Math.max(0, Date.now() - started);
-      s.end();
-      finish({ ok: true, host, port, rttMs, edge: false });
-    });
-    s.once('error', (err) => {
-      clearTimeout(t);
-      s.destroy();
-      finish({ ok: false, host, port, edge: false, error: String(err?.code || err?.message || err) });
-    });
     return;
   }
 

@@ -32,8 +32,6 @@
     }
     if (tab === 'drive') renderDrivePeers();
     if (tab === 'cloud') renderCloudProfiles();
-    if (tab === 'notes') renderNotePreview();
-    if (tab === 'tools') { renderLanServices(); syncVaultTag(); }
   }
   document.querySelectorAll('#ws-tabs .ws-tab').forEach((b) => {
     b.onclick = () => switchTab(b.dataset.tab);
@@ -762,14 +760,19 @@
       privateKey: sshAuthMode === 'publickey' ? $('ssh-privkey').value : ''
     };
     sshBookmarks.push(entry);
-    try { localStorage.setItem('kwikr_ssh_hosts', JSON.stringify(sshBookmarks.map((x) => ({ host: x.host, port: x.port, user: x.user })))); } catch (_) {}
-    if (KwikrVault.isUnlocked()) {
-      const d = KwikrVault.getData() || { sshHosts: [], cloudProfiles: [], lanServices: [] };
-      d.sshHosts = sshBookmarks;
-      await KwikrVault.save('', d).catch(() => {});
-    }
+    try { localStorage.setItem('kwikr_ssh_hosts', JSON.stringify(sshBookmarks)); } catch (_) {}
     renderSshBookmarks();
     toast('已保存 SSH 主机书签');
+  };
+  let lastSshCfg = null;
+  $('btn-ssh-clear').onclick = () => { if (term) term.clear(); };
+  $('btn-ssh-copy').onclick = async () => {
+    const txt = window.kwikrDebug?.getTermText ? window.kwikrDebug.getTermText() : '';
+    try { await navigator.clipboard.writeText(txt); toast('已复制终端输出'); } catch (_) { toast('复制失败'); }
+  };
+  $('btn-ssh-reconnect').onclick = () => {
+    if (lastSshCfg) connectSsh(lastSshCfg);
+    else toast('暂无历史 SSH 连接');
   };
 
   function startTermBroadcast(allowInput = true) {
@@ -837,6 +840,7 @@
       });
     }
     sftpRef = null;
+    lastSshCfg = cfg;
     sshClient.connect({
       wsUrl: cfg.wsUrl,
       host: cfg.host,
@@ -962,40 +966,127 @@
     else if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
   };
 
-  /* ---------------- 10. E2EE Collaborative Whiteboard ---------------- */
-  const wb = new KwikrWhiteboard($('wb-canvas'), {
-    onEmit: (evt) => client.sendWhiteboardEvent(evt),
-    onCount: (n) => { $('wb-count').textContent = `${n} strokes · E2EE`; }
-  });
-  client.on('wb-event', ({ evt }) => wb.applyRemoteEvent(evt));
-  document.querySelectorAll('#wb-tool-seg button').forEach((b) => {
-    b.onclick = () => {
-      wb.setTool(b.dataset.wbTool);
-      document.querySelectorAll('#wb-tool-seg button').forEach((x) => x.classList.toggle('active', x === b));
-    };
-  });
-  document.querySelectorAll('#wb-colors .wb-swatch').forEach((b) => {
-    b.onclick = () => {
-      wb.setColor(b.dataset.color);
-      document.querySelectorAll('#wb-colors .wb-swatch').forEach((x) => x.classList.toggle('active', x === b));
-    };
-  });
-  $('wb-width').onchange = (e) => wb.setWidth(Number(e.target.value));
-  $('wb-paper').onchange = (e) => {
-    wb.setPaper(e.target.value);
-    client.sendWhiteboardEvent({ op: 'paper', paper: e.target.value });
+  /* ---------------- 10. Kwikr-Native Polish: Chime, Global Drop, Broadcast, Batch ZIP ---------------- */
+  const soundChk = $('chk-sound');
+  if (soundChk) {
+    soundChk.checked = localStorage.getItem('kwikr_sound') !== '0';
+    soundChk.onchange = () => { try { localStorage.setItem('kwikr_sound', soundChk.checked ? '1' : '0'); } catch (_) {} };
+  }
+  function playChime() {
+    if (localStorage.getItem('kwikr_sound') === '0') return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ac = new AC();
+      const now = ac.currentTime;
+      [660, 880].forEach((freq, i) => {
+        const osc = ac.createOscillator();
+        const gain = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + i * 0.09);
+        gain.gain.setValueAtTime(0.06, now + i * 0.09);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.09 + 0.2);
+        osc.connect(gain); gain.connect(ac.destination);
+        osc.start(now + i * 0.09); osc.stop(now + i * 0.09 + 0.22);
+      });
+    } catch (_) {}
+  }
+
+  async function broadcastFilesToAll(files, extraMeta = {}) {
+    const peers = client.getPeers().filter((p) => p.e2eeReady);
+    if (!peers.length) { toast('当前没有在线设备'); return 0; }
+    for (const p of peers) {
+      await client.sendFiles(p.id, files, extraMeta).catch(() => {});
+    }
+    toast(`已群发给 ${peers.length} 台设备`);
+    return peers.length;
+  }
+  $('btn-broadcast-file').onclick = () => $('broadcast-picker').click();
+  $('broadcast-picker').onchange = async (e) => {
+    const files = e.target.files; e.target.value = '';
+    if (files && files.length) await broadcastFilesToAll(files);
   };
-  $('btn-wb-undo').onclick = () => wb.undo();
-  $('btn-wb-clear').onclick = () => wb.clear();
-  $('btn-wb-png').onclick = () => {
-    const a = document.createElement('a'); a.href = wb.exportPng(); a.download = 'kwikr-board.png'; a.click();
+
+  // Batch Download All Verified Received Files as ZIP
+  function syncBatchZipBtn() {
+    const btn = $('btn-zip-all-rx');
+    if (!btn) return;
+    const rx = Array.from(state.txs.values()).filter((x) => x.direction === 'in' && x.status === 'done' && x.verified && x.blobUrl);
+    btn.style.display = rx.length >= 2 ? 'inline-flex' : 'none';
+  }
+  client.on('tx-complete', (tx) => {
+    if (tx.direction === 'in' && tx.verified) { playChime(); syncBatchZipBtn(); }
+  });
+  client.on('tx-update', syncBatchZipBtn);
+  $('btn-zip-all-rx').onclick = async () => {
+    const rx = Array.from(state.txs.values()).filter((x) => x.direction === 'in' && x.status === 'done' && x.verified && x.blobUrl);
+    if (!rx.length) return;
+    const entries = [];
+    for (const item of rx) {
+      const b = await (await fetch(item.blobUrl)).arrayBuffer();
+      entries.push({ path: item.name, bytes: new Uint8Array(b) });
+    }
+    const zipBlob = await KwikrZip.buildZipBlob(entries);
+    const u = URL.createObjectURL(zipBlob);
+    const a = document.createElement('a'); a.href = u; a.download = 'kwikr-received.zip'; a.click();
+    setTimeout(() => URL.revokeObjectURL(u), 5000);
+    toast(`已打包 ${entries.length} 个文件为 ZIP`);
   };
-  $('btn-wb-svg').onclick = () => {
-    const blob = new Blob([wb.exportSvg()], { type: 'image/svg+xml' });
-    const u = URL.createObjectURL(blob);
-    const a = document.createElement('a'); a.href = u; a.download = 'kwikr-board.svg'; a.click();
-    setTimeout(() => URL.revokeObjectURL(u), 3000);
-  };
+
+  // Global Full-Page Drag & Drop Overlay
+  let dragDepth = 0;
+  window.addEventListener('dragenter', (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    dragDepth++;
+    $('drop-overlay').classList.add('show');
+  });
+  window.addEventListener('dragover', (e) => {
+    if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+  });
+  window.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) $('drop-overlay').classList.remove('show');
+  });
+  window.addEventListener('drop', async (e) => {
+    dragDepth = 0;
+    $('drop-overlay').classList.remove('show');
+    if (e.target && e.target.closest && e.target.closest('.peer-card')) return;
+    if (!e.dataTransfer?.files?.length && !e.dataTransfer?.items?.length) return;
+    e.preventDefault();
+    let filesToSend = Array.from(e.dataTransfer.files || []);
+    let isFolder = false;
+    if (e.dataTransfer.items?.length && window.KwikrZip) {
+      const { entries, hasDirectories } = await KwikrZip.collectDroppedEntries(e.dataTransfer.items);
+      if (hasDirectories && entries.length) {
+        const root = entries[0].path.split('/')[0] || 'folder';
+        const zb = await KwikrZip.buildZipBlob(entries);
+        filesToSend = [new File([zb], `${root}.zip`, { type: 'application/zip' })];
+        isFolder = true;
+      }
+    }
+    if (!filesToSend.length) return;
+    const peers = client.getPeers().filter((p) => p.e2eeReady);
+    if (!peers.length) { toast('当前没有在线设备'); return; }
+    if (peers.length === 1) {
+      await client.sendFiles(peers[0].id, filesToSend, { isFolder });
+      return;
+    }
+    const list = $('drop-target-list');
+    list.innerHTML = '';
+    const allBtn = document.createElement('button');
+    allBtn.className = 'btn primary';
+    allBtn.textContent = `群发给全部 ${peers.length} 台在线设备`;
+    allBtn.onclick = () => { $('modal-drop-target').classList.remove('open'); broadcastFilesToAll(filesToSend, { isFolder }); };
+    list.appendChild(allBtn);
+    for (const p of peers) {
+      const b = document.createElement('button');
+      b.className = 'btn';
+      b.textContent = `${p.name} (${p.os})`;
+      b.onclick = () => { $('modal-drop-target').classList.remove('open'); client.sendFiles(p.id, filesToSend, { isFolder }); };
+      list.appendChild(b);
+    }
+    $('modal-drop-target').classList.add('open');
+  });
 
   /* ---------------- 11. Cross-Device Handoff ---------------- */
   function normalizeHandoffUrl(rawUrl, tsStr, pageStr) {
@@ -1033,185 +1124,8 @@
     toast(`收到来自 ${peerName} 的接力链接`);
   });
 
-  /* ---------------- 12. E2EE Markdown + LaTeX Notes ---------------- */
-  let noteRev = 0;
-  let noteTimer = 0;
-  function renderNotePreview() {
-    $('note-preview').innerHTML = KwikrNotes.renderMarkdownMath($('note-editor').value);
-  }
-  renderNotePreview();
-  const scheduleNoteSync = () => {
-    renderNotePreview();
-    clearTimeout(noteTimer);
-    noteTimer = setTimeout(() => {
-      noteRev++;
-      client.sendNoteSync({ rev: noteRev, title: $('note-title').value, content: $('note-editor').value });
-      $('note-sync-status').textContent = `已同步 rev.${noteRev}`;
-    }, 280);
-  };
-  $('note-editor').addEventListener('input', scheduleNoteSync);
-  $('note-title').addEventListener('input', scheduleNoteSync);
-  client.on('note-sync', ({ peerName, note }) => {
-    if (!note) return;
-    noteRev = Math.max(noteRev, Number(note.rev || 0));
-    $('note-title').value = note.title || '未命名演算笔记';
-    $('note-editor').value = note.content || '';
-    renderNotePreview();
-    $('note-sync-status').textContent = `来自 ${peerName} · rev.${noteRev}`;
-  });
-  $('btn-note-md').onclick = () => {
-    const b = new Blob([$('note-editor').value], { type: 'text/markdown;charset=utf-8' });
-    const u = URL.createObjectURL(b);
-    const a = document.createElement('a'); a.href = u; a.download = `${$('note-title').value.trim() || 'note'}.md`; a.click();
-    setTimeout(() => URL.revokeObjectURL(u), 3000);
-  };
-  $('btn-note-html').onclick = () => {
-    const html = KwikrNotes.exportStandaloneHtml($('note-title').value.trim() || 'Note', $('note-editor').value);
-    const b = new Blob([html], { type: 'text/html;charset=utf-8' });
-    const u = URL.createObjectURL(b);
-    const a = document.createElement('a'); a.href = u; a.download = `${$('note-title').value.trim() || 'note'}.html`; a.click();
-    setTimeout(() => URL.revokeObjectURL(u), 3000);
-  };
-
-  /* ---------------- 13. Tools: Privacy Media/PDF, LAN Probe & Vault ---------------- */
-  $('btn-img-scrub').onclick = () => $('tool-img-input').click();
-  $('tool-img-input').onchange = async (e) => {
-    const f = e.target.files?.[0]; e.target.value = '';
-    if (!f) return;
-    try {
-      const r = await KwikrTools.processImage(f, {
-        format: $('img-fmt').value,
-        quality: Number($('img-qual').value || 0.82),
-        maxWidth: Number($('img-maxw').value || 0)
-      });
-      const ext = r.format.split('/')[1] || 'webp';
-      const outName = f.name.replace(/\.[^.]+$/, '') + `-clean.${ext}`;
-      const url = URL.createObjectURL(r.blob);
-      const box = $('tool-result');
-      box.innerHTML = `<div>✓ 已完成本地转换：${fmtBytes(r.origSize)} → <strong>${fmtBytes(r.newSize)}</strong> (${r.width}×${r.height}) · EXIF: ${r.hadExif ? '已检测到 → 已彻底抹除' : '无'} </div>`;
-      const a = document.createElement('a'); a.className = 'btn primary'; a.style.cssText = 'height:28px;font-size:11.5px;margin-top:6px;'; a.href = url; a.download = outName; a.textContent = '保存文件';
-      box.appendChild(a);
-    } catch (err) { toast(err.message); }
-  };
-  $('btn-imgs-pdf').onclick = () => $('tool-pdf-imgs-input').click();
-  $('tool-pdf-imgs-input').onchange = async (e) => {
-    const files = Array.from(e.target.files || []); e.target.value = '';
-    if (!files.length) return;
-    try {
-      const pdf = await KwikrTools.imagesToPdf(files);
-      const url = URL.createObjectURL(pdf);
-      const box = $('tool-result');
-      box.innerHTML = `<div>✓ 已合并 ${files.length} 张图片为 PDF (${fmtBytes(pdf.size)})</div>`;
-      const a = document.createElement('a'); a.className = 'btn primary'; a.style.cssText = 'height:28px;font-size:11.5px;margin-top:6px;'; a.href = url; a.download = 'kwikr-merged.pdf'; a.textContent = '下载 PDF';
-      box.appendChild(a);
-    } catch (err) { toast(err.message); }
-  };
-  $('btn-pdf-split').onclick = () => $('tool-pdf-split-input').click();
-  $('tool-pdf-split-input').onchange = async (e) => {
-    const f = e.target.files?.[0]; e.target.value = '';
-    if (!f) return;
-    try {
-      const u8 = new Uint8Array(await f.arrayBuffer());
-      const info = KwikrTools.inspectPdf(u8);
-      const pages = KwikrTools.parsePageRange($('pdf-range').value, info.pageCount);
-      if (!pages.length) { toast(`页码无效（共 ${info.pageCount} 页）`); return; }
-      const out = KwikrTools.splitPdfPages(u8, pages);
-      const url = URL.createObjectURL(out);
-      const box = $('tool-result');
-      box.innerHTML = `<div>✓ 已提取第 ${pages.join(',')} 页 / 共 ${info.pageCount} 页 (${fmtBytes(out.size)})</div>`;
-      const a = document.createElement('a'); a.className = 'btn primary'; a.style.cssText = 'height:28px;font-size:11.5px;margin-top:6px;'; a.href = url; a.download = `split-${f.name}`; a.textContent = '下载拆分 PDF';
-      box.appendChild(a);
-    } catch (err) { toast(err.message); }
-  };
-
-  /* LAN Service Dashboard & TCP Probe */
-  let lanServices = KwikrLan.loadServices();
-  function renderLanServices(resultsMap = {}) {
-    const grid = $('lan-grid');
-    if (!grid) return;
-    grid.innerHTML = '';
-    for (const s of lanServices) {
-      const res = resultsMap[s.id];
-      const badge = !res ? '<span class="tag">待探测</span>'
-        : res.ok ? `<span class="tag p2p">在线 ${res.rttMs}ms</span>`
-        : res.edgeBlocked ? '<span class="tag probing">需本地网关</span>'
-        : '<span class="tag">离线</span>';
-      const card = document.createElement('div');
-      card.className = 'lan-card';
-      card.innerHTML = `<div class="row-wrap" style="justify-content:space-between;"><strong style="font-size:13px;">${s.name}</strong>${badge}</div><div style="font-family:var(--mono);font-size:11.5px;color:var(--muted);">${s.host}:${s.port}</div><div class="row-wrap" data-slot="acts"></div>`;
-      const acts = card.querySelector('[data-slot="acts"]');
-      const pb = document.createElement('button'); pb.className = 'btn'; pb.style.cssText = 'height:26px;font-size:11px;padding:0 8px;'; pb.textContent = '探测';
-      pb.onclick = async () => { const r = await KwikrLan.probeService(s.host, s.port); resultsMap[s.id] = r; renderLanServices(resultsMap); };
-      acts.appendChild(pb);
-      if (s.kind === 'ssh' || s.port === 22) {
-        const go = document.createElement('button'); go.className = 'btn primary'; go.style.cssText = 'height:26px;font-size:11px;padding:0 8px;'; go.textContent = '连 SSH';
-        go.onclick = () => { $('ssh-host').value = s.host; $('ssh-port').value = s.port; switchTab('ssh'); };
-        acts.appendChild(go);
-      } else {
-        const go = document.createElement('a'); go.className = 'btn'; go.style.cssText = 'height:26px;font-size:11px;padding:0 8px;'; go.href = `http://${s.host}:${s.port}`; go.target = '_blank'; go.rel = 'noopener noreferrer'; go.textContent = '打开';
-        acts.appendChild(go);
-      }
-      grid.appendChild(card);
-    }
-  }
-  $('btn-lan-add').onclick = () => {
-    const name = prompt('服务名称（如 NAS / Jupyter）：');
-    if (!name) return;
-    const host = prompt('主机 IP 或域名：', '192.168.1.1');
-    if (!host) return;
-    const port = Number(prompt('端口：', '80') || '80');
-    lanServices.push({ id: Math.random().toString(36).slice(2, 8), name, host, port, kind: port === 22 ? 'ssh' : 'http' });
-    KwikrLan.saveServices(lanServices);
-    renderLanServices();
-  };
-  $('btn-lan-probe-all').onclick = async () => {
-    const map = {};
-    await Promise.all(lanServices.map(async (s) => { map[s.id] = await KwikrLan.probeService(s.host, s.port); }));
-    renderLanServices(map);
-  };
-
-  /* Encrypted Vault */
-  function syncVaultTag() {
-    const el = $('vault-state-tag');
-    if (!el) return;
-    if (KwikrVault.isUnlocked()) { el.className = 'tag p2p'; el.textContent = '已解锁'; }
-    else if (KwikrVault.hasVault()) { el.className = 'tag probing'; el.textContent = '已锁定'; }
-    else { el.className = 'tag'; el.textContent = '未初始化'; }
-  }
-  $('btn-vault-unlock').onclick = async () => {
-    const pw = $('vault-pass').value;
-    if (!pw) { toast('请输入主口令'); return; }
-    try {
-      const data = await KwikrVault.unlock(pw);
-      if (Array.isArray(data.sshHosts) && data.sshHosts.length) { sshBookmarks = data.sshHosts; renderSshBookmarks(); }
-      syncVaultTag();
-      toast('加密密钥库已解锁');
-    } catch (_) { toast('口令错误或密钥库损坏'); }
-  };
-  $('btn-vault-lock').onclick = () => { KwikrVault.lock(); $('vault-pass').value = ''; syncVaultTag(); toast('已锁定'); };
-  $('btn-vault-export').onclick = () => {
-    const txt = KwikrVault.exportEncryptedJson();
-    if (!txt) { toast('请先初始化并解锁密钥库'); return; }
-    const b = new Blob([txt], { type: 'application/json' });
-    const u = URL.createObjectURL(b);
-    const a = document.createElement('a'); a.href = u; a.download = 'kwikr-vault.enc.json'; a.click();
-    setTimeout(() => URL.revokeObjectURL(u), 3000);
-  };
-  $('btn-vault-import').onclick = () => $('vault-file-input').click();
-  $('vault-file-input').onchange = async (e) => {
-    const f = e.target.files?.[0]; e.target.value = '';
-    if (!f) return;
-    const pw = $('vault-pass').value || prompt('输入该加密备份的主口令：');
-    if (!pw) return;
-    try {
-      await KwikrVault.importEncryptedJson(await f.text(), pw);
-      syncVaultTag();
-      toast('已导入并解密密钥库');
-    } catch (_) { toast('解密失败：口令错误或文件无效'); }
-  };
-
-  /* ---------------- 14. Public Hooks & Extended kwikrDebug ---------------- */
-  window.kwikrWorkspace = { switchTab, openPeerDrive, openCloudProfile, openSftpDir, connectSsh, vncClient, wb, startTermBroadcast, stopTermBroadcast };
+  /* ---------------- 12. Public Hooks & Extended kwikrDebug ---------------- */
+  window.kwikrWorkspace = { switchTab, openPeerDrive, openCloudProfile, openSftpDir, connectSsh, vncClient, startTermBroadcast, stopTermBroadcast, broadcastFilesToAll };
   if (window.kwikrDebug) {
     Object.assign(window.kwikrDebug, {
       switchTab,
@@ -1219,16 +1133,12 @@
       createDrop,
       pullDrop,
       getDropMeta: () => (dropHost ? dropHost._dropMeta : null),
-      wb,
       vncClient,
       connectSsh,
       openSftpDir,
       startTermBroadcast,
       stopTermBroadcast,
-      vault: KwikrVault,
-      tools: KwikrTools,
-      notes: KwikrNotes,
-      lan: KwikrLan,
+      broadcastFilesToAll,
       normalizeHandoffUrl,
       getTermText: () => {
         if (!term) return '';
