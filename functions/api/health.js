@@ -1,6 +1,13 @@
 export async function onRequestGet() {
   return new Response(
-    JSON.stringify({ ok: true, protocol: 'KTP/1', edge: true, surface: 'pages', version: '1.0.0' }),
+    JSON.stringify({
+      ok: true,
+      protocol: 'KTP/1',
+      edge: true,
+      surface: 'pages',
+      version: '2.0.0',
+      capabilities: { tcp: true, proxy: true, lanTcp: false }
+    }),
     {
       status: 200,
       headers: {

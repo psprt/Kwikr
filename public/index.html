@@ -12,6 +12,7 @@
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
   <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="stylesheet" href="./vendor/xterm.css" />
   <script>
     (function () {
       try {
@@ -641,6 +642,163 @@
     }
     .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
+    /* v2 Workspace Navigation & Modules */
+    .ws-tabs {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding: 4px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      -webkit-overflow-scrolling: touch;
+    }
+    .ws-tabs::-webkit-scrollbar { display: none; }
+    .ws-tab {
+      flex: 1 0 auto;
+      height: 34px;
+      padding: 0 14px;
+      border: none;
+      border-radius: 10px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12.5px;
+      font-weight: 650;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      white-space: nowrap;
+      transition: background 0.14s, color 0.14s, box-shadow 0.14s;
+    }
+    .ws-tab:hover { color: var(--ink); }
+    .ws-tab.active {
+      background: var(--card);
+      color: var(--ink);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+    }
+    .ws-tab svg { width: 14px; height: 14px; flex-shrink: 0; }
+    .ws-view { display: none; flex-direction: column; gap: 16px; }
+    .ws-view.active { display: flex; }
+
+    .quick-bar {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 10px 14px;
+      box-shadow: var(--shadow-card);
+    }
+    .quick-bar-hint { flex: 1; min-width: 180px; font-size: 12.5px; color: var(--muted); }
+    .voice-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(2, 132, 199, 0.08));
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      border-radius: 14px;
+      padding: 11px 16px;
+    }
+    .voice-banner.active { display: flex; }
+    .peer-actions-sub { display: flex; gap: 6px; margin-top: -6px; flex-wrap: wrap; }
+    .peer-actions-sub .btn { height: 29px; font-size: 11.5px; padding: 0 10px; flex: 1; }
+
+    .panel-card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 16px 18px;
+      box-shadow: var(--shadow-card);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .row-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .breadcrumb {
+      display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
+      font-family: var(--mono); font-size: 12px; color: var(--muted);
+    }
+    .breadcrumb button {
+      border: none; background: var(--surface); color: var(--ink-2);
+      padding: 3px 8px; border-radius: 7px; font-family: var(--mono); font-size: 11.5px;
+      cursor: pointer;
+    }
+    .breadcrumb button:hover { color: var(--accent); }
+    .file-table { display: flex; flex-direction: column; gap: 6px; }
+    .file-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 9px 12px; border-radius: 11px;
+      background: var(--surface); border: 1px solid var(--line);
+      flex-wrap: wrap;
+    }
+    .file-row-main { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1; cursor: pointer; }
+    .file-row-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .file-row-meta { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+    .file-row-acts { display: flex; gap: 6px; flex-shrink: 0; }
+    .file-row-acts .btn { height: 28px; padding: 0 9px; font-size: 11.5px; }
+
+    /* SSH & VNC & Whiteboard */
+    .conn-form {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+      gap: 8px;
+      align-items: end;
+    }
+    .ssh-term-wrap {
+      width: 100%;
+      height: 410px;
+      background: #0B0E14;
+      border: 1px solid var(--line-strong);
+      border-radius: 14px;
+      padding: 8px;
+      overflow: hidden;
+    }
+    .ssh-keys { display: flex; gap: 6px; flex-wrap: wrap; }
+    .ssh-keys .btn { height: 28px; padding: 0 10px; font-family: var(--mono); font-size: 11px; }
+    .vnc-stage {
+      width: 100%;
+      min-height: 360px;
+      max-height: 70dvh;
+      background: #07090E;
+      border: 1px solid var(--line-strong);
+      border-radius: 14px;
+      overflow: auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .vnc-stage canvas { display: block; outline: none; cursor: default; max-width: 100%; height: auto; }
+    .vnc-stage.actual canvas { max-width: none; }
+    .wb-tools {
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+      padding: 8px 10px; border-radius: 12px;
+      background: var(--surface); border: 1px solid var(--line);
+    }
+    .wb-swatch {
+      width: 22px; height: 22px; border-radius: 50%;
+      border: 2px solid transparent; cursor: pointer; padding: 0;
+    }
+    .wb-swatch.active { border-color: var(--accent); transform: scale(1.12); }
+    .wb-canvas-wrap {
+      width: 100%; height: 460px; border-radius: 14px;
+      overflow: hidden; border: 1px solid var(--line-strong); background: #FFFFFF;
+    }
+    .wb-canvas-wrap canvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
+    .clip-img { max-width: 260px; max-height: 180px; border-radius: 10px; border: 1px solid var(--line); display: block; }
+    .seg-inline { display: inline-flex; gap: 4px; padding: 3px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); }
+    .seg-inline button {
+      border: none; background: transparent; color: var(--muted);
+      height: 26px; padding: 0 10px; border-radius: 7px; font-size: 11.5px; font-weight: 650; cursor: pointer;
+    }
+    .seg-inline button.active { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
+
     @media (max-width: 600px) {
       .container { padding: 0 14px; }
       .identity-card { padding: 14px; }
@@ -695,6 +853,19 @@
   </header>
 
   <main class="container">
+    <!-- Active Voice Intercom Banner -->
+    <section class="voice-banner" id="voice-banner">
+      <div class="row-wrap">
+        <span class="conn-dot ok"></span>
+        <strong style="font-size:13px;" id="voice-banner-title">语音通话中</strong>
+        <span class="tag p2p" id="voice-banner-route">WebRTC</span>
+      </div>
+      <div class="row-wrap">
+        <button type="button" class="btn" id="btn-voice-mute" style="height:30px;font-size:12px;">静音</button>
+        <button type="button" class="btn danger" id="btn-voice-hangup" style="height:30px;font-size:12px;">挂断</button>
+      </div>
+    </section>
+
     <!-- Active Presenter Banner -->
     <section class="share-banner" id="share-banner">
       <div style="display:flex;align-items:center;gap:10px;min-width:0;flex-wrap:wrap;">
@@ -703,9 +874,12 @@
         <span class="tag relay" id="share-banner-route">PROBER</span>
         <span style="font-family:var(--mono);font-size:11.5px;color:var(--muted);" id="share-banner-meta">—</span>
       </div>
-      <button type="button" class="btn danger" id="btn-stop-share" style="height:32px;font-size:12px;">
-        <span data-zh>停止共享</span><span data-en>Stop Sharing</span>
-      </button>
+      <div class="row-wrap">
+        <button type="button" class="btn" id="btn-share-flip" style="height:32px;font-size:12px;display:none;">翻转镜头</button>
+        <button type="button" class="btn danger" id="btn-stop-share" style="height:32px;font-size:12px;">
+          <span data-zh>停止共享</span><span data-en>Stop Sharing</span>
+        </button>
+      </div>
     </section>
 
     <!-- Self Identity & Active Space -->
@@ -733,42 +907,255 @@
       </div>
     </section>
 
-    <!-- Nearby Devices -->
-    <section style="display:flex;flex-direction:column;gap:12px;">
-      <div class="sec-head">
-        <span class="sec-title">
-          <span data-zh>附近与同空间设备</span><span data-en>Devices</span>
-        </span>
-        <span class="sec-count" id="peer-count">0 online</span>
-      </div>
-      <div class="peers-grid" id="peers-grid"></div>
-    </section>
+    <!-- Workspace 6-Tab Navigation -->
+    <nav class="ws-tabs" id="ws-tabs" role="tablist">
+      <button type="button" class="ws-tab active" data-tab="transfer">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3l4 4-4 4M3 7h18M7 21l-4-4 4-4M21 17H3"/></svg>
+        <span data-zh>互传</span><span data-en>Transfer</span>
+      </button>
+      <button type="button" class="ws-tab" data-tab="drive">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        <span data-zh>共享盘</span><span data-en>LAN Drive</span>
+      </button>
+      <button type="button" class="ws-tab" data-tab="cloud">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+        <span data-zh>云盘</span><span data-en>Cloud</span>
+      </button>
+      <button type="button" class="ws-tab" data-tab="ssh">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        <span>SSH</span>
+      </button>
+      <button type="button" class="ws-tab" data-tab="vnc">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+        <span>VNC</span>
+      </button>
+      <button type="button" class="ws-tab" data-tab="wb">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>
+        <span data-zh>白板</span><span data-en>Board</span>
+      </button>
+    </nav>
 
-    <!-- Transfers -->
-    <section id="sec-transfers" style="display:none;flex-direction:column;gap:12px;">
-      <div class="sec-head">
-        <span class="sec-title">
-          <span data-zh>传输队列</span><span data-en>Transfers</span>
+    <!-- TAB 1: TRANSFER -->
+    <div class="ws-view active" id="view-transfer">
+      <div class="quick-bar">
+        <span class="quick-bar-hint">
+          <span data-zh>支持拖拽文件夹整包 ZIP、Ctrl/Cmd+V 粘贴截图直发、大文件断点续传</span>
+          <span data-en>Drop folders (ZIP), Ctrl/Cmd+V paste images, resume large files</span>
         </span>
-        <button type="button" class="pill-btn" id="btn-clear-tx" style="height:26px;font-size:11px;">
-          <span data-zh>清除已完成</span><span data-en>Clear done</span>
-        </button>
+        <div class="row-wrap">
+          <button type="button" class="btn" id="btn-open-drop-create" style="height:32px;font-size:12px;">
+            <span data-zh>临时取件码</span><span data-en>Drop Code</span>
+          </button>
+          <button type="button" class="btn" id="btn-open-drop-pick" style="height:32px;font-size:12px;">
+            <span data-zh>输入取件</span><span data-en>Pickup</span>
+          </button>
+        </div>
       </div>
-      <div class="tx-list" id="tx-list"></div>
-    </section>
 
-    <!-- Received Texts -->
-    <section id="sec-msgs" style="display:none;flex-direction:column;gap:12px;">
-      <div class="sec-head">
-        <span class="sec-title">
-          <span data-zh>收到的文本 / 链接</span><span data-en>Messages</span>
-        </span>
+      <!-- Nearby Devices -->
+      <section style="display:flex;flex-direction:column;gap:12px;">
+        <div class="sec-head">
+          <span class="sec-title">
+            <span data-zh>附近与同空间设备</span><span data-en>Devices</span>
+          </span>
+          <span class="sec-count" id="peer-count">0 online</span>
+        </div>
+        <div class="peers-grid" id="peers-grid"></div>
+      </section>
+
+      <!-- Transfers -->
+      <section id="sec-transfers" style="display:none;flex-direction:column;gap:12px;">
+        <div class="sec-head">
+          <span class="sec-title">
+            <span data-zh>传输队列</span><span data-en>Transfers</span>
+          </span>
+          <button type="button" class="pill-btn" id="btn-clear-tx" style="height:26px;font-size:11px;">
+            <span data-zh>清除已完成</span><span data-en>Clear done</span>
+          </button>
+        </div>
+        <div class="tx-list" id="tx-list"></div>
+      </section>
+
+      <!-- Received Texts & Clipboard Images -->
+      <section id="sec-msgs" style="display:none;flex-direction:column;gap:12px;">
+        <div class="sec-head">
+          <span class="sec-title">
+            <span data-zh>剪贴板 / 收到的文本与图片</span><span data-en>Clipboard &amp; Messages</span>
+          </span>
+        </div>
+        <div class="tx-list" id="msg-list"></div>
+      </section>
+    </div>
+
+    <!-- TAB 2: VIRTUAL SHARED FOLDER (LAN DRIVE / WebSMB UX) -->
+    <div class="ws-view" id="view-drive">
+      <div class="panel-card">
+        <div class="row-wrap" style="justify-content:space-between;">
+          <div>
+            <strong style="font-size:15px;" data-zh>虚拟共享文件夹（零配置共享盘）</strong>
+            <strong style="font-size:15px;" data-en>Virtual Shared Folder (LAN Drive)</strong>
+            <div style="font-size:12px;color:var(--muted);" id="drive-local-status">未共享本机目录 · 选择文件夹后，同空间设备可加密浏览目录树与按需下载</div>
+          </div>
+          <div class="row-wrap">
+            <button type="button" class="btn primary" id="btn-drive-share">共享本机文件夹</button>
+            <button type="button" class="btn danger" id="btn-drive-unshare" style="display:none;">停止共享</button>
+          </div>
+        </div>
+        <input type="file" id="drive-dir-fallback" webkitdirectory multiple hidden />
+        <div class="row-wrap" id="drive-peer-list"></div>
       </div>
-      <div class="tx-list" id="msg-list"></div>
-    </section>
+
+      <div class="panel-card" id="drive-browser" style="display:none;">
+        <div class="row-wrap" style="justify-content:space-between;">
+          <div class="breadcrumb" id="drive-breadcrumb"></div>
+          <input type="text" class="inp" id="drive-search" placeholder="筛选文件名…" style="width:180px;height:32px;font-size:12px;" />
+        </div>
+        <div class="file-table" id="drive-files"></div>
+      </div>
+    </div>
+
+    <!-- TAB 3: CLOUD MOUNT (WebDAV / S3) -->
+    <div class="ws-view" id="view-cloud">
+      <div class="panel-card">
+        <div class="row-wrap" style="justify-content:space-between;">
+          <strong style="font-size:15px;" data-zh>WebDAV / S3 云盘挂载</strong>
+          <strong style="font-size:15px;" data-en>WebDAV / S3 Cloud Mount</strong>
+          <div class="row-wrap">
+            <button type="button" class="btn primary" id="btn-cloud-add">添加云盘</button>
+            <button type="button" class="btn" id="btn-cloud-upload" style="display:none;">上传文件</button>
+            <button type="button" class="btn" id="btn-cloud-mkdir" style="display:none;">新建文件夹</button>
+            <button type="button" class="btn" id="btn-cloud-refresh" style="display:none;">刷新</button>
+          </div>
+        </div>
+        <div class="row-wrap" id="cloud-profiles-bar"></div>
+        <input type="file" id="cloud-file-input" multiple hidden />
+      </div>
+      <div class="panel-card" id="cloud-browser" style="display:none;">
+        <div class="breadcrumb" id="cloud-breadcrumb"></div>
+        <div class="file-table" id="cloud-files"></div>
+      </div>
+    </div>
+
+    <!-- TAB 4: SSH TERMINAL + SFTP -->
+    <div class="ws-view" id="view-ssh">
+      <div class="panel-card">
+        <div class="conn-form">
+          <div><label class="field-lbl">主机 Host</label><input class="inp" id="ssh-host" placeholder="example.com" style="height:34px;font-size:12.5px;" /></div>
+          <div style="max-width:96px;"><label class="field-lbl">端口</label><input class="inp" id="ssh-port" value="22" style="height:34px;font-size:12.5px;font-family:var(--mono);" /></div>
+          <div><label class="field-lbl">用户名</label><input class="inp" id="ssh-user" value="root" style="height:34px;font-size:12.5px;" /></div>
+          <div><label class="field-lbl">密码</label><input class="inp" id="ssh-pass" type="password" placeholder="SSH 密码" style="height:34px;font-size:12.5px;" /></div>
+          <div><label class="field-lbl">网关 (可选)</label><input class="inp" id="ssh-ws" placeholder="留空自动 /tcp" style="height:34px;font-size:12px;font-family:var(--mono);" /></div>
+          <div class="row-wrap">
+            <button type="button" class="btn primary" id="btn-ssh-connect" style="height:34px;">连接 SSH</button>
+            <button type="button" class="btn danger" id="btn-ssh-disconnect" style="height:34px;display:none;">断开</button>
+          </div>
+        </div>
+        <div class="row-wrap" style="justify-content:space-between;">
+          <span style="font-family:var(--mono);font-size:11.5px;color:var(--muted);" id="ssh-status">就绪 · 浏览器端本地 SSH2 (ECDH P-256 + AES-256-GCM)</span>
+          <button type="button" class="btn" id="btn-ssh-sftp" style="height:28px;font-size:11.5px;">打开 SFTP 文件</button>
+        </div>
+        <div class="ssh-term-wrap" id="ssh-term"></div>
+        <div class="ssh-keys" id="ssh-keys">
+          <button type="button" class="btn" data-key="\x1b">Esc</button>
+          <button type="button" class="btn" data-key="\t">Tab</button>
+          <button type="button" class="btn" data-key="\x03">Ctrl+C</button>
+          <button type="button" class="btn" data-key="\x04">Ctrl+D</button>
+          <button type="button" class="btn" data-key="\x1b[A">↑</button>
+          <button type="button" class="btn" data-key="\x1b[B">↓</button>
+          <button type="button" class="btn" data-key="\x1b[D">←</button>
+          <button type="button" class="btn" data-key="\x1b[C">→</button>
+        </div>
+      </div>
+
+      <div class="panel-card" id="sftp-panel" style="display:none;">
+        <div class="row-wrap" style="justify-content:space-between;">
+          <strong style="font-size:13.5px;">SFTP 文件浏览</strong>
+          <div class="row-wrap">
+            <input class="inp" id="sftp-path" value="." style="width:180px;height:30px;font-family:var(--mono);font-size:12px;" />
+            <button type="button" class="btn" id="btn-sftp-go" style="height:30px;font-size:12px;">跳转</button>
+            <button type="button" class="btn" id="btn-sftp-up" style="height:30px;font-size:12px;">上传</button>
+            <button type="button" class="btn" id="btn-sftp-mkdir" style="height:30px;font-size:12px;">新建目录</button>
+          </div>
+        </div>
+        <input type="file" id="sftp-file-input" hidden />
+        <div class="file-table" id="sftp-files"></div>
+      </div>
+    </div>
+
+    <!-- TAB 5: VNC REMOTE DESKTOP -->
+    <div class="ws-view" id="view-vnc">
+      <div class="panel-card">
+        <div class="conn-form">
+          <div><label class="field-lbl">主机 Host</label><input class="inp" id="vnc-host" placeholder="example.com" style="height:34px;font-size:12.5px;" /></div>
+          <div style="max-width:96px;"><label class="field-lbl">端口</label><input class="inp" id="vnc-port" value="5900" style="height:34px;font-size:12.5px;font-family:var(--mono);" /></div>
+          <div><label class="field-lbl">VNC 密码</label><input class="inp" id="vnc-pass" type="password" placeholder="留空表示无密码" style="height:34px;font-size:12.5px;" /></div>
+          <div><label class="field-lbl">WebSocket (可选)</label><input class="inp" id="vnc-ws" placeholder="留空自动 /tcp" style="height:34px;font-size:12px;font-family:var(--mono);" /></div>
+          <div class="row-wrap">
+            <button type="button" class="btn primary" id="btn-vnc-connect" style="height:34px;">连接 VNC</button>
+            <button type="button" class="btn danger" id="btn-vnc-disconnect" style="height:34px;display:none;">断开</button>
+          </div>
+        </div>
+        <div class="row-wrap" style="justify-content:space-between;">
+          <span style="font-family:var(--mono);font-size:11.5px;color:var(--muted);" id="vnc-status">就绪 · RFB 3.3 / 3.7 / 3.8 + DES 认证</span>
+          <div class="row-wrap">
+            <button type="button" class="btn" id="btn-vnc-cad" style="height:28px;font-size:11.5px;">Ctrl+Alt+Del</button>
+            <button type="button" class="btn" id="btn-vnc-clip" style="height:28px;font-size:11.5px;">发送剪贴板</button>
+            <button type="button" class="btn" id="btn-vnc-scale" style="height:28px;font-size:11.5px;">1:1 比例</button>
+            <button type="button" class="btn" id="btn-vnc-fs" style="height:28px;font-size:11.5px;">全屏</button>
+          </div>
+        </div>
+        <div class="vnc-stage" id="vnc-stage">
+          <canvas id="vnc-canvas" width="640" height="360"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 6: COLLABORATIVE WHITEBOARD -->
+    <div class="ws-view" id="view-wb">
+      <div class="panel-card">
+        <div class="wb-tools" id="wb-tools">
+          <div class="seg-inline" id="wb-tool-seg">
+            <button type="button" class="active" data-wb-tool="pen">画笔</button>
+            <button type="button" data-wb-tool="highlighter">荧光</button>
+            <button type="button" data-wb-tool="line">直线</button>
+            <button type="button" data-wb-tool="rect">矩形</button>
+            <button type="button" data-wb-tool="circle">椭圆</button>
+            <button type="button" data-wb-tool="eraser">橡皮</button>
+          </div>
+          <div class="row-wrap" id="wb-colors">
+            <button type="button" class="wb-swatch active" data-color="#0F172A" style="background:#0F172A;"></button>
+            <button type="button" class="wb-swatch" data-color="#0284C7" style="background:#0284C7;"></button>
+            <button type="button" class="wb-swatch" data-color="#059669" style="background:#059669;"></button>
+            <button type="button" class="wb-swatch" data-color="#DC2626" style="background:#DC2626;"></button>
+            <button type="button" class="wb-swatch" data-color="#D97706" style="background:#D97706;"></button>
+            <button type="button" class="wb-swatch" data-color="#7C3AED" style="background:#7C3AED;"></button>
+          </div>
+          <select class="inp" id="wb-width" style="width:74px;height:28px;font-size:11.5px;padding:0 6px;">
+            <option value="2">2px</option>
+            <option value="3" selected>3px</option>
+            <option value="5">5px</option>
+            <option value="8">8px</option>
+          </select>
+          <select class="inp" id="wb-paper" style="width:76px;height:28px;font-size:11.5px;padding:0 6px;">
+            <option value="blank">空白</option>
+            <option value="grid" selected>方格</option>
+            <option value="dot">点阵</option>
+          </select>
+          <button type="button" class="btn" id="btn-wb-undo" style="height:28px;font-size:11.5px;">撤销</button>
+          <button type="button" class="btn danger" id="btn-wb-clear" style="height:28px;font-size:11.5px;">清空</button>
+          <button type="button" class="btn" id="btn-wb-png" style="height:28px;font-size:11.5px;padding:0 9px;">PNG</button>
+          <button type="button" class="btn primary" id="btn-wb-svg" style="height:28px;font-size:11.5px;padding:0 9px;">SVG</button>
+          <span style="font-family:var(--mono);font-size:11px;color:var(--muted);margin-left:auto;" id="wb-count">0 strokes · E2EE</span>
+        </div>
+        <div class="wb-canvas-wrap">
+          <canvas id="wb-canvas"></canvas>
+        </div>
+      </div>
+    </div>
   </main>
 
   <input type="file" id="file-picker" multiple hidden />
+  <input type="file" id="folder-picker" webkitdirectory multiple hidden />
 
   <!-- Pairing / Personal Space Modal -->
   <div class="modal-backdrop" id="modal-pair">
@@ -898,6 +1285,15 @@
           <span data-en>Share audio (when supported)</span>
         </label>
 
+        <div class="row-wrap" style="justify-content:space-between;padding:0 4px;">
+          <span style="font-size:12px;color:var(--muted);">画质预设</span>
+          <div class="seg-inline" id="share-quality-seg">
+            <button type="button" data-q="hd">清晰 1080p</button>
+            <button type="button" class="active" data-q="smooth">流畅 720p</button>
+            <button type="button" data-q="eco">省流 540p</button>
+          </div>
+        </div>
+
         <button type="button" class="share-opt" id="btn-share-camera">
           <div class="share-opt-ico">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
@@ -946,6 +1342,8 @@
         </div>
         <div class="viewer-tools">
           <button type="button" class="viewer-btn" id="btn-viewer-fit"><span data-zh>适应</span><span data-en>Fit</span></button>
+          <button type="button" class="viewer-btn" id="btn-viewer-rot">旋转 0°</button>
+          <button type="button" class="viewer-btn" id="btn-viewer-pip">PiP</button>
           <button type="button" class="viewer-btn" id="btn-viewer-mute"><span data-zh>静音</span><span data-en>Muted</span></button>
           <button type="button" class="viewer-btn" id="btn-viewer-fs"><span data-zh>全屏</span><span data-en>Fullscreen</span></button>
           <button type="button" class="viewer-btn danger" id="btn-viewer-stop"><span data-zh>断开</span><span data-en>Close</span></button>
@@ -1064,11 +1462,117 @@
     </div>
   </div>
 
+  <!-- Ephemeral Dead-Drop Modal -->
+  <div class="modal-backdrop" id="modal-drop">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <span>临时取件码 / 阅后即焚快传</span>
+        <button type="button" class="pill-btn sq" data-close="modal-drop">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="tabs">
+          <button type="button" class="tab-btn active" data-drop-tab="create">生成取件码</button>
+          <button type="button" class="tab-btn" data-drop-tab="pickup">输入取件</button>
+        </div>
+        <div id="drop-pane-create" style="display:flex;flex-direction:column;gap:10px;">
+          <input type="file" id="drop-file-input" multiple class="inp" style="padding:6px;height:auto;" />
+          <textarea class="inp" id="drop-text-input" placeholder="或输入要临时分享的文本/链接…" style="height:68px;"></textarea>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;">
+            <input type="checkbox" id="drop-burn" checked />
+            <span>阅后即焚（校验完成后立即销毁取件通道）</span>
+          </label>
+          <button type="button" class="btn primary" id="btn-drop-create">生成 6 位取件码</button>
+          <div id="drop-result" style="display:none;flex-direction:column;align-items:center;gap:8px;">
+            <div class="qr-wrap" id="drop-qr" style="width:160px;height:160px;"></div>
+            <div class="pair-code-big" id="drop-code-show" style="font-size:24px;">------</div>
+            <div style="font-size:12px;color:var(--muted);" id="drop-status">等待对方取件…</div>
+            <button type="button" class="btn danger" id="btn-drop-stop" style="height:30px;font-size:12px;">关闭取件</button>
+          </div>
+        </div>
+        <div id="drop-pane-pickup" style="display:none;flex-direction:column;gap:10px;">
+          <input type="text" class="inp" id="drop-code-inp" placeholder="输入 6 位取件码" style="text-align:center;font-family:var(--mono);font-weight:700;letter-spacing:0.18em;" />
+          <button type="button" class="btn primary" id="btn-drop-pull">立即提取</button>
+          <div style="font-size:12px;color:var(--muted);text-align:center;" id="drop-pull-status"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cloud Profile Modal -->
+  <div class="modal-backdrop" id="modal-cloud">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <span>添加 WebDAV / S3 云盘</span>
+        <button type="button" class="pill-btn sq" data-close="modal-cloud">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="seg-inline" id="cloud-type-seg" style="align-self:flex-start;">
+          <button type="button" class="active" data-ct="webdav">WebDAV</button>
+          <button type="button" data-ct="s3">S3 兼容</button>
+        </div>
+        <div><label class="field-lbl">名称</label><input class="inp" id="cp-name" placeholder="我的 NAS / R2" /></div>
+        <div><label class="field-lbl">服务地址 URL / Endpoint</label><input class="inp" id="cp-url" placeholder="https://dav.example.com/dav/" /></div>
+        <div id="cp-dav-fields" style="display:flex;flex-direction:column;gap:8px;">
+          <div><label class="field-lbl">用户名</label><input class="inp" id="cp-user" /></div>
+          <div><label class="field-lbl">密码 / 应用密码</label><input class="inp" id="cp-pass" type="password" /></div>
+        </div>
+        <div id="cp-s3-fields" style="display:none;flex-direction:column;gap:8px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div><label class="field-lbl">Bucket</label><input class="inp" id="cp-bucket" /></div>
+            <div><label class="field-lbl">Region</label><input class="inp" id="cp-region" value="auto" /></div>
+          </div>
+          <div><label class="field-lbl">Access Key ID</label><input class="inp" id="cp-ak" /></div>
+          <div><label class="field-lbl">Secret Access Key</label><input class="inp" id="cp-sk" type="password" /></div>
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;">
+          <input type="checkbox" id="cp-proxy" checked />
+          <span>通过 /api/proxy 转发（解决跨域 CORS）</span>
+        </label>
+        <button type="button" class="btn primary" id="btn-cp-save">保存并挂载</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Incoming Voice Invite Modal -->
+  <div class="modal-backdrop" id="modal-voice-invite">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head"><span>收到加密语音通话邀请</span></div>
+      <div class="modal-body">
+        <div style="background:var(--surface);padding:12px;border-radius:12px;border:1px solid var(--line);">
+          <strong id="voice-inv-from">-</strong>
+          <div style="font-size:12px;color:var(--muted);font-family:var(--mono);margin-top:4px;" id="voice-inv-meta">KTP/1 Voice</div>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn danger" id="btn-voice-reject" style="flex:1;">拒绝</button>
+          <button type="button" class="btn primary" id="btn-voice-accept" style="flex:1;">接听</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- File Preview Modal (LAN Drive / Cloud) -->
+  <div class="modal-backdrop" id="modal-preview">
+    <div class="modal-card" style="max-width:760px;" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <span id="preview-title">文件预览</span>
+        <button type="button" class="pill-btn sq" data-close="modal-preview">✕</button>
+      </div>
+      <div class="modal-body" id="preview-body" style="align-items:center;"></div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
+  <script src="./vendor/xterm.js"></script>
+  <script src="./vendor/addon-fit.js"></script>
   <script src="./jsqr.min.js"></script>
   <script src="./kwikr-qr.js"></script>
+  <script src="./kwikr-zip.js"></script>
   <script src="./kwikr-protocol.js"></script>
+  <script src="./kwikr-cloud.js"></script>
+  <script src="./kwikr-ssh.js"></script>
+  <script src="./kwikr-vnc.js"></script>
+  <script src="./kwikr-whiteboard.js"></script>
   <script>
     (function () {
       'use strict';
@@ -1260,11 +1764,27 @@
               <button type="button" class="btn primary" data-act="file">${t('传文件', 'File')}</button>
               <button type="button" class="btn" data-act="text">${t('发文本', 'Text')}</button>
               <button type="button" class="btn" data-act="share">${t('投屏', 'Screen')}</button>
+            </div>
+            <div class="peer-actions-sub">
+              <button type="button" class="btn" data-act="folder">${t('文件夹', 'Folder')}</button>
+              <button type="button" class="btn" data-act="voice">${t('语音', 'Voice')}</button>
+              ${client.peerDrives && client.peerDrives.has(p.id) ? `<button type="button" class="btn" data-act="drive">${t('共享盘', 'Drive')}</button>` : ''}
             </div>`;
           card.querySelector('.peer-name').textContent = p.name;
           card.querySelector('[data-act="file"]').onclick = () => {
             state.fileTargetPeerId = p.id;
             $('file-picker').click();
+          };
+          card.querySelector('[data-act="folder"]').onclick = () => {
+            state.fileTargetPeerId = p.id;
+            $('folder-picker').click();
+          };
+          card.querySelector('[data-act="voice"]').onclick = () => {
+            client.startVoice(p.id).catch((err) => toast(err?.message || String(err)));
+          };
+          const drvBtn = card.querySelector('[data-act="drive"]');
+          if (drvBtn) drvBtn.onclick = () => {
+            if (window.kwikrWorkspace) window.kwikrWorkspace.openPeerDrive(p.id);
           };
           card.querySelector('[data-act="text"]').onclick = () => {
             state.textTargetPeerId = p.id;
@@ -1274,12 +1794,23 @@
             setTimeout(() => $('inp-text-body').focus(), 60);
           };
           card.querySelector('[data-act="share"]').onclick = () => openShareModal(p);
-          // Drag & drop directly onto peer card
+          // Drag & drop files or entire folders (auto-ZIP) directly onto peer card
           card.addEventListener('dragover', (e) => { e.preventDefault(); card.classList.add('drag-over'); });
           card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
-          card.addEventListener('drop', (e) => {
+          card.addEventListener('drop', async (e) => {
             e.preventDefault();
             card.classList.remove('drag-over');
+            if (e.dataTransfer?.items?.length && window.KwikrZip) {
+              const { entries, hasDirectories } = await KwikrZip.collectDroppedEntries(e.dataTransfer.items);
+              if (hasDirectories && entries.length) {
+                const root = entries[0].path.split('/')[0] || 'folder';
+                const zipBlob = await KwikrZip.buildZipBlob(entries);
+                const zipFile = new File([zipBlob], `${root}.zip`, { type: 'application/zip' });
+                client.sendFiles(p.id, [zipFile], { isFolder: true }).catch((err) => toast(err.message));
+                toast(`${t('已打包文件夹并发送', 'Zipped & sending folder')}: ${root}.zip`);
+                return;
+              }
+            }
             if (e.dataTransfer?.files?.length) {
               client.sendFiles(p.id, e.dataTransfer.files).catch((err) => toast(err.message));
             }
@@ -2119,6 +2650,10 @@
         }
       };
 
+      window.kwikrApp = {
+        $, state, client, t, toast, fmtBytes, genCode, renderPeers, renderMsgs, renderTxs, openShareModal, updateShareBanner, closeViewerModal
+      };
+
       syncSpaceBadge();
       renderPeers();
       client.connect();
@@ -2128,5 +2663,6 @@
       }
     })();
   </script>
+  <script src="./kwikr-workspace.js"></script>
 </body>
 </html>
