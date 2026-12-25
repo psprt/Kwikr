@@ -812,6 +812,39 @@
       }
     }
 
+    async sendHandoff(obj, targetPeerId = null) {
+      const targets = targetPeerId
+        ? [this.peers.get(targetPeerId)].filter(Boolean)
+        : Array.from(this.peers.values());
+      for (const peer of targets) {
+        if (!peer.aesKey) continue;
+        const cipher = await encryptJson(peer.aesKey, Object.assign({ ts: Date.now() }, obj));
+        this._sendSignal(peer.id, 'ktp-handoff', { cipher });
+      }
+    }
+
+    async sendNoteSync(obj, targetPeerId = null) {
+      const targets = targetPeerId
+        ? [this.peers.get(targetPeerId)].filter(Boolean)
+        : Array.from(this.peers.values());
+      for (const peer of targets) {
+        if (!peer.aesKey) continue;
+        const cipher = await encryptJson(peer.aesKey, Object.assign({ ts: Date.now() }, obj));
+        this._sendSignal(peer.id, 'ktp-note', { cipher });
+      }
+    }
+
+    async sendTermBroadcast(obj, targetPeerId = null) {
+      const targets = targetPeerId
+        ? [this.peers.get(targetPeerId)].filter(Boolean)
+        : Array.from(this.peers.values());
+      for (const peer of targets) {
+        if (!peer.aesKey) continue;
+        const cipher = await encryptJson(peer.aesKey, obj);
+        this._sendSignal(peer.id, 'ktp-term-bc', { cipher });
+      }
+    }
+
     /* Initiate encrypted file transfer with optional metadata flags */
     async sendFiles(peerId, files, extraMeta = {}) {
       const peer = this.peers.get(peerId);
@@ -976,6 +1009,30 @@
         try {
           const evt = await decryptJson(peer.aesKey, payload.cipher);
           this._emit('wb-event', { peerId: peer.id, peerName: peer.name, evt });
+        } catch (_) {}
+        return;
+      }
+
+      if (kind === 'ktp-handoff') {
+        try {
+          const item = await decryptJson(peer.aesKey, payload.cipher);
+          this._emit('handoff-recv', { peerId: peer.id, peerName: peer.name, sas: peer.sas, item });
+        } catch (_) {}
+        return;
+      }
+
+      if (kind === 'ktp-note') {
+        try {
+          const note = await decryptJson(peer.aesKey, payload.cipher);
+          this._emit('note-sync', { peerId: peer.id, peerName: peer.name, note });
+        } catch (_) {}
+        return;
+      }
+
+      if (kind === 'ktp-term-bc') {
+        try {
+          const msg = await decryptJson(peer.aesKey, payload.cipher);
+          this._emit('term-bc', { peerId: peer.id, peerName: peer.name, sas: peer.sas, msg });
         } catch (_) {}
         return;
       }

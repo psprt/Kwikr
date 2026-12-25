@@ -799,6 +799,86 @@
     }
     .seg-inline button.active { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
 
+    /* v3.0 Notes (TeX Math), Tools, Handoff & LAN Dashboard */
+    .handoff-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      background: linear-gradient(135deg, rgba(2, 132, 199, 0.12), rgba(124, 58, 237, 0.08));
+      border: 1px solid rgba(2, 132, 199, 0.35);
+      border-radius: 14px;
+      padding: 11px 16px;
+    }
+    .handoff-banner.active { display: flex; }
+    .notes-split {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      min-height: 390px;
+    }
+    .notes-editor {
+      width: 100%;
+      min-height: 380px;
+      border-radius: 12px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface);
+      color: var(--ink);
+      padding: 12px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.65;
+      resize: vertical;
+      outline: none;
+    }
+    .notes-preview {
+      min-height: 380px;
+      max-height: 540px;
+      overflow: auto;
+      border-radius: 12px;
+      border: 1px solid var(--line);
+      background: var(--card);
+      padding: 14px 16px;
+      font-size: 14px;
+      line-height: 1.7;
+    }
+    .notes-preview h1, .notes-preview h2, .notes-preview h3 { margin: 0.4em 0 0.5em; }
+    .notes-preview .math-inline, .notes-preview .math-display {
+      font-family: "STIX Two Text", "Cambria Math", "Times New Roman", Georgia, serif;
+    }
+    .notes-preview .math-display {
+      text-align: center; font-size: 1.22em; margin: 12px 0; padding: 12px;
+      background: var(--surface); border-radius: 10px; border: 1px solid var(--line);
+    }
+    .notes-preview .math-it { font-style: italic; }
+    .notes-preview .math-rm { font-style: normal; }
+    .notes-preview .math-frac {
+      display: inline-flex; flex-direction: column; align-items: center;
+      vertical-align: middle; margin: 0 3px; line-height: 1.1;
+    }
+    .notes-preview .math-num { border-bottom: 1px solid currentColor; padding: 0 3px; }
+    .notes-preview .math-den { padding: 0 3px; }
+    .notes-preview .math-sqrt { display: inline-flex; align-items: center; }
+    .notes-preview .math-radicand { border-top: 1px solid currentColor; padding: 0 2px; }
+    .notes-preview .md-pre { background: #0B0E14; color: #E2E8F0; padding: 12px; border-radius: 10px; overflow: auto; font-size: 12px; }
+    .notes-preview .md-code { background: var(--surface); padding: 1px 5px; border-radius: 5px; font-family: var(--mono); font-size: 0.9em; }
+    .notes-preview blockquote { border-left: 3px solid var(--accent); margin: 8px 0; padding: 4px 12px; color: var(--muted); }
+    .lan-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+    .lan-card {
+      background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+      padding: 12px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .term-watch-pre {
+      width: 100%; height: 340px; overflow: auto;
+      background: #0B0E14; color: #E2E8F0; border-radius: 12px;
+      padding: 12px; font-family: var(--mono); font-size: 12px;
+      white-space: pre-wrap; word-break: break-all; margin: 0;
+    }
+    @media (max-width: 720px) {
+      .notes-split { grid-template-columns: 1fr; }
+    }
+
     @media (max-width: 600px) {
       .container { padding: 0 14px; }
       .identity-card { padding: 14px; }
@@ -853,6 +933,19 @@
   </header>
 
   <main class="container">
+    <!-- Incoming Handoff Banner -->
+    <section class="handoff-banner" id="handoff-banner">
+      <div class="row-wrap" style="min-width:0;">
+        <span class="tag relay">HANDOFF</span>
+        <strong style="font-size:13px;" id="handoff-title">-</strong>
+        <span style="font-size:12px;color:var(--muted);word-break:break-all;" id="handoff-detail"></span>
+      </div>
+      <div class="row-wrap">
+        <a class="btn primary" id="handoff-open" target="_blank" rel="noopener noreferrer" style="height:28px;font-size:12px;">打开续看</a>
+        <button type="button" class="btn" id="handoff-dismiss" style="height:28px;font-size:12px;">忽略</button>
+      </div>
+    </section>
+
     <!-- Active Voice Intercom Banner -->
     <section class="voice-banner" id="voice-banner">
       <div class="row-wrap">
@@ -933,6 +1026,14 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>
         <span data-zh>白板</span><span data-en>Board</span>
       </button>
+      <button type="button" class="ws-tab" data-tab="notes">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        <span data-zh>笔记</span><span data-en>Notes</span>
+      </button>
+      <button type="button" class="ws-tab" data-tab="tools">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+        <span data-zh>工具</span><span data-en>Tools</span>
+      </button>
     </nav>
 
     <!-- TAB 1: TRANSFER -->
@@ -943,6 +1044,9 @@
           <span data-en>Drop folders (ZIP), Ctrl/Cmd+V paste images, resume large files</span>
         </span>
         <div class="row-wrap">
+          <button type="button" class="btn" id="btn-open-handoff" style="height:32px;font-size:12px;">
+            <span data-zh>接力 Handoff</span><span data-en>Handoff</span>
+          </button>
           <button type="button" class="btn" id="btn-open-drop-create" style="height:32px;font-size:12px;">
             <span data-zh>临时取件码</span><span data-en>Drop Code</span>
           </button>
@@ -1051,9 +1155,28 @@
           </div>
         </div>
         <div class="row-wrap" style="justify-content:space-between;">
-          <span style="font-family:var(--mono);font-size:11.5px;color:var(--muted);" id="ssh-status">就绪 · 浏览器端本地 SSH2 (ECDH P-256 + AES-256-GCM)</span>
-          <button type="button" class="btn" id="btn-ssh-sftp" style="height:28px;font-size:11.5px;">打开 SFTP 文件</button>
+          <div class="row-wrap">
+            <div class="seg-inline" id="ssh-auth-seg">
+              <button type="button" class="active" data-auth="password">密码</button>
+              <button type="button" data-auth="publickey">私钥 PEM</button>
+            </div>
+            <button type="button" class="btn" id="btn-ssh-save-bm" style="height:28px;font-size:11.5px;">保存主机</button>
+          </div>
+          <div class="row-wrap">
+            <button type="button" class="btn" id="btn-ssh-bc" style="height:28px;font-size:11.5px;">广播终端</button>
+            <button type="button" class="btn" id="btn-ssh-sftp" style="height:28px;font-size:11.5px;">打开 SFTP 文件</button>
+          </div>
         </div>
+        <div id="ssh-key-wrap" style="display:none;flex-direction:column;gap:6px;">
+          <div class="row-wrap" style="justify-content:space-between;">
+            <span class="field-lbl" style="margin:0;">支持 PKCS#8 (Ed25519 / ECDSA P-256 / RSA) 与未加密 OpenSSH Ed25519</span>
+            <button type="button" class="btn" id="btn-ssh-key-file" style="height:26px;font-size:11px;">导入私钥文件</button>
+            <input type="file" id="ssh-key-input" hidden />
+          </div>
+          <textarea class="inp" id="ssh-privkey" placeholder="-----BEGIN PRIVATE KEY-----&#10;..." style="height:78px;font-family:var(--mono);font-size:11.5px;"></textarea>
+        </div>
+        <div class="row-wrap" id="ssh-bookmarks"></div>
+        <span style="font-family:var(--mono);font-size:11.5px;color:var(--muted);" id="ssh-status">就绪 · 浏览器端本地 SSH2 (ECDH P-256 + AES-256-GCM)</span>
         <div class="ssh-term-wrap" id="ssh-term"></div>
         <div class="ssh-keys" id="ssh-keys">
           <button type="button" class="btn" data-key="\x1b">Esc</button>
@@ -1107,6 +1230,10 @@
         <div class="vnc-stage" id="vnc-stage">
           <canvas id="vnc-canvas" width="640" height="360"></canvas>
         </div>
+        <div class="row-wrap" style="justify-content:space-between;padding:10px 12px;background:var(--surface);border:1px solid var(--line);border-radius:12px;">
+          <span style="font-size:12px;color:var(--muted);">不想配置 VNC？使用零依赖单文件桌面伴侣脚本：<code style="font-family:var(--mono);">python3 kwikr-companion.py --port 5908</code></span>
+          <a class="btn" href="./kwikr-companion.py" download="kwikr-companion.py" style="height:28px;font-size:11.5px;">下载伴侣脚本</a>
+        </div>
       </div>
     </div>
 
@@ -1150,6 +1277,91 @@
         <div class="wb-canvas-wrap">
           <canvas id="wb-canvas"></canvas>
         </div>
+      </div>
+    </div>
+    <!-- TAB 7: E2EE MARKDOWN + LATEX COLLABORATIVE NOTES -->
+    <div class="ws-view" id="view-notes">
+      <div class="panel-card">
+        <div class="row-wrap" style="justify-content:space-between;">
+          <input class="inp" id="note-title" value="未命名演算笔记" style="max-width:260px;height:32px;font-size:13.5px;font-weight:700;" />
+          <div class="row-wrap">
+            <span style="font-family:var(--mono);font-size:11px;color:var(--muted);" id="note-sync-status">E2EE 实时同步就绪</span>
+            <button type="button" class="btn" id="btn-note-md" style="height:28px;font-size:11.5px;">导出 .md</button>
+            <button type="button" class="btn primary" id="btn-note-html" style="height:28px;font-size:11.5px;">导出 .html</button>
+          </div>
+        </div>
+        <div class="notes-split">
+          <textarea class="notes-editor" id="note-editor" placeholder="输入 Markdown 与 LaTeX 公式（如 $\varphi(x)$ 或 $$\int_{-2}^{2} \varphi(x)\,dx$$）…"># 概率分布演算笔记
+
+标准正态分布密度函数与区间概率：
+
+$$\varphi(x) = \frac{1}{\sqrt{2\pi}} e^{-x^2/2}$$
+
+$$\int_{-2}^{2} \varphi(x) dx \approx 0.9545$$
+
+- 支持行内公式 $E[X] = \mu$ 与常见符号 $\sum, \prod, \nabla, \mathbb{R}$
+- 输入内容通过 KTP/1 自动端到端加密同步至同空间设备</textarea>
+          <div class="notes-preview" id="note-preview"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 8: TOOLS (PRIVACY MEDIA / PDF, LAN PROBE, ENCRYPTED VAULT) -->
+    <div class="ws-view" id="view-tools">
+      <!-- 1. Privacy Media & PDF Toolkit -->
+      <div class="panel-card">
+        <div class="row-wrap" style="justify-content:space-between;">
+          <strong style="font-size:14.5px;">隐私多媒体与 PDF 工具箱（全本地零上传）</strong>
+          <span class="tag p2p">100% Local</span>
+        </div>
+        <div class="row-wrap">
+          <select class="inp" id="img-fmt" style="width:128px;height:32px;font-size:12px;">
+            <option value="image/webp">转为 WebP</option>
+            <option value="image/jpeg">转为 JPEG</option>
+            <option value="image/png">转为 PNG</option>
+          </select>
+          <input class="inp" id="img-maxw" type="number" placeholder="最大宽度(px,0不限)" value="0" style="width:155px;height:32px;font-size:12px;" />
+          <input class="inp" id="img-qual" type="number" min="0.1" max="1" step="0.05" value="0.82" style="width:86px;height:32px;font-size:12px;" title="质量 0.1-1.0" />
+          <button type="button" class="btn primary" id="btn-img-scrub" style="height:32px;font-size:12px;">图片压缩 / 去 EXIF</button>
+          <button type="button" class="btn" id="btn-imgs-pdf" style="height:32px;font-size:12px;">多图合 PDF</button>
+        </div>
+        <div class="row-wrap">
+          <input class="inp" id="pdf-range" value="1" placeholder="页码范围 如 1,3-5" style="width:170px;height:32px;font-size:12px;font-family:var(--mono);" />
+          <button type="button" class="btn" id="btn-pdf-split" style="height:32px;font-size:12px;">选择 PDF 拆分</button>
+        </div>
+        <input type="file" id="tool-img-input" accept="image/*" hidden />
+        <input type="file" id="tool-pdf-imgs-input" accept="image/*" multiple hidden />
+        <input type="file" id="tool-pdf-split-input" accept="application/pdf" hidden />
+        <div id="tool-result" style="font-size:12.5px;color:var(--muted);"></div>
+      </div>
+
+      <!-- 2. LAN Service Dashboard & TCP Probe -->
+      <div class="panel-card">
+        <div class="row-wrap" style="justify-content:space-between;">
+          <strong style="font-size:14.5px;">局域网服务面板 &amp; TCP 探针</strong>
+          <div class="row-wrap">
+            <button type="button" class="btn" id="btn-lan-add" style="height:30px;font-size:12px;">添加服务</button>
+            <button type="button" class="btn primary" id="btn-lan-probe-all" style="height:30px;font-size:12px;">全部探测</button>
+          </div>
+        </div>
+        <div class="lan-grid" id="lan-grid"></div>
+      </div>
+
+      <!-- 3. Encrypted Host & Key Vault -->
+      <div class="panel-card">
+        <div class="row-wrap" style="justify-content:space-between;">
+          <strong style="font-size:14.5px;">加密主机与密钥库（PBKDF2 + AES-256-GCM）</strong>
+          <span class="tag" id="vault-state-tag">未解锁</span>
+        </div>
+        <div class="row-wrap">
+          <input class="inp" id="vault-pass" type="password" placeholder="输入主口令" style="width:190px;height:32px;font-size:12.5px;" />
+          <button type="button" class="btn primary" id="btn-vault-unlock" style="height:32px;font-size:12px;">解锁 / 初始化</button>
+          <button type="button" class="btn" id="btn-vault-lock" style="height:32px;font-size:12px;">锁定</button>
+          <button type="button" class="btn" id="btn-vault-export" style="height:32px;font-size:12px;">导出加密 JSON</button>
+          <button type="button" class="btn" id="btn-vault-import" style="height:32px;font-size:12px;">导入</button>
+          <input type="file" id="vault-file-input" accept="application/json,.json" hidden />
+        </div>
+        <div style="font-size:12px;color:var(--muted);" id="vault-info">主口令仅在浏览器内存派生密钥，导出文件可跨设备安全迁移 SSH 主机、私钥与云盘配置。</div>
       </div>
     </div>
   </main>
@@ -1561,6 +1773,42 @@
     </div>
   </div>
 
+  <!-- Cross-Device Handoff Modal -->
+  <div class="modal-backdrop" id="modal-handoff">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <span>跨设备接力 Handoff</span>
+        <button type="button" class="pill-btn sq" data-close="modal-handoff">✕</button>
+      </div>
+      <div class="modal-body">
+        <div><label class="field-lbl">网页 / 视频 / 文档链接</label><input class="inp" id="ho-url" placeholder="https://..." /></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div><label class="field-lbl">视频时间戳（如 03:25）</label><input class="inp" id="ho-ts" placeholder="可选" style="font-family:var(--mono);" /></div>
+          <div><label class="field-lbl">文档页码（如 12）</label><input class="inp" id="ho-page" placeholder="可选" style="font-family:var(--mono);" /></div>
+        </div>
+        <div><label class="field-lbl">标题备注</label><input class="inp" id="ho-title" placeholder="继续阅读…" /></div>
+        <button type="button" class="btn primary" id="btn-ho-send">加密推送给在线设备</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SSH Terminal Broadcast Viewer Modal -->
+  <div class="modal-backdrop" id="modal-term-watch">
+    <div class="modal-card" style="max-width:780px;" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <span id="tw-title">终端实时广播</span>
+        <button type="button" class="pill-btn sq" id="btn-tw-close">✕</button>
+      </div>
+      <div class="modal-body">
+        <pre class="term-watch-pre" id="tw-out"></pre>
+        <div class="row-wrap" id="tw-input-row" style="display:none;">
+          <input class="inp" id="tw-cmd" placeholder="输入命令并回车协同操作…" style="flex:1;height:34px;font-family:var(--mono);font-size:12px;" />
+          <button type="button" class="btn primary" id="btn-tw-send" style="height:34px;">发送</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
   <script src="./vendor/xterm.js"></script>
@@ -1573,6 +1821,10 @@
   <script src="./kwikr-ssh.js"></script>
   <script src="./kwikr-vnc.js"></script>
   <script src="./kwikr-whiteboard.js"></script>
+  <script src="./kwikr-vault.js"></script>
+  <script src="./kwikr-tools.js"></script>
+  <script src="./kwikr-notes.js"></script>
+  <script src="./kwikr-lan.js"></script>
   <script>
     (function () {
       'use strict';
