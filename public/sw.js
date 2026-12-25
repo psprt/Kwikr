@@ -1,10 +1,19 @@
-const CACHE = 'kwikr-shell-v3';
+const CACHE = 'kwikr-shell-v4';
 const SHELL = [
   './',
   './index.html',
+  './vendor/xterm.css',
+  './vendor/xterm.js',
+  './vendor/addon-fit.js',
   './jsqr.min.js',
-  './kwikr-protocol.js',
   './kwikr-qr.js',
+  './kwikr-zip.js',
+  './kwikr-protocol.js',
+  './kwikr-cloud.js',
+  './kwikr-ssh.js',
+  './kwikr-vnc.js',
+  './kwikr-whiteboard.js',
+  './kwikr-workspace.js',
   './manifest.webmanifest',
   './icon.svg',
   './icon-192.png'
@@ -25,7 +34,14 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   const u = new URL(e.request.url);
-  if (u.origin !== location.origin || u.pathname.startsWith('/ws') || u.pathname.startsWith('/api/')) return;
+  if (
+    u.origin !== location.origin ||
+    u.pathname.startsWith('/ws') ||
+    u.pathname.startsWith('/tcp') ||
+    u.pathname.startsWith('/api/')
+  ) {
+    return;
+  }
   e.respondWith(
     caches.open(CACHE).then((cache) =>
       cache.match(e.request).then((cached) => {

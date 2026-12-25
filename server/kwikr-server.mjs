@@ -9,6 +9,7 @@
  */
 
 import http from 'node:http';
+import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -34,11 +35,21 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.zip': 'application/zip',
   '.json': 'application/json; charset=utf-8',
   '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.ico': 'image/x-icon',
   '.txt': 'text/plain; charset=utf-8'
 };
+
+const PROXY_CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, HEAD, PUT, POST, DELETE, PROPFIND, MKCOL, MOVE, COPY, OPTIONS',
+  'Access-Control-Allow-Headers': 'Authorization, Content-Type, Depth, Destination, Overwrite, Range, If-None-Match, X-Amz-Date, X-Amz-Content-Sha256, X-Amz-Security-Token, X-Kwikr-Auth',
+  'Access-Control-Expose-Headers': 'ETag, Content-Length, Content-Type, Last-Modified, Content-Range'
+};
+const ALLOWED_PROXY_METHODS = new Set(['GET', 'HEAD', 'PUT', 'POST', 'DELETE', 'PROPFIND', 'MKCOL', 'MOVE', 'COPY', 'OPTIONS']);
 
 function sanitizeSpace(raw) {
   if (!raw) return '';
@@ -192,7 +203,82 @@ const server = http.createServer((req, res) => {
 
   if (url.pathname === '/api/health') {
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-    res.end(JSON.stringify({ ok: true, protocol: 'KTP/1', edge: false, version: '1.0.0' }));
+    res.end(JSON.stringify({
+      ok: true,
+      protocol: 'KTP/1',
+      edge: false,
+      version: '2.0.0',
+      capabilities: { tcp: true, proxy: true, lanTcp: true }
+    }));
+    return;
+  }
+
+  if (url.pathname === '/api/proxy') {
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, PROXY_CORS);
+      res.end();
+      return;
+    }
+    const targetRaw = url.searchParams.get('url') || '';
+    let targetUrl;
+    try {
+      targetUrl = new URL(targetRaw);
+    } catch (_) {
+      res.writeHead(400, { ...PROXY_CORS, 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Invalid target url' }));
+      return;
+    }
+    if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
+      res.writeHead(403, { ...PROXY_CORS, 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Only http/https allowed' }));
+      return;
+    }
+    const method = (req.method || 'GET').toUpperCase();
+    if (!ALLOWED_PROXY_METHODS.has(method)) {
+      res.writeHead(405, { ...PROXY_CORS, 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Method not allowed: ' + method }));
+      return;
+    }
+    const outHeaders = {};
+    for (const h of [
+      'authorization', 'content-type', 'depth', 'destination',
+      'overwrite', 'range', 'if-none-match', 'accept',
+      'x-amz-date', 'x-amz-content-sha256', 'x-amz-security-token'
+    ]) {
+      if (req.headers[h] !== undefined) outHeaders[h] = String(req.headers[h]);
+    }
+    if (req.headers['x-kwikr-auth'] && !outHeaders.authorization) {
+      outHeaders.authorization = String(req.headers['x-kwikr-auth']);
+    }
+
+    (async () => {
+      try {
+        let body;
+        if (method !== 'GET' && method !== 'HEAD') {
+          const chunks = [];
+          for await (const c of req) chunks.push(c);
+          if (chunks.length) body = Buffer.concat(chunks);
+        }
+        const upstream = await fetch(targetUrl.toString(), {
+          method,
+          headers: outHeaders,
+          body,
+          redirect: 'manual'
+        });
+        const resHeaders = { ...PROXY_CORS, 'cache-control': 'no-store' };
+        for (const h of ['content-type', 'etag', 'last-modified', 'content-range']) {
+          const v = upstream.headers.get(h);
+          if (v) resHeaders[h] = v;
+        }
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        resHeaders['content-length'] = String(buf.length);
+        res.writeHead(upstream.status, resHeaders);
+        res.end(buf);
+      } catch (err) {
+        res.writeHead(502, { ...PROXY_CORS, 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: String(err?.message || err) }));
+      }
+    })();
     return;
   }
 
@@ -222,7 +308,7 @@ const server = http.createServer((req, res) => {
 
 server.on('upgrade', (req, socket) => {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-  if (url.pathname !== '/ws') {
+  if (url.pathname !== '/ws' && url.pathname !== '/tcp') {
     socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
     socket.destroy();
     return;
@@ -232,6 +318,55 @@ server.on('upgrade', (req, socket) => {
     socket.destroy();
     return;
   }
+
+  /* Local LAN/Public WebSocket <-> Raw TCP Bridge for SSH2 & VNC */
+  if (url.pathname === '/tcp') {
+    const host = (url.searchParams.get('host') || '').trim();
+    const port = Number(url.searchParams.get('port') || '0');
+    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+      socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    const accept = crypto
+      .createHash('sha1')
+      .update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
+      .digest('base64');
+    socket.write(
+      'HTTP/1.1 101 Switching Protocols\r\n' +
+      'Upgrade: websocket\r\n' +
+      'Connection: Upgrade\r\n' +
+      `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
+    );
+    socket.setNoDelay(true);
+
+    let wsBridge = null;
+    const tcp = net.createConnection({ host, port });
+    tcp.setNoDelay(true);
+    let closed = false;
+    const teardown = () => {
+      if (closed) return;
+      closed = true;
+      try { tcp.destroy(); } catch (_) {}
+      try { if (wsBridge) wsBridge.close(); } catch (_) {}
+    };
+    tcp.on('data', (chunk) => {
+      if (!closed && wsBridge) wsBridge.sendBinary(chunk);
+    });
+    tcp.on('end', teardown);
+    tcp.on('close', teardown);
+    tcp.on('error', teardown);
+
+    wsBridge = attachWsDecoder(
+      socket,
+      (_isBinary, data) => {
+        if (!closed && !tcp.destroyed) tcp.write(data);
+      },
+      teardown
+    );
+    return;
+  }
+
   const accept = crypto
     .createHash('sha1')
     .update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
