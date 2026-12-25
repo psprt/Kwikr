@@ -105,6 +105,100 @@
     for (let i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]);
     return btoa(s).replace(/=+$/, '');
   }
+  function bytesFromB64(b64) {
+    const clean = String(b64 || '').replace(/\s+/g, '');
+    const s = atob(clean);
+    const out = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+    return out;
+  }
+  function b64UrlToBytes(b64u) {
+    let s = String(b64u || '').replace(/-/g, '+').replace(/_/g, '/');
+    while (s.length % 4) s += '=';
+    return bytesFromB64(s);
+  }
+
+  /* Import PKCS#8 PEM or unencrypted OpenSSH private key (Ed25519 / ECDSA P-256 / RSA-SHA-256) */
+  function buildEd25519Pkcs8FromSeed(seed32) {
+    // Minimal RFC 8410 Ed25519 PrivateKeyInfo DER prefix (16 bytes) + 32-byte seed
+    const prefix = new Uint8Array([0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20]);
+    return concat(prefix, seed32.subarray(0, 32));
+  }
+
+  async function importPrivateKey(pemText) {
+    const txt = String(pemText || '').trim();
+    if (!txt) throw new Error('Empty private key');
+
+    if (txt.includes('BEGIN OPENSSH PRIVATE KEY')) {
+      const b64 = txt.replace(/-----BEGIN OPENSSH PRIVATE KEY-----|-----END OPENSSH PRIVATE KEY-----/g, '');
+      const raw = bytesFromB64(b64);
+      const magic = dec.decode(raw.subarray(0, 15));
+      if (magic !== 'openssh-key-v1\0') throw new Error('Unsupported OpenSSH key format');
+      const r = new Reader(raw.subarray(15));
+      const cipher = r.str();
+      r.str(); r.str();
+      if (cipher !== 'none') throw new Error('Encrypted OpenSSH keys not supported; export PKCS#8 or unencrypted key');
+      const nKeys = r.u32();
+      if (nKeys < 1) throw new Error('No key found in OpenSSH file');
+      const pubBlob = r.strBytes();
+      const privAll = r.strBytes();
+      const pr = new Reader(privAll);
+      pr.u32(); pr.u32(); // checkint1, checkint2
+      const keyType = pr.str();
+      if (keyType === 'ssh-ed25519') {
+        pr.strBytes(); // pub32
+        const priv64 = pr.strBytes();
+        const der = buildEd25519Pkcs8FromSeed(priv64.subarray(0, 32));
+        const key = await crypto.subtle.importKey('pkcs8', der, { name: 'Ed25519' }, true, ['sign']);
+        return { algo: 'ssh-ed25519', key, pubBlob, kind: 'ed25519' };
+      }
+      throw new Error('OpenSSH key type not yet supported: ' + keyType + ' (use PKCS#8 PEM)');
+    }
+
+    const m = txt.match(/-----BEGIN PRIVATE KEY-----([\s\S]+?)-----END PRIVATE KEY-----/);
+    if (!m) throw new Error('Unsupported key format (expected PKCS#8 or OpenSSH PEM)');
+    const der = bytesFromB64(m[1]);
+
+    // Try Ed25519 first, then ECDSA P-256, then RSA-SHA2-256
+    try {
+      const key = await crypto.subtle.importKey('pkcs8', der, { name: 'Ed25519' }, true, ['sign']);
+      const jwk = await crypto.subtle.exportKey('jwk', key);
+      const pub32 = b64UrlToBytes(jwk.x);
+      const pubBlob = concat(sshString('ssh-ed25519'), sshString(pub32));
+      return { algo: 'ssh-ed25519', key, pubBlob, kind: 'ed25519' };
+    } catch (_) {}
+
+    try {
+      const key = await crypto.subtle.importKey('pkcs8', der, { name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']);
+      const jwk = await crypto.subtle.exportKey('jwk', key);
+      const q = concat(new Uint8Array([0x04]), b64UrlToBytes(jwk.x), b64UrlToBytes(jwk.y));
+      const pubBlob = concat(sshString('ecdsa-sha2-nistp256'), sshString('nistp256'), sshString(q));
+      return { algo: 'ecdsa-sha2-nistp256', key, pubBlob, kind: 'ecdsa' };
+    } catch (_) {}
+
+    try {
+      const key = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, true, ['sign']);
+      const jwk = await crypto.subtle.exportKey('jwk', key);
+      const pubBlob = concat(sshString('ssh-rsa'), sshMpint(b64UrlToBytes(jwk.e)), sshMpint(b64UrlToBytes(jwk.n)));
+      return { algo: 'rsa-sha2-256', key, pubBlob, kind: 'rsa' };
+    } catch (_) {}
+
+    throw new Error('Could not import PKCS#8 private key in this browser');
+  }
+
+  async function signSshPublicKey(imported, dataToSign) {
+    if (imported.kind === 'ed25519') {
+      const sig = new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, imported.key, dataToSign));
+      return concat(sshString('ssh-ed25519'), sshString(sig));
+    }
+    if (imported.kind === 'ecdsa') {
+      const sig64 = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, imported.key, dataToSign));
+      const inner = concat(sshMpint(sig64.subarray(0, 32)), sshMpint(sig64.subarray(32, 64)));
+      return concat(sshString('ecdsa-sha2-nistp256'), sshString(inner));
+    }
+    const sig = new Uint8Array(await crypto.subtle.sign({ name: 'RSASSA-PKCS1-v1_5' }, imported.key, dataToSign));
+    return concat(sshString('rsa-sha2-256'), sshString(sig));
+  }
   function equalBytes(a, b) {
     if (a.length !== b.length) return false;
     let diff = 0;
@@ -353,7 +447,7 @@
       this.closed = false;
     }
 
-    async connect({ wsUrl, host, port = 22, username = 'root', password = '', cols = 80, rows = 24 }) {
+    async connect({ wsUrl, host, port = 22, username = 'root', password = '', privateKey = '', authType = 'password', cols = 80, rows = 24 }) {
       this.disconnect();
       this.closed = false;
       this.gotVersion = false;
@@ -361,8 +455,9 @@
       this.inSeq = 0; this.outSeq = 0;
       this.encMode = null; this.decMode = null;
       this.sessionId = null; this.shellCh = null; this.sftp = null;
+      this.authState = 'idle';
       this.channels.clear();
-      this.creds = { username, password, cols, rows };
+      this.creds = { username, password, privateKey, authType, cols, rows };
 
       let target = (wsUrl || '').trim();
       if (!target) {
@@ -641,6 +736,37 @@
       }
 
       if (type === MSG_SERVICE_ACCEPT) {
+        if (this.creds.privateKey && this.creds.privateKey.trim()) {
+          try {
+            const imported = await importPrivateKey(this.creds.privateKey);
+            this.authState = 'pubkey';
+            const signPayload = concat(
+              sshString(this.sessionId),
+              new Uint8Array([MSG_USERAUTH_REQUEST]),
+              sshString(this.creds.username),
+              sshString('ssh-connection'),
+              sshString('publickey'),
+              new Uint8Array([1]),
+              sshString(imported.algo),
+              sshString(imported.pubBlob)
+            );
+            const sigBlob = await signSshPublicKey(imported, signPayload);
+            await this._sendPacket(concat(
+              new Uint8Array([MSG_USERAUTH_REQUEST]),
+              sshString(this.creds.username),
+              sshString('ssh-connection'),
+              sshString('publickey'),
+              new Uint8Array([1]),
+              sshString(imported.algo),
+              sshString(imported.pubBlob),
+              sshString(sigBlob)
+            ));
+            return;
+          } catch (err) {
+            if (!this.creds.password) throw err;
+          }
+        }
+        this.authState = 'password';
         await this._sendPacket(concat(
           new Uint8Array([MSG_USERAUTH_REQUEST]),
           sshString(this.creds.username),
@@ -659,7 +785,19 @@
 
       if (type === MSG_USERAUTH_FAILURE) {
         const methods = r.str();
-        if (this.authState === 'idle' && methods.includes('keyboard-interactive')) {
+        if (this.authState === 'pubkey' && this.creds.password && methods.includes('password')) {
+          this.authState = 'password';
+          await this._sendPacket(concat(
+            new Uint8Array([MSG_USERAUTH_REQUEST]),
+            sshString(this.creds.username),
+            sshString('ssh-connection'),
+            sshString('password'),
+            new Uint8Array([0]),
+            sshString(this.creds.password)
+          ));
+          return;
+        }
+        if ((this.authState === 'idle' || this.authState === 'password') && methods.includes('keyboard-interactive')) {
           this.authState = 'kbd';
           await this._sendPacket(concat(
             new Uint8Array([MSG_USERAUTH_REQUEST]),
@@ -865,7 +1003,7 @@
     }
   }
 
-  const api = { KwikrSshClient, KwikrSftp };
+  const api = { KwikrSshClient, KwikrSftp, importPrivateKey };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.KwikrSsh = api;
 })(typeof window !== 'undefined' ? window : globalThis);
