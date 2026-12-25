@@ -1,0 +1,1269 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light" data-lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Kwikr</title>
+  <meta name="description" content="Kwikr — 代理免疫的端到端加密跨平台局域网互传平台（KTP/1）" />
+  <meta name="theme-color" id="meta-theme-color" content="#F7F6F2" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Kwikr" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('kwikr_theme');
+        var dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+        var mtc = document.getElementById('meta-theme-color');
+        if (mtc) mtc.setAttribute('content', dark ? '#0B0D12' : '#F7F6F2');
+        var lang = localStorage.getItem('kwikr_lang');
+        if (lang === 'en' || lang === 'zh') {
+          document.documentElement.setAttribute('data-lang', lang);
+          document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --bg: #F7F6F2;
+      --bg-nav: rgba(247, 246, 242, 0.82);
+      --card: #FFFFFF;
+      --surface: #EFECE6;
+      --surface-2: #E6E2D9;
+      --ink: #15171C;
+      --ink-2: #3A3F4B;
+      --muted: #626876;
+      --line: rgba(21, 23, 28, 0.09);
+      --line-strong: rgba(21, 23, 28, 0.16);
+      --btn-bg: #15171C;
+      --btn-fg: #F7F6F2;
+      --btn-hover: #2A2E38;
+      --chip-bg: rgba(21, 23, 28, 0.05);
+      --accent: #0284C7;
+      --accent-soft: rgba(2, 132, 199, 0.11);
+      --ok: #059669;
+      --ok-soft: rgba(5, 150, 105, 0.12);
+      --warn: #D97706;
+      --warn-soft: rgba(217, 119, 6, 0.12);
+      --danger: #DC2626;
+      --shadow-card: 0 1px 2px rgba(21, 23, 28, 0.04), 0 10px 28px -12px rgba(21, 23, 28, 0.08);
+      --shadow-hover: 0 4px 12px rgba(21, 23, 28, 0.07), 0 18px 38px -16px rgba(21, 23, 28, 0.13);
+      --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    }
+    html[data-theme="dark"] {
+      --bg: #0B0D12;
+      --bg-nav: rgba(11, 13, 18, 0.82);
+      --card: #12151C;
+      --surface: #171B24;
+      --surface-2: #1E2430;
+      --ink: #F2F4F8;
+      --ink-2: #CFD5E1;
+      --muted: #8E96A6;
+      --line: rgba(255, 255, 255, 0.085);
+      --line-strong: rgba(255, 255, 255, 0.16);
+      --btn-bg: #F2F4F8;
+      --btn-fg: #0B0D12;
+      --btn-hover: #DCE1EA;
+      --chip-bg: rgba(255, 255, 255, 0.06);
+      --accent: #38BDF8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --ok: #10B981;
+      --ok-soft: rgba(16, 185, 129, 0.15);
+      --warn: #FBBF24;
+      --warn-soft: rgba(251, 191, 36, 0.14);
+      --danger: #F87171;
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 14px 32px -16px rgba(0, 0, 0, 0.65);
+      --shadow-hover: 0 4px 12px rgba(0, 0, 0, 0.45), 0 22px 44px -18px rgba(0, 0, 0, 0.78);
+    }
+    html[data-lang="zh"] [data-en] { display: none !important; }
+    html[data-lang="en"] [data-zh] { display: none !important; }
+
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100dvh;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      line-height: 1.5;
+      overflow-x: hidden;
+      transition: background-color 0.2s ease, color 0.2s ease;
+    }
+    button, input, textarea { font-family: inherit; }
+
+    .container {
+      width: 100%;
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Sticky Header */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: var(--bg-nav);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--line);
+      padding-top: env(safe-area-inset-top);
+    }
+    .topbar-inner {
+      height: 58px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .brand-group { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .brand-icon { width: 28px; height: 28px; border-radius: 8px; flex-shrink: 0; display: block; }
+    .brand-name { font-size: 15.5px; font-weight: 750; letter-spacing: -0.02em; }
+    .conn-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      height: 26px; padding: 0 10px; border-radius: 999px;
+      background: var(--card); border: 1px solid var(--line);
+      font-size: 11.5px; font-weight: 600; color: var(--ink-2);
+      white-space: nowrap; flex-shrink: 0;
+      cursor: pointer;
+    }
+    .conn-dot { width: 6.5px; height: 6.5px; border-radius: 50%; background: var(--warn); flex-shrink: 0; }
+    .conn-dot.ok { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+    .conn-dot.err { background: var(--danger); }
+
+    .nav-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .pill-btn {
+      appearance: none;
+      border: 1px solid var(--line);
+      background: var(--card);
+      color: var(--ink-2);
+      height: 32px;
+      padding: 0 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+    .pill-btn:hover { background: var(--surface); border-color: var(--line-strong); color: var(--ink); }
+    .pill-btn.primary { background: var(--btn-bg); color: var(--btn-fg); border-color: transparent; }
+    .pill-btn.primary:hover { background: var(--btn-hover); }
+    .pill-btn.sq { width: 32px; padding: 0; justify-content: center; }
+    .pill-btn svg { width: 14px; height: 14px; flex-shrink: 0; }
+    html[data-theme="light"] .ico-sun { display: none; }
+    html[data-theme="dark"] .ico-moon { display: none; }
+
+    /* Main Content */
+    main {
+      padding: 24px 0 max(48px, calc(env(safe-area-inset-bottom) + 32px));
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    /* Identity & Space Bar */
+    .identity-card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 16px 20px;
+      box-shadow: var(--shadow-card);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .self-block { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .device-avatar {
+      width: 42px; height: 42px; border-radius: 12px;
+      background: var(--accent-soft); color: var(--accent);
+      display: flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+    }
+    .device-avatar svg { width: 21px; height: 21px; }
+    .self-meta { min-width: 0; }
+    .self-name-row { display: flex; align-items: center; gap: 6px; }
+    .self-name {
+      font-size: 15.5px; font-weight: 700; letter-spacing: -0.015em;
+      cursor: pointer; border: none; background: transparent; color: var(--ink);
+      padding: 2px 4px; margin: -2px -4px; border-radius: 6px;
+    }
+    .self-name:hover { background: var(--chip-bg); }
+    .self-sub {
+      font-size: 11.5px; color: var(--muted); font-family: var(--mono);
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 2px;
+    }
+
+    .space-block { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .space-badge {
+      display: inline-flex; align-items: center; gap: 6px;
+      height: 30px; padding: 0 11px; border-radius: 999px;
+      background: var(--surface); border: 1px solid var(--line);
+      font-size: 12px; font-weight: 600; color: var(--ink-2);
+    }
+    .space-badge.active { background: var(--accent-soft); border-color: rgba(56, 189, 248, 0.35); color: var(--accent); }
+    .space-code { font-family: var(--mono); letter-spacing: 0.08em; font-weight: 700; }
+
+    /* Section Header */
+    .sec-head {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; padding: 0 2px;
+    }
+    .sec-title {
+      font-size: 12px; font-weight: 700; letter-spacing: 0.08em;
+      text-transform: uppercase; color: var(--muted); font-family: var(--mono);
+      display: inline-flex; align-items: center; gap: 8px;
+    }
+    .sec-count {
+      font-family: var(--mono); font-size: 11px; color: var(--muted);
+    }
+
+    /* Peer Grid */
+    .peers-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(275px, 1fr));
+      gap: 14px;
+    }
+    .peer-card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 18px;
+      box-shadow: var(--shadow-card);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+    }
+    .peer-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-hover); border-color: var(--line-strong); }
+    .peer-card.drag-over { border-color: var(--accent); background: var(--accent-soft); border-style: dashed; }
+    .peer-top { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .peer-info { min-width: 0; flex: 1; }
+    .peer-name { font-size: 15px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .peer-sub { font-size: 11.5px; color: var(--muted); margin-top: 1px; }
+    .peer-badges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .tag {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2.5px 8px; border-radius: 999px;
+      font-family: var(--mono); font-size: 10.5px; font-weight: 600;
+      background: var(--chip-bg); color: var(--ink-2); border: 1px solid var(--line);
+    }
+    .tag.p2p { background: var(--ok-soft); color: var(--ok); border-color: rgba(16, 185, 129, 0.25); }
+    .tag.relay { background: var(--accent-soft); color: var(--accent); border-color: rgba(56, 189, 248, 0.28); }
+    .tag.probing { background: var(--warn-soft); color: var(--warn); border-color: rgba(245, 158, 11, 0.28); }
+    .peer-actions { display: flex; gap: 8px; }
+    .peer-actions .btn { flex: 1; }
+
+    .btn {
+      appearance: none;
+      height: 36px; padding: 0 14px; border-radius: 10px;
+      font-size: 13px; font-weight: 600; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      border: 1px solid var(--line-strong); background: var(--card); color: var(--ink);
+      transition: background 0.14s, transform 0.08s;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    .btn:hover { background: var(--surface); }
+    .btn:active { transform: translateY(1px); }
+    .btn.primary { background: var(--btn-bg); color: var(--btn-fg); border-color: transparent; }
+    .btn.primary:hover { background: var(--btn-hover); }
+    .btn.danger { color: var(--danger); border-color: rgba(239, 68, 68, 0.3); }
+    .btn svg { width: 14px; height: 14px; }
+
+    /* Empty Radar State */
+    .empty-card {
+      grid-column: 1 / -1;
+      background: var(--card);
+      border: 1px dashed var(--line-strong);
+      border-radius: 18px;
+      padding: 40px 24px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+    .radar-ring {
+      width: 56px; height: 56px; border-radius: 50%;
+      background: var(--accent-soft); color: var(--accent);
+      display: flex; align-items: center; justify-content: center;
+      position: relative;
+    }
+    .radar-ring::after {
+      content: "";
+      position: absolute; inset: -6px; border-radius: 50%;
+      border: 1.5px solid var(--accent);
+      opacity: 0.35;
+      animation: pulse 2.4s ease-out infinite;
+    }
+    @keyframes pulse {
+      0% { transform: scale(0.92); opacity: 0.45; }
+      100% { transform: scale(1.45); opacity: 0; }
+    }
+    .empty-title { font-size: 16px; font-weight: 700; margin: 0; }
+    .empty-desc { max-width: 440px; font-size: 13px; color: var(--muted); margin: 0; line-height: 1.65; }
+
+    /* Transfer Queue */
+    .tx-list { display: flex; flex-direction: column; gap: 10px; }
+    .tx-card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 13px 16px;
+      box-shadow: var(--shadow-card);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .tx-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .tx-meta { min-width: 0; flex: 1; }
+    .tx-name { font-size: 13.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tx-sub { font-size: 11.5px; color: var(--muted); font-family: var(--mono); margin-top: 2px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .progress-track { height: 5px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+    .progress-bar { height: 100%; background: var(--accent); border-radius: 999px; transition: width 0.12s linear; }
+    .progress-bar.done { background: var(--ok); }
+    .progress-bar.err { background: var(--danger); }
+
+    /* Text messages inbox */
+    .msg-card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 13px 16px;
+      box-shadow: var(--shadow-card);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .msg-body {
+      font-size: 13.5px; color: var(--ink); background: var(--surface);
+      padding: 10px 12px; border-radius: 10px; word-break: break-word;
+      user-select: text; -webkit-user-select: text; white-space: pre-wrap;
+    }
+
+    /* Modals */
+    .modal-backdrop {
+      position: fixed; inset: 0; z-index: 100;
+      background: rgba(8, 10, 16, 0.58);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      width: 100%; max-width: 420px; max-height: 86dvh;
+      background: var(--card); color: var(--ink);
+      border: 1px solid var(--line-strong);
+      border-radius: 18px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.42);
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .modal-head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 14px 18px; border-bottom: 1px solid var(--line);
+      font-size: 14.5px; font-weight: 700;
+    }
+    .modal-body { padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; font-size: 13px; }
+    .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 4px; background: var(--surface); border-radius: 11px; }
+    .tab-btn {
+      height: 32px; border: none; border-radius: 8px; background: transparent;
+      color: var(--muted); font-size: 12.5px; font-weight: 650; cursor: pointer;
+    }
+    .tab-btn.active { background: var(--card); color: var(--ink); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08); }
+    .qr-wrap {
+      width: 196px; height: 196px; margin: 0 auto;
+      padding: 10px; border-radius: 14px; background: #FFFFFF;
+      border: 1px solid var(--line);
+    }
+    .qr-wrap svg { width: 100%; height: 100%; display: block; }
+    .pair-code-big {
+      text-align: center; font-family: var(--mono); font-size: 28px;
+      font-weight: 800; letter-spacing: 0.2em; color: var(--ink);
+    }
+    .field-lbl { font-size: 11.5px; font-weight: 650; color: var(--muted); margin-bottom: 5px; display: block; }
+    .inp {
+      width: 100%; height: 38px; border-radius: 10px;
+      border: 1px solid var(--line-strong); background: var(--surface);
+      color: var(--ink); padding: 0 12px; font-size: 13.5px; outline: none;
+    }
+    .inp:focus { border-color: var(--accent); }
+    textarea.inp { height: 96px; padding: 10px 12px; resize: vertical; }
+    .seg-row { display: flex; flex-direction: column; gap: 6px; }
+    .seg-opt {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 12px; border-radius: 10px;
+      border: 1px solid var(--line); background: var(--surface);
+      color: var(--ink); font-size: 12.5px; font-weight: 600; cursor: pointer;
+      text-align: left;
+    }
+    .seg-opt.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+    .diag-grid {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+      font-family: var(--mono); font-size: 11.5px;
+    }
+    .diag-cell {
+      padding: 9px 10px; border-radius: 10px;
+      background: var(--surface); border: 1px solid var(--line);
+    }
+    .diag-k { font-size: 10px; color: var(--muted); margin-bottom: 2px; }
+    .diag-v { font-weight: 700; color: var(--ink); }
+
+    .toast {
+      position: fixed;
+      bottom: max(20px, env(safe-area-inset-bottom));
+      left: 50%;
+      transform: translateX(-50%) translateY(18px);
+      padding: 8px 15px; border-radius: 999px;
+      background: var(--btn-bg); color: var(--btn-fg);
+      font-size: 12.5px; font-weight: 600;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+      opacity: 0; pointer-events: none;
+      transition: opacity 0.18s, transform 0.18s;
+      z-index: 200; white-space: nowrap;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    @media (max-width: 600px) {
+      .container { padding: 0 14px; }
+      .identity-card { padding: 14px; }
+      .hide-xs { display: none !important; }
+      .peers-grid { grid-template-columns: 1fr; }
+      .conn-pill { padding: 0 8px; font-size: 11px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand-group">
+        <svg class="brand-icon" viewBox="0 0 128 128" fill="none" aria-hidden="true">
+          <rect width="128" height="128" rx="30" fill="#12151C"/>
+          <path d="M32 76L56 52M56 52H40M56 52v16" stroke="#F2F4F8" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M96 52L72 76M72 76h16M72 76V60" stroke="#38BDF8" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="64" cy="64" r="5.5" fill="#10B981"/>
+        </svg>
+        <span class="brand-name">Kwikr</span>
+        <button type="button" class="conn-pill" id="btn-conn-pill" title="查看网络状态">
+          <span class="conn-dot" id="conn-dot"></span>
+          <span id="conn-label">连接中…</span>
+        </button>
+      </div>
+      <div class="nav-right">
+        <button type="button" class="pill-btn primary" id="btn-pair">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM19 19h2v2h-2zM14 20h3M20 14v3"/></svg>
+          <span class="hide-xs" data-zh>配对</span><span class="hide-xs" data-en>Pair</span>
+        </button>
+        <button type="button" class="pill-btn sq" id="btn-lang" aria-label="Language">
+          <span style="font-size:11px;font-weight:700;" data-zh>EN</span>
+          <span style="font-size:11px;font-weight:700;" data-en>中</span>
+        </button>
+        <button type="button" class="pill-btn sq" id="btn-theme" aria-label="Theme">
+          <svg class="ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <svg class="ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        </button>
+        <button type="button" class="pill-btn sq" id="btn-settings" aria-label="Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Self Identity & Active Space -->
+    <section class="identity-card">
+      <div class="self-block">
+        <div class="device-avatar" id="self-avatar"></div>
+        <div class="self-meta">
+          <div class="self-name-row">
+            <button type="button" class="self-name" id="btn-rename" title="点击修改设备名">我的设备</button>
+          </div>
+          <div class="self-sub">
+            <span id="self-os">Web</span>
+            <span>&middot;</span>
+            <span data-zh>KTP/1 端到端加密</span><span data-en>KTP/1 E2EE</span>
+          </div>
+        </div>
+      </div>
+      <div class="space-block">
+        <span class="space-badge" id="space-badge">
+          <span id="space-label">自动局域网</span>
+        </span>
+        <button type="button" class="pill-btn" id="btn-leave-space" style="display:none;">
+          <span data-zh>切回局域网</span><span data-en>Leave Space</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Nearby Devices -->
+    <section style="display:flex;flex-direction:column;gap:12px;">
+      <div class="sec-head">
+        <span class="sec-title">
+          <span data-zh>附近与同空间设备</span><span data-en>Devices</span>
+        </span>
+        <span class="sec-count" id="peer-count">0 online</span>
+      </div>
+      <div class="peers-grid" id="peers-grid"></div>
+    </section>
+
+    <!-- Transfers -->
+    <section id="sec-transfers" style="display:none;flex-direction:column;gap:12px;">
+      <div class="sec-head">
+        <span class="sec-title">
+          <span data-zh>传输队列</span><span data-en>Transfers</span>
+        </span>
+        <button type="button" class="pill-btn" id="btn-clear-tx" style="height:26px;font-size:11px;">
+          <span data-zh>清除已完成</span><span data-en>Clear done</span>
+        </button>
+      </div>
+      <div class="tx-list" id="tx-list"></div>
+    </section>
+
+    <!-- Received Texts -->
+    <section id="sec-msgs" style="display:none;flex-direction:column;gap:12px;">
+      <div class="sec-head">
+        <span class="sec-title">
+          <span data-zh>收到的文本 / 链接</span><span data-en>Messages</span>
+        </span>
+      </div>
+      <div class="tx-list" id="msg-list"></div>
+    </section>
+  </main>
+
+  <input type="file" id="file-picker" multiple hidden />
+
+  <!-- Pairing / Personal Space Modal -->
+  <div class="modal-backdrop" id="modal-pair">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <span data-zh>配对与个人空间</span><span data-en>Pair &amp; Personal Space</span>
+        <button type="button" class="pill-btn sq" data-close="modal-pair">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="tabs">
+          <button type="button" class="tab-btn active" data-pair-tab="create">
+            <span data-zh>创建 / 扫码</span><span data-en>Create / QR</span>
+          </button>
+          <button type="button" class="tab-btn" data-pair-tab="join">
+            <span data-zh>输入配对码</span><span data-en>Enter Code</span>
+          </button>
+        </div>
+
+        <div id="pair-pane-create" style="display:flex;flex-direction:column;gap:12px;">
+          <div class="qr-wrap" id="qr-container"></div>
+          <div class="pair-code-big" id="pair-code-display">------</div>
+          <p style="margin:0;font-size:12px;color:var(--muted);text-align:center;line-height:1.55;">
+            <span data-zh>即使设备挂着不同的 sing-box / Clash 节点，扫码或输入同一配对码即可立刻发现并端到端加密互传。</span>
+            <span data-en>Even behind different sing-box / Clash proxy exits, devices in the same space discover each other instantly with E2EE.</span>
+          </p>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;justify-content:center;">
+            <input type="checkbox" id="chk-save-space" checked />
+            <span data-zh>设为常驻个人空间（下次自动入房）</span>
+            <span data-en>Save as Personal Space (auto-join next time)</span>
+          </label>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn primary" id="btn-pair-use" style="flex:1;">
+              <span data-zh>进入此空间</span><span data-en>Use Space</span>
+            </button>
+            <button type="button" class="btn" id="btn-pair-copy">
+              <span data-zh>复制链接</span><span data-en>Copy Link</span>
+            </button>
+            <button type="button" class="btn" id="btn-pair-new" title="重新生成">↻</button>
+          </div>
+        </div>
+
+        <div id="pair-pane-join" style="display:none;flex-direction:column;gap:12px;">
+          <div>
+            <label class="field-lbl" for="inp-join-code">
+              <span data-zh>输入 6 位及以上配对码</span><span data-en>Enter pairing code (6+ chars)</span>
+            </label>
+            <input type="text" class="inp" id="inp-join-code" placeholder="如：482910" maxlength="32" style="text-transform:uppercase;letter-spacing:0.16em;font-family:var(--mono);font-weight:700;text-align:center;" />
+          </div>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;">
+            <input type="checkbox" id="chk-join-save" checked />
+            <span data-zh>设为常驻个人空间</span>
+            <span data-en>Save as Personal Space</span>
+          </label>
+          <button type="button" class="btn primary" id="btn-join-go">
+            <span data-zh>立即加入</span><span data-en>Join Space</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Send Text Modal -->
+  <div class="modal-backdrop" id="modal-text">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <span id="modal-text-title">发送加密文本</span>
+        <button type="button" class="pill-btn sq" data-close="modal-text">✕</button>
+      </div>
+      <div class="modal-body">
+        <textarea class="inp" id="inp-text-body" placeholder="输入文本、笔记或链接，端到端加密发送…"></textarea>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" class="btn" data-close="modal-text"><span data-zh>取消</span><span data-en>Cancel</span></button>
+          <button type="button" class="btn primary" id="btn-text-send"><span data-zh>加密发送</span><span data-en>Send Encrypted</span></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Incoming Offer Modal -->
+  <div class="modal-backdrop" id="modal-offer">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <span data-zh>收到文件传输请求</span><span data-en>Incoming File</span>
+      </div>
+      <div class="modal-body">
+        <div style="background:var(--surface);padding:12px;border-radius:12px;border:1px solid var(--line);">
+          <div style="font-size:14.5px;font-weight:700;word-break:break-all;" id="offer-name">-</div>
+          <div style="font-size:12px;color:var(--muted);font-family:var(--mono);margin-top:4px;" id="offer-meta">-</div>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn danger" id="btn-offer-reject" style="flex:1;"><span data-zh>拒绝</span><span data-en>Decline</span></button>
+          <button type="button" class="btn primary" id="btn-offer-accept" style="flex:1;"><span data-zh>接收并校验</span><span data-en>Accept</span></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings & Diagnostics Modal -->
+  <div class="modal-backdrop" id="modal-settings">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <span data-zh>传输策略与网络诊断</span><span data-en>Settings &amp; Diagnostics</span>
+        <button type="button" class="pill-btn sq" data-close="modal-settings">✕</button>
+      </div>
+      <div class="modal-body">
+        <div>
+          <span class="field-lbl"><span data-zh>传输模式（针对代理优化）</span><span data-en>Transport Mode</span></span>
+          <div class="seg-row" id="transport-row">
+            <button type="button" class="seg-opt" data-mode="auto">
+              <span data-zh>智能混合（推荐）</span><span data-en>Smart Hybrid (Auto)</span>
+              <span style="font-family:var(--mono);font-size:10.5px;opacity:0.7;">P2P + WSS</span>
+            </button>
+            <button type="button" class="seg-opt" data-mode="relay">
+              <span data-zh>仅加密中继（sing-box 极速）</span><span data-en>E2EE Relay Only</span>
+              <span style="font-family:var(--mono);font-size:10.5px;opacity:0.7;">TLS 443</span>
+            </button>
+            <button type="button" class="seg-opt" data-mode="p2p">
+              <span data-zh>优先直连 P2P</span><span data-en>Prefer Direct P2P</span>
+              <span style="font-family:var(--mono);font-size:10.5px;opacity:0.7;">WebRTC</span>
+            </button>
+          </div>
+        </div>
+
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+          <input type="checkbox" id="chk-auto-accept" />
+          <span data-zh>常驻个人空间内自动接收文件</span>
+          <span data-en>Auto-accept files in Personal Space</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+          <input type="checkbox" id="chk-auto-dl" checked />
+          <span data-zh>校验通过后自动保存下载</span>
+          <span data-en>Auto-download verified files</span>
+        </label>
+
+        <div>
+          <label class="field-lbl" for="inp-relay">
+            <span data-zh>自定义中继地址（留空使用当前站点）</span><span data-en>Custom Relay URL (optional)</span>
+          </label>
+          <div style="display:flex;gap:6px;">
+            <input type="text" class="inp" id="inp-relay" placeholder="wss://your-kwikr.workers.dev/ws" style="height:34px;font-size:12px;font-family:var(--mono);" />
+            <button type="button" class="btn" id="btn-save-relay" style="height:34px;"><span data-zh>应用</span><span data-en>Apply</span></button>
+          </div>
+        </div>
+
+        <div style="border-top:1px solid var(--line);padding-top:12px;">
+          <span class="field-lbl"><span data-zh>实时网络诊断</span><span data-en>Live Diagnostics</span></span>
+          <div class="diag-grid">
+            <div class="diag-cell"><div class="diag-k">SIGNALING</div><div class="diag-v" id="diag-ws">-</div></div>
+            <div class="diag-cell"><div class="diag-k">RTT</div><div class="diag-v" id="diag-rtt">-</div></div>
+            <div class="diag-cell"><div class="diag-k">P2P PROBE</div><div class="diag-v" id="diag-ice">-</div></div>
+            <div class="diag-cell"><div class="diag-k">SPACE</div><div class="diag-v" id="diag-room">-</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="./kwikr-qr.js"></script>
+  <script src="./kwikr-protocol.js"></script>
+  <script>
+    (function () {
+      'use strict';
+
+      const $ = (id) => document.getElementById(id);
+
+      /* Detect OS & Browser for clean device naming */
+      function detectPlatform() {
+        const ua = navigator.userAgent || '';
+        let os = 'Web';
+        if (/iPhone|iPad|iPod/i.test(ua)) os = /iPad/i.test(ua) ? 'iPadOS' : 'iOS';
+        else if (/Android/i.test(ua)) os = 'Android';
+        else if (/CrOS/i.test(ua)) os = 'ChromeOS';
+        else if (/Macintosh|Mac OS X/i.test(ua)) os = 'macOS';
+        else if (/Windows/i.test(ua)) os = 'Windows';
+        else if (/Linux/i.test(ua)) os = 'Linux';
+        let browser = 'Browser';
+        if (/Edg\//i.test(ua)) browser = 'Edge';
+        else if (/Chrome\//i.test(ua) && !/Edg/i.test(ua)) browser = 'Chrome';
+        else if (/Safari\//i.test(ua) && !/Chrome/i.test(ua)) browser = 'Safari';
+        else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+        return { os, browser };
+      }
+
+      const OS_ICON = {
+        iOS: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></svg>',
+        iPadOS: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="M11 18h2"/></svg>',
+        Android: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>',
+        macOS: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 19h20"/></svg>',
+        ChromeOS: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 19h20"/></svg>',
+        Windows: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
+        Linux: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
+        Web: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>'
+      };
+
+      const platform = detectPlatform();
+      const randTag = Math.random().toString(36).slice(2, 5).toUpperCase();
+
+      /* Persisted prefs */
+      function lsGet(k, d) { try { const v = localStorage.getItem(k); return v !== null ? v : d; } catch (_) { return d; } }
+      function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (_) {} }
+
+      const hashMatch = (location.hash || '').match(/s=([A-Za-z0-9]{6,32})/);
+      const urlParams = new URLSearchParams(location.search);
+      const simIp = urlParams.get('simIp') || '';
+      const initialSpace = hashMatch
+        ? hashMatch[1].toUpperCase()
+        : (urlParams.get('space') || lsGet('kwikr_space', '')).toUpperCase();
+
+      const state = {
+        name: lsGet('kwikr_name', `${platform.os} · ${randTag}`),
+        space: initialSpace,
+        transportMode: lsGet('kwikr_mode', 'auto'),
+        relayUrl: lsGet('kwikr_relay', ''),
+        autoAcceptInSpace: lsGet('kwikr_auto_accept', '0') === '1',
+        autoDownload: lsGet('kwikr_auto_dl', '1') === '1',
+        peers: new Map(),
+        txs: new Map(),
+        msgs: [],
+        pendingOfferQueue: [],
+        activeOfferId: null,
+        fileTargetPeerId: null,
+        textTargetPeerId: null,
+        generatedCode: ''
+      };
+
+      const isZh = () => document.documentElement.getAttribute('data-lang') !== 'en';
+      const t = (zh, en) => (isZh() ? zh : en);
+
+      let toastTimer = 0;
+      function toast(msg, ms = 2100) {
+        const el = $('toast');
+        el.textContent = msg;
+        el.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => el.classList.remove('show'), ms);
+      }
+
+      function fmtBytes(b) {
+        if (!b) return '0 B';
+        const u = ['B', 'KB', 'MB', 'GB'];
+        let i = 0, v = b;
+        while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+        return (v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)) + ' ' + u[i];
+      }
+
+      function genCode() {
+        const arr = new Uint32Array(1);
+        crypto.getRandomValues(arr);
+        return String(100000 + (arr[0] % 900000));
+      }
+
+      /* UI Sync */
+      $('self-avatar').innerHTML = OS_ICON[platform.os] || OS_ICON.Web;
+      $('btn-rename').textContent = state.name;
+      $('self-os').textContent = `${platform.os} / ${platform.browser}`;
+      $('chk-auto-accept').checked = state.autoAcceptInSpace;
+      $('chk-auto-dl').checked = state.autoDownload;
+      $('inp-relay').value = state.relayUrl;
+
+      function syncTransportButtons() {
+        document.querySelectorAll('#transport-row .seg-opt').forEach((b) => {
+          b.classList.toggle('active', b.dataset.mode === state.transportMode);
+        });
+      }
+      syncTransportButtons();
+
+      function syncSpaceBadge() {
+        const badge = $('space-badge');
+        const lbl = $('space-label');
+        const leave = $('btn-leave-space');
+        if (state.space) {
+          badge.classList.add('active');
+          lbl.innerHTML = `${t('私有空间', 'Space')} <span class="space-code">${state.space}</span>`;
+          leave.style.display = 'inline-flex';
+        } else {
+          badge.classList.remove('active');
+          lbl.textContent = t('自动局域网', 'Auto LAN');
+          leave.style.display = 'none';
+        }
+      }
+
+      function updateDiagnostics() {
+        $('diag-ws').textContent = client.diag.wsState.toUpperCase();
+        $('diag-rtt').textContent = client.rttMs ? `${client.rttMs} ms` : '—';
+        $('diag-ice').textContent = client.diag.iceProbe;
+        $('diag-room').textContent = state.space ? `#${state.space}` : `LAN:${client.roomHint || '—'}`;
+      }
+
+      function renderPeers() {
+        const grid = $('peers-grid');
+        const list = Array.from(state.peers.values());
+        $('peer-count').textContent = `${list.length} online`;
+        if (!list.length) {
+          grid.innerHTML = `
+            <div class="empty-card">
+              <div class="radar-ring">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" style="width:24px;height:24px;"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49M7.76 16.24a6 6 0 0 1 0-8.49M19.07 4.93a10 10 0 0 1 0 14.14M4.93 19.07a10 10 0 0 1 0-14.14"/></svg>
+              </div>
+              <h3 class="empty-title">${t('正在搜索附近与同空间设备…', 'Scanning for nearby & space devices…')}</h3>
+              <p class="empty-desc">${t(
+                '如果设备开启了 sing-box / Clash 导致出口 IP 不同，点击右上角「配对」扫码或输入同一个 6 位代码，设为常驻个人空间即可永久自动互见。',
+                'If sing-box / Clash assigns different proxy IPs, tap Pair to scan a QR or enter a 6-digit Personal Space code once for permanent auto-discovery.'
+              )}</p>
+              <button type="button" class="btn primary" id="empty-btn-pair">${t('创建配对码 / 扫码入房', 'Create Pairing Code / QR')}</button>
+            </div>`;
+          const eb = $('empty-btn-pair');
+          if (eb) eb.onclick = () => openPairModal('create');
+          return;
+        }
+
+        grid.innerHTML = '';
+        for (const p of list) {
+          const card = document.createElement('div');
+          card.className = 'peer-card';
+          card.dataset.peerId = p.id;
+          const routeTag = p.route === 'p2p'
+            ? `<span class="tag p2p">${p.candidateType === 'host' ? t('局域网直连', 'LAN Direct') : t('直连 P2P', 'Direct P2P')}</span>`
+            : p.route === 'probing'
+              ? `<span class="tag probing">${t('探测直连…', 'Probing…')}</span>`
+              : `<span class="tag relay">${t('加密中继', 'E2EE Relay')}</span>`;
+          const sasTag = p.e2eeReady
+            ? `<span class="tag">🔒 ${p.sas}</span>`
+            : `<span class="tag">…</span>`;
+          card.innerHTML = `
+            <div class="peer-top">
+              <div class="device-avatar">${OS_ICON[p.os] || OS_ICON.Web}</div>
+              <div class="peer-info">
+                <div class="peer-name"></div>
+                <div class="peer-sub">${p.os} / ${p.browser}</div>
+              </div>
+            </div>
+            <div class="peer-badges">${routeTag}${sasTag}</div>
+            <div class="peer-actions">
+              <button type="button" class="btn primary" data-act="file">${t('传文件', 'Send File')}</button>
+              <button type="button" class="btn" data-act="text">${t('发文本', 'Send Text')}</button>
+            </div>`;
+          card.querySelector('.peer-name').textContent = p.name;
+          card.querySelector('[data-act="file"]').onclick = () => {
+            state.fileTargetPeerId = p.id;
+            $('file-picker').click();
+          };
+          card.querySelector('[data-act="text"]').onclick = () => {
+            state.textTargetPeerId = p.id;
+            $('modal-text-title').textContent = `${t('发送给', 'Send to')} ${p.name}`;
+            $('inp-text-body').value = '';
+            $('modal-text').classList.add('open');
+            setTimeout(() => $('inp-text-body').focus(), 60);
+          };
+          // Drag & drop directly onto peer card
+          card.addEventListener('dragover', (e) => { e.preventDefault(); card.classList.add('drag-over'); });
+          card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
+          card.addEventListener('drop', (e) => {
+            e.preventDefault();
+            card.classList.remove('drag-over');
+            if (e.dataTransfer?.files?.length) {
+              client.sendFiles(p.id, e.dataTransfer.files).catch((err) => toast(err.message));
+            }
+          });
+          grid.appendChild(card);
+        }
+      }
+
+      function renderTxs() {
+        const sec = $('sec-transfers');
+        const listEl = $('tx-list');
+        const items = Array.from(state.txs.values()).reverse();
+        if (!items.length) { sec.style.display = 'none'; return; }
+        sec.style.display = 'flex';
+        listEl.innerHTML = '';
+        for (const tx of items) {
+          const card = document.createElement('div');
+          card.className = 'tx-card';
+          const dir = tx.direction === 'out' ? '↑' : '↓';
+          const routeLabel = tx.route === 'p2p' ? 'P2P' : 'E2EE Relay';
+          const statusLabel =
+            tx.status === 'done' ? (tx.verified ? `✓ SHA-256` : t('完成', 'Done')) :
+            tx.status === 'waiting' ? t('等待对方确认…', 'Waiting…') :
+            tx.status === 'rejected' ? t('已拒绝', 'Declined') :
+            tx.status === 'cancelled' ? t('已取消', 'Cancelled') :
+            tx.status === 'error' ? t('校验失败', 'Error') :
+            `${tx.pct}% · ${fmtBytes(tx.speedBps)}/s`;
+          const barCls = tx.status === 'done' ? 'done' : tx.status === 'error' ? 'err' : '';
+          card.innerHTML = `
+            <div class="tx-top">
+              <div class="tx-meta">
+                <div class="tx-name">${dir} <span></span></div>
+                <div class="tx-sub">
+                  <span>${tx.peerName}</span>
+                  <span>${fmtBytes(tx.size)}</span>
+                  <span>${routeLabel}</span>
+                  <span>${statusLabel}</span>
+                </div>
+              </div>
+              <div style="display:flex;gap:6px;" data-slot="act"></div>
+            </div>
+            <div class="progress-track"><div class="progress-bar ${barCls}" style="width:${tx.status === 'done' ? 100 : tx.pct}%"></div></div>`;
+          card.querySelector('.tx-name span').textContent = tx.name;
+          const actSlot = card.querySelector('[data-slot="act"]');
+          if (tx.direction === 'in' && tx.status === 'done' && tx.blobUrl) {
+            const a = document.createElement('a');
+            a.className = 'btn primary';
+            a.style.height = '30px'; a.style.fontSize = '12px';
+            a.href = tx.blobUrl; a.download = tx.name;
+            a.textContent = t('保存', 'Save');
+            actSlot.appendChild(a);
+          } else if (tx.status === 'waiting' || tx.status === 'transferring') {
+            const b = document.createElement('button');
+            b.type = 'button'; b.className = 'btn danger';
+            b.style.height = '30px'; b.style.fontSize = '12px';
+            b.textContent = t('取消', 'Cancel');
+            b.onclick = () => client.cancelTransfer(tx.txId);
+            actSlot.appendChild(b);
+          }
+          listEl.appendChild(card);
+        }
+      }
+
+      function renderMsgs() {
+        const sec = $('sec-msgs');
+        const listEl = $('msg-list');
+        if (!state.msgs.length) { sec.style.display = 'none'; return; }
+        sec.style.display = 'flex';
+        listEl.innerHTML = '';
+        for (const m of state.msgs.slice().reverse()) {
+          const card = document.createElement('div');
+          card.className = 'msg-card';
+          const dt = new Date(m.ts).toLocaleTimeString(isZh() ? 'zh-CN' : 'en-US', { hour12: false });
+          const isUrl = /^https?:\/\/\S+$/i.test(m.text.trim());
+          card.innerHTML = `
+            <div class="tx-top">
+              <div class="tx-sub" style="margin:0;"><strong>${m.peerName}</strong><span>🔒 ${m.sas || ''}</span><span>${dt}</span></div>
+              <div style="display:flex;gap:6px;" data-slot="act"></div>
+            </div>
+            <div class="msg-body"></div>`;
+          card.querySelector('.msg-body').textContent = m.text;
+          const act = card.querySelector('[data-slot="act"]');
+          if (isUrl) {
+            const a = document.createElement('a');
+            a.className = 'btn'; a.style.height = '28px'; a.style.fontSize = '11.5px';
+            a.href = m.text.trim(); a.target = '_blank'; a.rel = 'noopener noreferrer';
+            a.textContent = t('打开', 'Open');
+            act.appendChild(a);
+          }
+          const cp = document.createElement('button');
+          cp.type = 'button'; cp.className = 'btn primary';
+          cp.style.height = '28px'; cp.style.fontSize = '11.5px';
+          cp.textContent = t('复制', 'Copy');
+          cp.onclick = async () => {
+            try { await navigator.clipboard.writeText(m.text); toast(t('已复制', 'Copied')); }
+            catch (_) { toast(t('复制失败', 'Copy failed')); }
+          };
+          act.appendChild(cp);
+          listEl.appendChild(card);
+        }
+      }
+
+      /* Offer modal queue */
+      function showNextOffer() {
+        if (state.activeOfferId || !state.pendingOfferQueue.length) return;
+        const tx = state.pendingOfferQueue.shift();
+        state.activeOfferId = tx.txId;
+        $('offer-name').textContent = tx.name;
+        $('offer-meta').textContent = `${t('来自', 'From')} ${tx.peerName} · ${fmtBytes(tx.size)} · ${tx.route === 'p2p' ? 'P2P' : 'E2EE Relay'}`;
+        $('modal-offer').classList.add('open');
+      }
+      $('btn-offer-accept').onclick = () => {
+        const id = state.activeOfferId;
+        state.activeOfferId = null;
+        $('modal-offer').classList.remove('open');
+        if (id) client.acceptTransfer(id);
+        showNextOffer();
+      };
+      $('btn-offer-reject').onclick = () => {
+        const id = state.activeOfferId;
+        state.activeOfferId = null;
+        $('modal-offer').classList.remove('open');
+        if (id) client.rejectTransfer(id);
+        showNextOffer();
+      };
+
+      /* Pairing Modal */
+      function renderPairQr(code) {
+        state.generatedCode = code;
+        $('pair-code-display').textContent = code.length === 6 ? (code.slice(0, 3) + ' ' + code.slice(3)) : code;
+        const url = `${location.origin}${location.pathname}#s=${code}`;
+        try {
+          $('qr-container').innerHTML = KwikrQR.toSvg(url, { margin: 2 });
+        } catch (_) {
+          $('qr-container').textContent = url;
+        }
+      }
+      function openPairModal(tab = 'create') {
+        document.querySelectorAll('[data-pair-tab]').forEach((b) => b.classList.toggle('active', b.dataset.pairTab === tab));
+        $('pair-pane-create').style.display = tab === 'create' ? 'flex' : 'none';
+        $('pair-pane-join').style.display = tab === 'join' ? 'flex' : 'none';
+        renderPairQr(state.space || state.generatedCode || genCode());
+        $('modal-pair').classList.add('open');
+      }
+      $('btn-pair').onclick = () => openPairModal('create');
+      document.querySelectorAll('[data-pair-tab]').forEach((b) => {
+        b.onclick = () => openPairModal(b.dataset.pairTab);
+      });
+      $('btn-pair-new').onclick = () => renderPairQr(genCode());
+      $('btn-pair-copy').onclick = async () => {
+        const url = `${location.origin}${location.pathname}#s=${state.generatedCode}`;
+        try { await navigator.clipboard.writeText(url); toast(t('已复制配对链接', 'Pairing link copied')); }
+        catch (_) { toast(url); }
+      };
+      async function joinSpace(code, save) {
+        const clean = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (clean.length < 6) { toast(t('请输入至少 6 位配对码', 'Enter at least 6 characters')); return; }
+        state.space = clean;
+        if (save) lsSet('kwikr_space', clean); else lsSet('kwikr_space', '');
+        history.replaceState(null, '', `#s=${clean}`);
+        syncSpaceBadge();
+        state.peers.clear();
+        renderPeers();
+        $('modal-pair').classList.remove('open');
+        await client.switchSpace(clean);
+        toast(`${t('已进入空间', 'Joined space')} #${clean}`);
+      }
+      $('btn-pair-use').onclick = () => joinSpace(state.generatedCode, $('chk-save-space').checked);
+      $('btn-join-go').onclick = () => joinSpace($('inp-join-code').value, $('chk-join-save').checked);
+      $('inp-join-code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btn-join-go').click(); });
+      $('btn-leave-space').onclick = async () => {
+        state.space = '';
+        lsSet('kwikr_space', '');
+        history.replaceState(null, '', location.pathname + location.search);
+        syncSpaceBadge();
+        state.peers.clear();
+        renderPeers();
+        await client.switchSpace('');
+        toast(t('已切回自动局域网', 'Switched to Auto LAN'));
+      };
+
+      /* File picker & Text send */
+      $('file-picker').onchange = async (e) => {
+        const files = e.target.files;
+        const pid = state.fileTargetPeerId;
+        e.target.value = '';
+        if (!files || !files.length || !pid) return;
+        try {
+          await client.sendFiles(pid, files);
+        } catch (err) {
+          toast(err.message || String(err));
+        }
+      };
+      $('btn-text-send').onclick = async () => {
+        const body = $('inp-text-body').value.trim();
+        const pid = state.textTargetPeerId;
+        if (!body || !pid) return;
+        try {
+          await client.sendText(pid, body);
+          $('modal-text').classList.remove('open');
+          toast(t('已端到端加密发送', 'Sent securely'));
+        } catch (err) {
+          toast(err.message || String(err));
+        }
+      };
+
+      /* Rename */
+      $('btn-rename').onclick = () => {
+        const next = prompt(t('修改设备显示名称：', 'Rename device:'), state.name);
+        if (next && next.trim()) {
+          state.name = next.trim().slice(0, 48);
+          lsSet('kwikr_name', state.name);
+          $('btn-rename').textContent = state.name;
+          client.updateName(state.name);
+        }
+      };
+
+      /* Theme & Language & Settings */
+      $('btn-theme').onclick = () => {
+        const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        $('meta-theme-color').setAttribute('content', next === 'dark' ? '#0B0D12' : '#F7F6F2');
+        lsSet('kwikr_theme', next);
+      };
+      $('btn-lang').onclick = () => {
+        const next = isZh() ? 'en' : 'zh';
+        document.documentElement.setAttribute('data-lang', next);
+        document.documentElement.lang = next === 'zh' ? 'zh-CN' : 'en';
+        lsSet('kwikr_lang', next);
+        syncSpaceBadge(); renderPeers(); renderTxs(); renderMsgs();
+      };
+      $('btn-settings').onclick = () => { updateDiagnostics(); $('modal-settings').classList.add('open'); };
+      $('btn-conn-pill').onclick = () => { updateDiagnostics(); $('modal-settings').classList.add('open'); };
+      document.querySelectorAll('#transport-row .seg-opt').forEach((b) => {
+        b.onclick = () => {
+          state.transportMode = b.dataset.mode;
+          lsSet('kwikr_mode', state.transportMode);
+          syncTransportButtons();
+          client.setTransportMode(state.transportMode);
+          renderPeers();
+          toast(t('传输策略已更新', 'Transport mode updated'));
+        };
+      });
+      $('chk-auto-accept').onchange = (e) => {
+        state.autoAcceptInSpace = e.target.checked;
+        client.opts.autoAcceptInSpace = state.autoAcceptInSpace;
+        lsSet('kwikr_auto_accept', state.autoAcceptInSpace ? '1' : '0');
+      };
+      $('chk-auto-dl').onchange = (e) => {
+        state.autoDownload = e.target.checked;
+        lsSet('kwikr_auto_dl', state.autoDownload ? '1' : '0');
+      };
+      $('btn-save-relay').onclick = () => {
+        state.relayUrl = $('inp-relay').value.trim();
+        lsSet('kwikr_relay', state.relayUrl);
+        client.opts.relayUrl = state.relayUrl;
+        client.connect();
+        toast(t('已重新连接中继', 'Reconnecting relay'));
+      };
+      $('btn-clear-tx').onclick = () => {
+        for (const [id, tx] of state.txs.entries()) {
+          if (['done', 'rejected', 'cancelled', 'error'].includes(tx.status)) state.txs.delete(id);
+        }
+        renderTxs();
+      };
+      document.querySelectorAll('[data-close]').forEach((b) => {
+        b.onclick = () => $(b.dataset.close).classList.remove('open');
+      });
+      document.querySelectorAll('.modal-backdrop').forEach((m) => {
+        m.addEventListener('click', (e) => { if (e.target === m) m.classList.remove('open'); });
+      });
+
+      /* Instantiate KwikrClient */
+      const client = new KwikrProtocol.KwikrClient({
+        name: state.name,
+        os: platform.os,
+        browser: platform.browser,
+        space: state.space,
+        simIp,
+        relayUrl: state.relayUrl,
+        transportMode: state.transportMode,
+        autoAcceptInSpace: state.autoAcceptInSpace
+      });
+
+      client.on('status', (s) => {
+        const dot = $('conn-dot');
+        const lbl = $('conn-label');
+        if (s.state === 'connected') {
+          dot.className = 'conn-dot ok';
+          lbl.textContent = s.roomType === 'space' ? `#${s.roomHint}` : t('已就绪 · 局域网', 'Online · LAN');
+        } else if (s.state === 'connecting') {
+          dot.className = 'conn-dot';
+          lbl.textContent = t('连接中…', 'Connecting…');
+        } else {
+          dot.className = 'conn-dot err';
+          lbl.textContent = t('重连中…', 'Reconnecting…');
+        }
+        updateDiagnostics();
+      });
+      client.on('rtt', () => updateDiagnostics());
+      client.on('peer-join', (p) => { state.peers.set(p.id, p); renderPeers(); updateDiagnostics(); });
+      client.on('peer-update', (p) => { state.peers.set(p.id, p); renderPeers(); updateDiagnostics(); });
+      client.on('peer-leave', ({ id }) => { state.peers.delete(id); renderPeers(); updateDiagnostics(); });
+      client.on('tx-offer', (tx) => {
+        state.txs.set(tx.txId, tx);
+        renderTxs();
+        state.pendingOfferQueue.push(tx);
+        showNextOffer();
+      });
+      client.on('tx-update', (tx) => {
+        state.txs.set(tx.txId, tx);
+        renderTxs();
+      });
+      client.on('tx-complete', (tx) => {
+        if (tx.direction === 'in' && tx.verified && tx.blobUrl) {
+          toast(`${t('接收并校验成功', 'Verified')}: ${tx.name}`);
+          if (state.autoDownload) {
+            const a = document.createElement('a');
+            a.href = tx.blobUrl; a.download = tx.name; a.click();
+          }
+        } else if (tx.direction === 'out' && tx.verified) {
+          toast(`${t('发送完成并已校验', 'Delivered & Verified')}: ${tx.name}`);
+        }
+      });
+      client.on('text-msg', (m) => {
+        state.msgs.push(m);
+        renderMsgs();
+        toast(`${t('收到来自', 'Message from')} ${m.peerName}`);
+      });
+
+      /* Expose clean test & debug hook */
+      window.kwikrDebug = {
+        client,
+        getState: () => ({
+          selfId: client.selfId,
+          connected: client.connected,
+          roomType: client.roomType,
+          roomHint: client.roomHint,
+          peers: client.getPeers(),
+          txs: Array.from(state.txs.values()),
+          msgs: state.msgs
+        }),
+        joinSpace: (code) => joinSpace(code, false),
+        setTransportMode: (mode) => {
+          state.transportMode = mode;
+          syncTransportButtons();
+          client.setTransportMode(mode);
+        },
+        sendTestFile: async (peerId, name, bytes) => {
+          const f = new File([bytes], name, { type: 'application/octet-stream' });
+          return client.sendFiles(peerId, [f]);
+        }
+      };
+
+      syncSpaceBadge();
+      renderPeers();
+      client.connect();
+
+      if ('serviceWorker' in navigator && location.protocol === 'https:') {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+      }
+    })();
+  </script>
+</body>
+</html>
