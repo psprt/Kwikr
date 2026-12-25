@@ -1,11 +1,12 @@
 /**
  * Kwikr — KTP/1 Hybrid Dual-Transport & E2EE Protocol Core
  *
- * Designed for proxy-heavy environments (sing-box / Clash / TUN / Fake-IP):
+ * Designed for proxy-heavy environments (proxy / VPN / TUN / Fake-IP):
  *  - Auto LAN discovery OR 6-digit Personal Space (proxy-IP independent)
  *  - Ephemeral ECDH P-256 + HKDF-SHA-256 + 4-char SAS verification code
- *  - Mandatory AES-256-GCM encryption for file chunks, metadata, and text
+ *  - Mandatory AES-256-GCM encryption for file chunks, video frames, metadata, and text
  *  - Happy-Eyeballs race: Direct WebRTC DataChannel (3.5s) + E2EE WSS Binary Relay
+ *  - KTP/1 Media: Direct WebRTC MediaStream (4.5s) + E2EE FRAME_VIDEO Relay + Remote Pointer
  *  - Streaming pure-JS SHA-256 integrity verification for arbitrary file sizes
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -17,12 +18,16 @@
   const KTP_MAGIC = 0x4b;      // Inner KTP/1 frame: 'K'
   const KTP_VERSION = 0x01;
   const FRAME_CHUNK = 0x01;
+  const FRAME_VIDEO = 0x02;
   const FLAG_FIRST = 0x01;
   const FLAG_LAST = 0x02;
   const HEADER_LEN = 28;       // [magic(1), ver(1), type(1), flags(1), txId(8), chunkIdx(4), iv(12)]
   const CHUNK_SIZE = 48 * 1024;
   const WINDOW_SIZE = 16;
   const P2P_TIMEOUT_MS = 3500;
+  const MEDIA_P2P_TIMEOUT_MS = 4500;
+  const MEDIA_RELAY_INTERVAL_MS = 100;
+  const MEDIA_MAX_WIDTH = 1280;
   const ACK_EVERY = 4;
 
   const enc = new TextEncoder();
@@ -228,12 +233,12 @@
     return JSON.parse(dec.decode(plain));
   }
 
-  async function encryptChunkFrame(aesKey, txId, chunkIndex, flags, plainU8) {
+  async function encryptKtpFrame(aesKey, frameType, txId, chunkIndex, flags, plainU8) {
     const iv = randomBytes(12);
     const header = new Uint8Array(HEADER_LEN);
     header[0] = KTP_MAGIC;
     header[1] = KTP_VERSION;
-    header[2] = FRAME_CHUNK;
+    header[2] = frameType;
     header[3] = flags;
     header.set(txIdToBytes(txId), 4);
     new DataView(header.buffer).setUint32(12, chunkIndex, false);
@@ -245,6 +250,14 @@
     frame.set(header, 0);
     frame.set(ct, HEADER_LEN);
     return frame;
+  }
+
+  function encryptChunkFrame(aesKey, txId, chunkIndex, flags, plainU8) {
+    return encryptKtpFrame(aesKey, FRAME_CHUNK, txId, chunkIndex, flags, plainU8);
+  }
+
+  function encryptMediaFrame(aesKey, sessionId, seq, mimeFlag, payloadU8) {
+    return encryptKtpFrame(aesKey, FRAME_VIDEO, sessionId, seq, mimeFlag, payloadU8);
   }
 
   async function decryptChunkFrame(aesKey, frameU8) {
@@ -294,6 +307,9 @@
       this.peers = new Map();     // peerId -> { id, name, os, browser, pubKey, sas, aesKey, route, pc, dc, iceState, candidateType, p2pTimer }
       this.outgoing = new Map();  // txId -> state
       this.incoming = new Map();  // txId -> state
+      this.outgoingShare = null;
+      this.incomingShare = null;
+      this.pendingMediaInvite = null;
       this.diag = {
         wsState: 'closed',
         lastError: '',
@@ -417,6 +433,8 @@
       }
       for (const peer of this.peers.values()) this._teardownPeer(peer);
       this.peers.clear();
+      this._cleanupOutgoingShare('disconnect', false);
+      this._cleanupIncomingShare('disconnect', false);
       this.connected = false;
     }
 
@@ -550,6 +568,12 @@
 
     _teardownPeer(peer) {
       this._teardownP2P(peer);
+      if (this.outgoingShare && this.outgoingShare.peerId === peer.id) {
+        this._cleanupOutgoingShare('peer-leave', false);
+      }
+      if (this.incomingShare && this.incomingShare.peerId === peer.id) {
+        this._cleanupIncomingShare('peer-leave', false);
+      }
     }
 
     /* Happy-Eyeballs WebRTC P2P negotiation with strict 3.5s fallback timer */
@@ -969,7 +993,545 @@
           this._emit('tx-update', this._txSummary(out));
           this.outgoing.delete(payload.txId);
         }
+        return;
       }
+
+      /* KTP/1 Media signaling */
+      if (kind === 'ktp-media-invite') {
+        let meta;
+        try { meta = await decryptJson(peer.aesKey, payload.cipher); } catch (_) { return; }
+        if (!meta || !meta.sessionId) return;
+        if (this.incomingShare && this.incomingShare.sessionId !== meta.sessionId) {
+          this._cleanupIncomingShare('replaced', true);
+        }
+        this.incomingShare = {
+          sessionId: meta.sessionId,
+          peerId: peer.id,
+          peerName: peer.name,
+          sas: peer.sas,
+          source: meta.source === 'camera' ? 'camera' : 'screen',
+          audio: !!meta.audio,
+          status: 'invited',
+          route: 'probing',
+          mediaPc: null,
+          stream: null,
+          framesReceived: 0,
+          width: 0,
+          height: 0,
+          fps: 0,
+          _fpsCount: 0,
+          lastFpsAt: Date.now(),
+          pendingIce: []
+        };
+        this.pendingMediaInvite = this.incomingShare.sessionId;
+        if (this.opts.autoAcceptInSpace && this.roomType === 'space') {
+          this.acceptScreenShare(this.incomingShare.sessionId);
+        } else {
+          this._emit('media-invite', this._mediaInSummary());
+        }
+        return;
+      }
+
+      if (kind === 'ktp-media-accept') {
+        const share = this.outgoingShare;
+        if (!share || share.sessionId !== payload.sessionId || share.peerId !== peer.id) return;
+        share.status = 'connecting';
+        this._emit('media-out-state', this._mediaOutSummary());
+        await this._beginOutgoingMedia(peer, share);
+        return;
+      }
+
+      if (kind === 'ktp-media-reject') {
+        const share = this.outgoingShare;
+        if (!share || share.sessionId !== payload.sessionId) return;
+        this._cleanupOutgoingShare('rejected', false);
+        return;
+      }
+
+      if (kind === 'ktp-media-stop') {
+        if (this.outgoingShare && this.outgoingShare.sessionId === payload.sessionId) {
+          this._cleanupOutgoingShare(payload.reason || 'remote-stop', false);
+        }
+        if (this.incomingShare && this.incomingShare.sessionId === payload.sessionId) {
+          this._cleanupIncomingShare(payload.reason || 'remote-stop', false);
+        }
+        return;
+      }
+
+      if (kind === 'ktp-media-mode') {
+        const inc = this.incomingShare;
+        if (!inc || inc.sessionId !== payload.sessionId) return;
+        if (payload.route === 'relay' || payload.route === 'webrtc') {
+          inc.route = payload.route;
+          this._emit('media-in-state', this._mediaInSummary());
+        }
+        return;
+      }
+
+      if (kind === 'ktp-media-sdp') {
+        await this._handleMediaSdp(peer, payload);
+        return;
+      }
+
+      if (kind === 'ktp-media-ice') {
+        await this._handleMediaIce(peer, payload);
+        return;
+      }
+
+      if (kind === 'ktp-pointer') {
+        try {
+          const obj = await decryptJson(peer.aesKey, payload.cipher);
+          if (obj && typeof obj.x === 'number' && typeof obj.y === 'number') {
+            this._emit('media-pointer', {
+              peerId: peer.id,
+              peerName: peer.name,
+              x: Math.max(0, Math.min(1, obj.x)),
+              y: Math.max(0, Math.min(1, obj.y)),
+              ts: obj.ts || Date.now()
+            });
+          }
+        } catch (_) {}
+      }
+    }
+
+    /* KTP/1 Media API & Hybrid Transport */
+    _mediaOutSummary() {
+      const s = this.outgoingShare;
+      if (!s) return null;
+      return {
+        sessionId: s.sessionId,
+        peerId: s.peerId,
+        peerName: s.peerName,
+        source: s.source,
+        audio: !!s.audio,
+        status: s.status,
+        route: s.route,
+        width: s.width || 0,
+        height: s.height || 0,
+        fps: s.fps || 0,
+        framesSent: s.seq || 0
+      };
+    }
+
+    _mediaInSummary() {
+      const s = this.incomingShare;
+      if (!s) return null;
+      return {
+        sessionId: s.sessionId,
+        peerId: s.peerId,
+        peerName: s.peerName,
+        sas: s.sas || '----',
+        source: s.source,
+        audio: !!s.audio,
+        status: s.status,
+        route: s.route,
+        width: s.width || 0,
+        height: s.height || 0,
+        fps: s.fps || 0,
+        framesReceived: s.framesReceived || 0
+      };
+    }
+
+    async startScreenShare(peerId, opts = {}) {
+      const peer = this.peers.get(peerId);
+      if (!peer || !peer.aesKey) throw new Error('Peer E2EE key not ready');
+      const source = opts.source === 'camera' ? 'camera' : 'screen';
+      const audio = !!opts.audio;
+
+      let stream = opts.stream || null;
+      if (!stream) {
+        if (!navigator.mediaDevices) throw new Error('MediaDevices API unavailable');
+        if (source === 'screen') {
+          if (typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+            throw new Error('getDisplayMedia is not supported on this browser');
+          }
+          stream = await navigator.mediaDevices.getDisplayMedia({
+            video: { frameRate: { ideal: 30, max: 60 }, width: { ideal: 1920 } },
+            audio
+          });
+        } else {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: opts.facingMode || 'environment' },
+              width: { ideal: 1280 },
+              height: { ideal: 720 }
+            },
+            audio
+          });
+        }
+      }
+
+      if (this.outgoingShare) this._cleanupOutgoingShare('replaced', true);
+
+      const sessionId = newTxId();
+      const vTrack = stream.getVideoTracks()[0];
+      const settings = vTrack && typeof vTrack.getSettings === 'function' ? vTrack.getSettings() : {};
+      const share = {
+        sessionId,
+        peerId: peer.id,
+        peerName: peer.name,
+        source,
+        audio,
+        stream,
+        status: 'inviting',
+        route: this.opts.transportMode === 'relay' ? 'relay' : 'probing',
+        mediaPc: null,
+        fallbackTimer: null,
+        relayTimer: null,
+        relayVideo: null,
+        relayCanvas: null,
+        relayCtx: null,
+        relayBusy: false,
+        relayActive: false,
+        seq: 0,
+        stopped: false,
+        width: settings.width || 0,
+        height: settings.height || 0,
+        fps: 0,
+        _fpsCount: 0,
+        lastFpsAt: Date.now()
+      };
+      this.outgoingShare = share;
+
+      if (vTrack) {
+        vTrack.addEventListener('ended', () => {
+          if (this.outgoingShare === share && !share.stopped) {
+            this.stopScreenShare('track-ended');
+          }
+        });
+      }
+
+      const cipher = await encryptJson(peer.aesKey, { sessionId, source, audio });
+      this._sendSignal(peer.id, 'ktp-media-invite', { cipher });
+      this._emit('media-out-state', this._mediaOutSummary());
+      return this._mediaOutSummary();
+    }
+
+    acceptScreenShare(sessionId) {
+      const inc = this.incomingShare;
+      if (!inc || (sessionId && inc.sessionId !== sessionId)) return;
+      if (this.pendingMediaInvite === inc.sessionId) this.pendingMediaInvite = null;
+      inc.status = 'connecting';
+      this._sendSignal(inc.peerId, 'ktp-media-accept', { sessionId: inc.sessionId });
+      this._emit('media-in-state', this._mediaInSummary());
+    }
+
+    rejectScreenShare(sessionId) {
+      const inc = this.incomingShare;
+      if (!inc || (sessionId && inc.sessionId !== sessionId)) return;
+      if (this.pendingMediaInvite === inc.sessionId) this.pendingMediaInvite = null;
+      this._sendSignal(inc.peerId, 'ktp-media-reject', { sessionId: inc.sessionId });
+      this._cleanupIncomingShare('rejected', false);
+    }
+
+    stopScreenShare(reason = 'user') {
+      if (this.outgoingShare) this._cleanupOutgoingShare(reason, true);
+      if (this.incomingShare) this._cleanupIncomingShare(reason, true);
+    }
+
+    async sendPointer(peerId, x, y) {
+      const peer = this.peers.get(peerId);
+      if (!peer || !peer.aesKey) return;
+      const cipher = await encryptJson(peer.aesKey, {
+        x: Math.max(0, Math.min(1, Number(x) || 0)),
+        y: Math.max(0, Math.min(1, Number(y) || 0)),
+        ts: Date.now()
+      });
+      this._sendSignal(peerId, 'ktp-pointer', { cipher });
+    }
+
+    _cleanupOutgoingShare(reason, notify) {
+      const s = this.outgoingShare;
+      if (!s) return;
+      s.stopped = true;
+      this.outgoingShare = null;
+      clearTimeout(s.fallbackTimer);
+      s.fallbackTimer = null;
+      this._stopMediaRelayPump(s);
+      if (s.mediaPc) {
+        try { s.mediaPc.close(); } catch (_) {}
+        s.mediaPc = null;
+      }
+      if (s.stream) {
+        for (const tr of s.stream.getTracks()) {
+          try { tr.stop(); } catch (_) {}
+        }
+        s.stream = null;
+      }
+      if (notify) {
+        this._sendSignal(s.peerId, 'ktp-media-stop', { sessionId: s.sessionId, reason });
+      }
+      this._emit('media-ended', { direction: 'out', sessionId: s.sessionId, peerId: s.peerId, reason });
+    }
+
+    _cleanupIncomingShare(reason, notify) {
+      const s = this.incomingShare;
+      if (!s) return;
+      if (this.pendingMediaInvite === s.sessionId) this.pendingMediaInvite = null;
+      this.incomingShare = null;
+      if (s.mediaPc) {
+        try { s.mediaPc.close(); } catch (_) {}
+        s.mediaPc = null;
+      }
+      s.stream = null;
+      if (notify) {
+        this._sendSignal(s.peerId, 'ktp-media-stop', { sessionId: s.sessionId, reason });
+      }
+      this._emit('media-ended', { direction: 'in', sessionId: s.sessionId, peerId: s.peerId, reason });
+    }
+
+    async _beginOutgoingMedia(peer, share) {
+      if (share.stopped) return;
+      if (this.opts.transportMode === 'relay' || !this.diag.p2pSupported) {
+        this._sendSignal(peer.id, 'ktp-media-mode', { sessionId: share.sessionId, route: 'relay' });
+        this._startMediaRelayPump(peer, share);
+        return;
+      }
+
+      let mediaPc;
+      try {
+        mediaPc = new RTCPeerConnection({
+          iceServers: [
+            { urls: 'stun:stun.cloudflare.com:3478' },
+            { urls: 'stun:stun.l.google.com:19302' }
+          ]
+        });
+      } catch (_) {
+        this._sendSignal(peer.id, 'ktp-media-mode', { sessionId: share.sessionId, route: 'relay' });
+        this._startMediaRelayPump(peer, share);
+        return;
+      }
+      share.mediaPc = mediaPc;
+
+      for (const track of share.stream.getTracks()) {
+        mediaPc.addTrack(track, share.stream);
+      }
+
+      mediaPc.addEventListener('icecandidate', (ev) => {
+        if (ev.candidate && !share.stopped) {
+          this._sendSignal(peer.id, 'ktp-media-ice', {
+            sessionId: share.sessionId,
+            candidate: ev.candidate.toJSON()
+          });
+        }
+      });
+
+      mediaPc.addEventListener('iceconnectionstatechange', () => {
+        if (share.stopped || share.mediaPc !== mediaPc) return;
+        const st = mediaPc.iceConnectionState;
+        if (st === 'connected' || st === 'completed') {
+          clearTimeout(share.fallbackTimer);
+          share.fallbackTimer = null;
+          this._stopMediaRelayPump(share);
+          share.route = 'webrtc';
+          share.status = 'live';
+          this._sendSignal(peer.id, 'ktp-media-mode', { sessionId: share.sessionId, route: 'webrtc' });
+          this._emit('media-out-state', this._mediaOutSummary());
+        } else if (st === 'failed' || st === 'disconnected') {
+          this._sendSignal(peer.id, 'ktp-media-mode', { sessionId: share.sessionId, route: 'relay' });
+          this._startMediaRelayPump(peer, share);
+        }
+      });
+
+      share.fallbackTimer = setTimeout(() => {
+        if (share.stopped || share.route === 'webrtc') return;
+        this._sendSignal(peer.id, 'ktp-media-mode', { sessionId: share.sessionId, route: 'relay' });
+        this._startMediaRelayPump(peer, share);
+      }, MEDIA_P2P_TIMEOUT_MS);
+
+      try {
+        const offer = await mediaPc.createOffer();
+        if (share.stopped) return;
+        await mediaPc.setLocalDescription(offer);
+        this._sendSignal(peer.id, 'ktp-media-sdp', {
+          sessionId: share.sessionId,
+          sdp: mediaPc.localDescription.toJSON()
+        });
+      } catch (_) {
+        this._sendSignal(peer.id, 'ktp-media-mode', { sessionId: share.sessionId, route: 'relay' });
+        this._startMediaRelayPump(peer, share);
+      }
+    }
+
+    async _handleMediaSdp(peer, payload) {
+      if (!payload || !payload.sdp || !payload.sessionId) return;
+      if (payload.sdp.type === 'answer') {
+        const out = this.outgoingShare;
+        if (!out || out.sessionId !== payload.sessionId || !out.mediaPc) return;
+        try { await out.mediaPc.setRemoteDescription(new RTCSessionDescription(payload.sdp)); } catch (_) {}
+        return;
+      }
+
+      if (payload.sdp.type === 'offer') {
+        const inc = this.incomingShare;
+        if (!inc || inc.sessionId !== payload.sessionId || inc.peerId !== peer.id) return;
+        if (this.opts.transportMode === 'relay' || !this.diag.p2pSupported) return;
+
+        let mediaPc = inc.mediaPc;
+        if (!mediaPc) {
+          try {
+            mediaPc = new RTCPeerConnection({
+              iceServers: [
+                { urls: 'stun:stun.cloudflare.com:3478' },
+                { urls: 'stun:stun.l.google.com:19302' }
+              ]
+            });
+          } catch (_) { return; }
+          inc.mediaPc = mediaPc;
+
+          mediaPc.addEventListener('icecandidate', (ev) => {
+            if (ev.candidate && this.incomingShare === inc) {
+              this._sendSignal(peer.id, 'ktp-media-ice', {
+                sessionId: inc.sessionId,
+                candidate: ev.candidate.toJSON()
+              });
+            }
+          });
+
+          mediaPc.addEventListener('track', (ev) => {
+            if (this.incomingShare !== inc) return;
+            const stream = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
+            inc.stream = stream;
+            inc.route = 'webrtc';
+            inc.status = 'live';
+            this._emit('media-in-stream', { ...this._mediaInSummary(), stream });
+          });
+
+          mediaPc.addEventListener('iceconnectionstatechange', () => {
+            if (this.incomingShare !== inc) return;
+            if (mediaPc.iceConnectionState === 'failed' || mediaPc.iceConnectionState === 'disconnected') {
+              inc.route = 'relay';
+              this._emit('media-in-state', this._mediaInSummary());
+            }
+          });
+        }
+
+        try {
+          await mediaPc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+          for (const c of inc.pendingIce || []) {
+            try { await mediaPc.addIceCandidate(new RTCIceCandidate(c)); } catch (_) {}
+          }
+          inc.pendingIce = [];
+          const ans = await mediaPc.createAnswer();
+          await mediaPc.setLocalDescription(ans);
+          this._sendSignal(peer.id, 'ktp-media-sdp', {
+            sessionId: inc.sessionId,
+            sdp: mediaPc.localDescription.toJSON()
+          });
+        } catch (_) {}
+      }
+    }
+
+    async _handleMediaIce(peer, payload) {
+      if (!payload || !payload.sessionId || !payload.candidate) return;
+      const out = this.outgoingShare;
+      if (out && out.sessionId === payload.sessionId && out.mediaPc) {
+        try { await out.mediaPc.addIceCandidate(new RTCIceCandidate(payload.candidate)); } catch (_) {}
+        return;
+      }
+      const inc = this.incomingShare;
+      if (inc && inc.sessionId === payload.sessionId) {
+        if (inc.mediaPc && inc.mediaPc.remoteDescription) {
+          try { await inc.mediaPc.addIceCandidate(new RTCIceCandidate(payload.candidate)); } catch (_) {}
+        } else {
+          inc.pendingIce = inc.pendingIce || [];
+          inc.pendingIce.push(payload.candidate);
+        }
+      }
+    }
+
+    _stopMediaRelayPump(share) {
+      share.relayActive = false;
+      if (share.relayTimer) {
+        clearInterval(share.relayTimer);
+        share.relayTimer = null;
+      }
+      if (share.relayVideo) {
+        try { share.relayVideo.pause(); share.relayVideo.srcObject = null; } catch (_) {}
+        share.relayVideo = null;
+      }
+      share.relayCanvas = null;
+      share.relayCtx = null;
+      share.relayBusy = false;
+    }
+
+    _startMediaRelayPump(peer, share) {
+      if (share.stopped || share.relayActive) return;
+      share.relayActive = true;
+      share.route = 'relay';
+      share.status = 'live';
+      this._emit('media-out-state', this._mediaOutSummary());
+
+      const video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      video.autoplay = true;
+      video.srcObject = share.stream;
+      video.play().catch(() => {});
+
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d', { alpha: false });
+      share.relayVideo = video;
+      share.relayCanvas = canvas;
+      share.relayCtx = ctx;
+
+      const canvasToBlob = (mime, quality) => new Promise((resolve) => {
+        try {
+          canvas.toBlob((blob) => resolve(blob), mime, quality);
+        } catch (_) {
+          resolve(null);
+        }
+      });
+
+      share.relayTimer = setInterval(async () => {
+        if (share.stopped || !share.relayActive || share.relayBusy) return;
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+        if (this.ws.bufferedAmount > 512 * 1024) return;
+        const vw = video.videoWidth;
+        const vh = video.videoHeight;
+        if (!vw || !vh || !peer.aesKey) return;
+
+        share.relayBusy = true;
+        try {
+          const scale = vw > MEDIA_MAX_WIDTH ? MEDIA_MAX_WIDTH / vw : 1;
+          const tw = Math.max(2, Math.round(vw * scale));
+          const th = Math.max(2, Math.round(vh * scale));
+          if (canvas.width !== tw || canvas.height !== th) {
+            canvas.width = tw;
+            canvas.height = th;
+          }
+          ctx.drawImage(video, 0, 0, tw, th);
+
+          let blob = await canvasToBlob('image/webp', 0.68);
+          let isWebp = !!(blob && blob.type === 'image/webp');
+          if (!blob || !blob.size) {
+            blob = await canvasToBlob('image/jpeg', 0.72);
+            isWebp = false;
+          }
+          if (!blob || !blob.size || share.stopped || !share.relayActive) return;
+
+          const bytes = new Uint8Array(await blob.arrayBuffer());
+          const seq = share.seq++;
+          const frame = await encryptMediaFrame(peer.aesKey, share.sessionId, seq, isWebp ? 1 : 0, bytes);
+          if (share.stopped || !share.relayActive || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+          this.ws.send(wrapRelayEnvelope(peer.id, frame));
+
+          share.width = tw;
+          share.height = th;
+          share._fpsCount++;
+          const now = Date.now();
+          if (now - share.lastFpsAt >= 1000) {
+            share.fps = Math.round((share._fpsCount * 1000) / (now - share.lastFpsAt));
+            share._fpsCount = 0;
+            share.lastFpsAt = now;
+            this._emit('media-out-state', this._mediaOutSummary());
+          }
+        } catch (err) {
+          console.warn('[kwikr] media relay frame error', err);
+        } finally {
+          share.relayBusy = false;
+        }
+      }, MEDIA_RELAY_INTERVAL_MS);
     }
 
     async _pumpOutgoing(peer, tx) {
@@ -1024,6 +1586,34 @@
         console.warn('[kwikr] chunk decrypt failed', e);
         return;
       }
+      if (decoded.type === FRAME_VIDEO) {
+        const inc = this.incomingShare;
+        if (!inc || inc.sessionId !== decoded.txId || inc.peerId !== peer.id) return;
+        if (inc.route !== 'webrtc') {
+          inc.route = 'relay';
+          inc.status = 'live';
+          inc.framesReceived++;
+          inc._fpsCount++;
+          const now = Date.now();
+          if (now - inc.lastFpsAt >= 1000) {
+            inc.fps = Math.round((inc._fpsCount * 1000) / (now - inc.lastFpsAt));
+            inc._fpsCount = 0;
+            inc.lastFpsAt = now;
+          }
+          const mime = decoded.flags === 1 ? 'image/webp' : 'image/jpeg';
+          const blob = new Blob([decoded.plain], { type: mime });
+          this._emit('media-in-frame', {
+            sessionId: inc.sessionId,
+            blob,
+            seq: decoded.chunkIndex,
+            framesReceived: inc.framesReceived,
+            fps: inc.fps,
+            route: 'relay'
+          });
+        }
+        return;
+      }
+
       if (decoded.type !== FRAME_CHUNK) return;
       const tx = this.incoming.get(decoded.txId);
       if (!tx || tx.cancelled) return;
@@ -1066,7 +1656,7 @@
     }
   }
 
-  const api = { KwikrClient, Sha256, CHUNK_SIZE, WINDOW_SIZE };
+  const api = { KwikrClient, Sha256, CHUNK_SIZE, WINDOW_SIZE, FRAME_CHUNK, FRAME_VIDEO };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.KwikrProtocol = api;
 })(typeof window !== 'undefined' ? window : globalThis);

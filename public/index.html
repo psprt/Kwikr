@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Kwikr</title>
-  <meta name="description" content="Kwikr — 代理免疫的端到端加密跨平台局域网互传平台（KTP/1）" />
+  <meta name="description" content="Kwikr — 代理免疫的端到端加密跨平台文件互传与屏幕共享平台（KTP/1）" />
   <meta name="theme-color" id="meta-theme-color" content="#F7F6F2" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -263,8 +263,210 @@
     .tag.p2p { background: var(--ok-soft); color: var(--ok); border-color: rgba(16, 185, 129, 0.25); }
     .tag.relay { background: var(--accent-soft); color: var(--accent); border-color: rgba(56, 189, 248, 0.28); }
     .tag.probing { background: var(--warn-soft); color: var(--warn); border-color: rgba(245, 158, 11, 0.28); }
-    .peer-actions { display: flex; gap: 8px; }
-    .peer-actions .btn { flex: 1; }
+    .peer-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+    .peer-actions .btn { height: 34px; padding: 0 8px; font-size: 12.2px; }
+
+    /* Live Presenter Banner */
+    .share-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      background: linear-gradient(135deg, rgba(220, 38, 38, 0.1), rgba(2, 132, 199, 0.08));
+      border: 1px solid rgba(220, 38, 38, 0.28);
+      border-radius: 14px;
+      padding: 12px 16px;
+    }
+    .share-banner.active { display: flex; }
+    .share-live-dot {
+      width: 8px; height: 8px; border-radius: 50%; background: var(--danger);
+      box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.18);
+      animation: live-blink 1.4s ease-in-out infinite;
+      flex-shrink: 0;
+    }
+    @keyframes live-blink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.45; }
+    }
+
+    /* QR Scanner Viewfinder */
+    .scanner-stage {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      border-radius: 14px;
+      background: #090B10;
+      overflow: hidden;
+      border: 1px solid var(--line-strong);
+    }
+    .scanner-stage video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .scan-frame {
+      position: absolute;
+      inset: 16%;
+      border-radius: 16px;
+      box-shadow: 0 0 0 999px rgba(9, 11, 16, 0.42);
+      pointer-events: none;
+    }
+    .scan-corner {
+      position: absolute;
+      width: 24px;
+      height: 24px;
+      border: 3px solid #38BDF8;
+    }
+    .scan-corner.tl { top: -1px; left: -1px; border-right: 0; border-bottom: 0; border-top-left-radius: 12px; }
+    .scan-corner.tr { top: -1px; right: -1px; border-left: 0; border-bottom: 0; border-top-right-radius: 12px; }
+    .scan-corner.bl { bottom: -1px; left: -1px; border-right: 0; border-top: 0; border-bottom-left-radius: 12px; }
+    .scan-corner.br { bottom: -1px; right: -1px; border-left: 0; border-top: 0; border-bottom-right-radius: 12px; }
+    .scan-line {
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      height: 2px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, transparent, #38BDF8, transparent);
+      animation: scan-sweep 2.1s ease-in-out infinite;
+    }
+    @keyframes scan-sweep {
+      0% { top: 8%; opacity: 0.25; }
+      50% { top: 88%; opacity: 1; }
+      100% { top: 8%; opacity: 0.25; }
+    }
+
+    /* Share Source Options */
+    .share-opt {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      width: 100%;
+      text-align: left;
+      padding: 13px 14px;
+      border-radius: 14px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface);
+      color: var(--ink);
+      cursor: pointer;
+      transition: background 0.14s, border-color 0.14s;
+    }
+    .share-opt:hover:not(:disabled) { background: var(--accent-soft); border-color: var(--accent); }
+    .share-opt:disabled { opacity: 0.56; cursor: not-allowed; }
+    .share-opt-ico {
+      width: 38px; height: 38px; border-radius: 11px;
+      background: var(--card); border: 1px solid var(--line);
+      color: var(--accent);
+      display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+    }
+    .share-opt-ico svg { width: 19px; height: 19px; }
+
+    /* Remote Screen Viewer Modal */
+    .modal-backdrop.viewer-backdrop {
+      padding: 12px;
+      background: rgba(6, 8, 13, 0.88);
+    }
+    .modal-card.viewer-card {
+      width: min(1160px, 96vw);
+      height: min(760px, 92dvh);
+      max-width: none;
+      max-height: none;
+      background: #0B0D12;
+      color: #F2F4F8;
+      border-color: rgba(255, 255, 255, 0.14);
+    }
+    .viewer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 11px 14px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+      background: #10141C;
+    }
+    .viewer-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+    .viewer-title { font-size: 13.5px; font-weight: 700; color: #F2F4F8; }
+    .viewer-meta { font-family: var(--mono); font-size: 11px; color: #9CA6B8; }
+    .viewer-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .viewer-btn {
+      height: 29px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.06);
+      color: #F2F4F8;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .viewer-btn:hover { background: rgba(255, 255, 255, 0.14); }
+    .viewer-btn.danger { background: rgba(220, 38, 38, 0.22); border-color: rgba(248, 113, 113, 0.45); color: #FCA5A5; }
+    .viewer-stage {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      background: #06080D;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      cursor: crosshair;
+      user-select: none;
+    }
+    .viewer-stage video,
+    .viewer-stage canvas {
+      max-width: 100%;
+      max-height: 100%;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: none;
+    }
+    .viewer-stage.mode-webrtc video { display: block; }
+    .viewer-stage.mode-relay canvas { display: block; }
+    .viewer-stage.fit-cover video,
+    .viewer-stage.fit-cover canvas { object-fit: cover; }
+    .viewer-waiting {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      color: #9CA6B8;
+      font-size: 13px;
+      pointer-events: none;
+    }
+    .viewer-pointer {
+      position: absolute;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: rgba(56, 189, 248, 0.9);
+      border: 2px solid #FFFFFF;
+      box-shadow: 0 0 0 6px rgba(56, 189, 248, 0.28), 0 0 18px rgba(56, 189, 248, 0.75);
+      transform: translate(-50%, -50%) scale(0.6);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.22s ease, transform 0.22s ease;
+    }
+    .viewer-pointer.show { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+    .viewer-foot {
+      padding: 8px 14px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      background: #10141C;
+      font-size: 11.5px;
+      color: #8E96A6;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
 
     .btn {
       appearance: none;
@@ -445,6 +647,10 @@
       .hide-xs { display: none !important; }
       .peers-grid { grid-template-columns: 1fr; }
       .conn-pill { padding: 0 8px; font-size: 11px; }
+      .modal-backdrop.viewer-backdrop { padding: 0; }
+      .modal-card.viewer-card { width: 100vw; height: 100dvh; border-radius: 0; border: none; }
+      .viewer-head { padding-top: max(10px, env(safe-area-inset-top)); }
+      .viewer-foot { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
     }
   </style>
 </head>
@@ -465,6 +671,10 @@
         </button>
       </div>
       <div class="nav-right">
+        <button type="button" class="pill-btn" id="btn-scan" title="扫码配对">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M4 12h16"/></svg>
+          <span class="hide-xs" data-zh>扫码</span><span class="hide-xs" data-en>Scan</span>
+        </button>
         <button type="button" class="pill-btn primary" id="btn-pair">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM19 19h2v2h-2zM14 20h3M20 14v3"/></svg>
           <span class="hide-xs" data-zh>配对</span><span class="hide-xs" data-en>Pair</span>
@@ -485,6 +695,19 @@
   </header>
 
   <main class="container">
+    <!-- Active Presenter Banner -->
+    <section class="share-banner" id="share-banner">
+      <div style="display:flex;align-items:center;gap:10px;min-width:0;flex-wrap:wrap;">
+        <span class="share-live-dot"></span>
+        <span style="font-size:13.5px;font-weight:700;" id="share-banner-title">正在共享屏幕</span>
+        <span class="tag relay" id="share-banner-route">PROBER</span>
+        <span style="font-family:var(--mono);font-size:11.5px;color:var(--muted);" id="share-banner-meta">—</span>
+      </div>
+      <button type="button" class="btn danger" id="btn-stop-share" style="height:32px;font-size:12px;">
+        <span data-zh>停止共享</span><span data-en>Stop Sharing</span>
+      </button>
+    </section>
+
     <!-- Self Identity & Active Space -->
     <section class="identity-card">
       <div class="self-block">
@@ -568,8 +791,8 @@
           <div class="qr-wrap" id="qr-container"></div>
           <div class="pair-code-big" id="pair-code-display">------</div>
           <p style="margin:0;font-size:12px;color:var(--muted);text-align:center;line-height:1.55;">
-            <span data-zh>即使设备挂着不同的 sing-box / Clash 节点，扫码或输入同一配对码即可立刻发现并端到端加密互传。</span>
-            <span data-en>Even behind different sing-box / Clash proxy exits, devices in the same space discover each other instantly with E2EE.</span>
+            <span data-zh>即使设备挂着不同的网络代理或 VPN 节点，扫码或输入同一配对码即可立刻发现并端到端加密互传。</span>
+            <span data-en>Even behind different proxy or VPN exits, devices in the same space discover each other instantly with E2EE.</span>
           </p>
           <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;justify-content:center;">
             <input type="checkbox" id="chk-save-space" checked />
@@ -602,7 +825,145 @@
           <button type="button" class="btn primary" id="btn-join-go">
             <span data-zh>立即加入</span><span data-en>Join Space</span>
           </button>
+          <button type="button" class="btn" id="btn-join-scan">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M4 12h16"/></svg>
+            <span data-zh>打开相机扫码</span><span data-en>Scan QR with Camera</span>
+          </button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- In-App Camera QR Scanner Modal -->
+  <div class="modal-backdrop" id="modal-scanner">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <span data-zh>扫描配对二维码</span><span data-en>Scan Pairing QR</span>
+        <button type="button" class="pill-btn sq" id="btn-scan-close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="scanner-stage">
+          <video id="scan-video" playsinline autoplay muted></video>
+          <div class="scan-frame">
+            <span class="scan-corner tl"></span>
+            <span class="scan-corner tr"></span>
+            <span class="scan-corner bl"></span>
+            <span class="scan-corner br"></span>
+            <span class="scan-line"></span>
+          </div>
+        </div>
+        <div id="scan-status" style="font-size:12.5px;color:var(--muted);text-align:center;line-height:1.5;">
+          将对方屏幕上的配对二维码放入框内…
+        </div>
+        <input type="file" id="scan-file-input" accept="image/*" hidden />
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn primary" id="btn-scan-photo" style="flex:1;">
+            <span data-zh>从相册选图识别</span><span data-en>Choose Image</span>
+          </button>
+          <button type="button" class="btn" id="btn-scan-flip" style="display:none;">
+            <span data-zh>切换镜头</span><span data-en>Flip</span>
+          </button>
+          <button type="button" class="btn" id="btn-scan-cancel">
+            <span data-zh>取消</span><span data-en>Cancel</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Screen Share Source Modal -->
+  <div class="modal-backdrop" id="modal-share">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <span id="modal-share-title">屏幕共享 / 投屏</span>
+        <button type="button" class="pill-btn sq" data-close="modal-share">✕</button>
+      </div>
+      <div class="modal-body">
+        <button type="button" class="share-opt" id="btn-share-screen">
+          <div class="share-opt-ico">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+          </div>
+          <div style="min-width:0;flex:1;">
+            <div style="font-size:13.5px;font-weight:700;" data-zh>共享屏幕 / 窗口 / 标签页</div>
+            <div style="font-size:13.5px;font-weight:700;" data-en>Share Screen / Window / Tab</div>
+            <div id="share-screen-note" style="font-size:12px;color:var(--muted);margin-top:3px;line-height:1.45;">
+              优先 WebRTC 直连（30–60 fps），代理拦截时自动切换 E2EE 加密画面中继。
+            </div>
+          </div>
+        </button>
+
+        <label id="wrap-share-audio" style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;padding:0 4px;">
+          <input type="checkbox" id="chk-share-audio" />
+          <span data-zh>同时共享系统/标签页音频（如浏览器支持）</span>
+          <span data-en>Share audio (when supported)</span>
+        </label>
+
+        <button type="button" class="share-opt" id="btn-share-camera">
+          <div class="share-opt-ico">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+          </div>
+          <div style="min-width:0;flex:1;">
+            <div style="font-size:13.5px;font-weight:700;" data-zh>摄像头 / 桌面实拍投屏</div>
+            <div style="font-size:13.5px;font-weight:700;" data-en>Live Camera / Desk Cast</div>
+            <div style="font-size:12px;color:var(--muted);margin-top:3px;line-height:1.45;">
+              <span data-zh>兼容 iOS Safari、Android 及桌面浏览器，默认开启后置摄像头。</span>
+              <span data-en>Works on iOS Safari, Android, and desktop (defaults to rear camera).</span>
+            </div>
+          </div>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Incoming Screen Share Invite Modal -->
+  <div class="modal-backdrop" id="modal-media-invite">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <span data-zh>收到屏幕共享邀请</span><span data-en>Incoming Screen Share</span>
+      </div>
+      <div class="modal-body">
+        <div style="background:var(--surface);padding:12px;border-radius:12px;border:1px solid var(--line);">
+          <div style="font-size:14.5px;font-weight:700;" id="media-inv-from">-</div>
+          <div style="font-size:12px;color:var(--muted);font-family:var(--mono);margin-top:4px;" id="media-inv-meta">-</div>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn danger" id="btn-media-reject" style="flex:1;"><span data-zh>拒绝</span><span data-en>Decline</span></button>
+          <button type="button" class="btn primary" id="btn-media-accept" style="flex:1;"><span data-zh>开始观看</span><span data-en>Watch</span></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Remote Screen Viewer Modal -->
+  <div class="modal-backdrop viewer-backdrop" id="modal-viewer">
+    <div class="modal-card viewer-card" role="dialog" aria-modal="true">
+      <div class="viewer-head">
+        <div class="viewer-head-left">
+          <span class="share-live-dot"></span>
+          <span class="viewer-title" id="viewer-title">远程画面</span>
+          <span class="tag relay" id="viewer-route">CONNECTING</span>
+          <span class="viewer-meta" id="viewer-stats">—</span>
+        </div>
+        <div class="viewer-tools">
+          <button type="button" class="viewer-btn" id="btn-viewer-fit"><span data-zh>适应</span><span data-en>Fit</span></button>
+          <button type="button" class="viewer-btn" id="btn-viewer-mute"><span data-zh>静音</span><span data-en>Muted</span></button>
+          <button type="button" class="viewer-btn" id="btn-viewer-fs"><span data-zh>全屏</span><span data-en>Fullscreen</span></button>
+          <button type="button" class="viewer-btn danger" id="btn-viewer-stop"><span data-zh>断开</span><span data-en>Close</span></button>
+        </div>
+      </div>
+      <div class="viewer-stage" id="viewer-stage">
+        <video id="viewer-video" playsinline autoplay muted></video>
+        <canvas id="viewer-canvas"></canvas>
+        <div class="viewer-waiting" id="viewer-waiting">
+          <span data-zh>正在建立加密画面通道…</span>
+          <span data-en>Establishing encrypted video channel…</span>
+        </div>
+        <div class="viewer-pointer" id="viewer-pointer"></div>
+      </div>
+      <div class="viewer-foot">
+        <span data-zh>点击画面可向对方发送激光指示点 · 端到端加密传输</span>
+        <span data-en>Click stage to send encrypted pointer · E2EE</span>
+        <span style="font-family:var(--mono);" id="viewer-sas">🔒 ----</span>
       </div>
     </div>
   </div>
@@ -659,7 +1020,7 @@
               <span style="font-family:var(--mono);font-size:10.5px;opacity:0.7;">P2P + WSS</span>
             </button>
             <button type="button" class="seg-opt" data-mode="relay">
-              <span data-zh>仅加密中继（sing-box 极速）</span><span data-en>E2EE Relay Only</span>
+              <span data-zh>仅加密中继（代理环境极速）</span><span data-en>E2EE Relay Only</span>
               <span style="font-family:var(--mono);font-size:10.5px;opacity:0.7;">TLS 443</span>
             </button>
             <button type="button" class="seg-opt" data-mode="p2p">
@@ -685,7 +1046,7 @@
             <span data-zh>自定义中继地址（留空使用当前站点）</span><span data-en>Custom Relay URL (optional)</span>
           </label>
           <div style="display:flex;gap:6px;">
-            <input type="text" class="inp" id="inp-relay" placeholder="wss://your-kwikr.workers.dev/ws" style="height:34px;font-size:12px;font-family:var(--mono);" />
+            <input type="text" class="inp" id="inp-relay" placeholder="wss://relay.example.com/ws" style="height:34px;font-size:12px;font-family:var(--mono);" />
             <button type="button" class="btn" id="btn-save-relay" style="height:34px;"><span data-zh>应用</span><span data-en>Apply</span></button>
           </div>
         </div>
@@ -705,6 +1066,7 @@
 
   <div class="toast" id="toast"></div>
 
+  <script src="./jsqr.min.js"></script>
   <script src="./kwikr-qr.js"></script>
   <script src="./kwikr-protocol.js"></script>
   <script>
@@ -770,7 +1132,16 @@
         activeOfferId: null,
         fileTargetPeerId: null,
         textTargetPeerId: null,
-        generatedCode: ''
+        shareTargetPeerId: null,
+        generatedCode: '',
+        scanStream: null,
+        scanTimer: null,
+        scanFacing: 'environment',
+        scanBusy: false,
+        viewerFitCover: false,
+        viewerMuted: true,
+        viewerLastBlobUrl: '',
+        lastPointer: null
       };
 
       const isZh = () => document.documentElement.getAttribute('data-lang') !== 'en';
@@ -848,11 +1219,16 @@
               </div>
               <h3 class="empty-title">${t('正在搜索附近与同空间设备…', 'Scanning for nearby & space devices…')}</h3>
               <p class="empty-desc">${t(
-                '如果设备开启了 sing-box / Clash 导致出口 IP 不同，点击右上角「配对」扫码或输入同一个 6 位代码，设为常驻个人空间即可永久自动互见。',
-                'If sing-box / Clash assigns different proxy IPs, tap Pair to scan a QR or enter a 6-digit Personal Space code once for permanent auto-discovery.'
+                '如果设备开启了网络代理 / VPN 导致出口 IP 不同，点击右上角「扫码」或「配对」使用同一 6 位代码，设为常驻个人空间即可永久自动互见。',
+                'If a network proxy / VPN assigns different exit IPs, tap Scan or Pair to use the same 6-digit Personal Space code once for permanent auto-discovery.'
               )}</p>
-              <button type="button" class="btn primary" id="empty-btn-pair">${t('创建配对码 / 扫码入房', 'Create Pairing Code / QR')}</button>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
+                <button type="button" class="btn primary" id="empty-btn-scan">${t('相机扫码入房', 'Scan QR')}</button>
+                <button type="button" class="btn" id="empty-btn-pair">${t('创建配对码', 'Create Code')}</button>
+              </div>
             </div>`;
+          const es = $('empty-btn-scan');
+          if (es) es.onclick = () => openScanner();
           const eb = $('empty-btn-pair');
           if (eb) eb.onclick = () => openPairModal('create');
           return;
@@ -881,8 +1257,9 @@
             </div>
             <div class="peer-badges">${routeTag}${sasTag}</div>
             <div class="peer-actions">
-              <button type="button" class="btn primary" data-act="file">${t('传文件', 'Send File')}</button>
-              <button type="button" class="btn" data-act="text">${t('发文本', 'Send Text')}</button>
+              <button type="button" class="btn primary" data-act="file">${t('传文件', 'File')}</button>
+              <button type="button" class="btn" data-act="text">${t('发文本', 'Text')}</button>
+              <button type="button" class="btn" data-act="share">${t('投屏', 'Screen')}</button>
             </div>`;
           card.querySelector('.peer-name').textContent = p.name;
           card.querySelector('[data-act="file"]').onclick = () => {
@@ -896,6 +1273,7 @@
             $('modal-text').classList.add('open');
             setTimeout(() => $('inp-text-body').focus(), 60);
           };
+          card.querySelector('[data-act="share"]').onclick = () => openShareModal(p);
           // Drag & drop directly onto peer card
           card.addEventListener('dragover', (e) => { e.preventDefault(); card.classList.add('drag-over'); });
           card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
@@ -1047,6 +1425,11 @@
         $('modal-pair').classList.add('open');
       }
       $('btn-pair').onclick = () => openPairModal('create');
+      $('btn-scan').onclick = () => openScanner();
+      $('btn-join-scan').onclick = () => {
+        $('modal-pair').classList.remove('open');
+        openScanner();
+      };
       document.querySelectorAll('[data-pair-tab]').forEach((b) => {
         b.onclick = () => openPairModal(b.dataset.pairTab);
       });
@@ -1171,7 +1554,339 @@
         b.onclick = () => $(b.dataset.close).classList.remove('open');
       });
       document.querySelectorAll('.modal-backdrop').forEach((m) => {
-        m.addEventListener('click', (e) => { if (e.target === m) m.classList.remove('open'); });
+        m.addEventListener('click', (e) => {
+          if (e.target !== m) return;
+          if (m.id === 'modal-scanner') { closeScanner(); return; }
+          if (m.id === 'modal-viewer') { return; }
+          m.classList.remove('open');
+        });
+      });
+
+      /* In-App Camera QR Scanner (BarcodeDetector + local jsQR fallback) */
+      function extractSpaceCode(raw) {
+        const s = String(raw || '').trim();
+        if (!s) return '';
+        const hashM = s.match(/#s=([A-Za-z0-9]{6,32})/i);
+        if (hashM) return hashM[1].toUpperCase();
+        const queryM = s.match(/[?&]space=([A-Za-z0-9]{6,32})/i);
+        if (queryM) return queryM[1].toUpperCase();
+        const clean = s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (clean.length >= 6 && clean.length <= 32 && /^[A-Z0-9]+$/.test(s.replace(/\s+/g, ''))) {
+          return clean;
+        }
+        return '';
+      }
+
+      const qrCanvas = document.createElement('canvas');
+      const qrCtx = qrCanvas.getContext('2d', { willReadFrequently: true });
+      let barcodeDetector = null;
+      if (typeof window.BarcodeDetector === 'function') {
+        try { barcodeDetector = new window.BarcodeDetector({ formats: ['qr_code'] }); } catch (_) {}
+      }
+
+      async function decodeCanvasQr(canvas) {
+        if (barcodeDetector) {
+          try {
+            const hits = await barcodeDetector.detect(canvas);
+            if (hits && hits.length && hits[0].rawValue) return hits[0].rawValue;
+          } catch (_) {}
+        }
+        if (typeof window.jsQR === 'function') {
+          const w = canvas.width;
+          const h = canvas.height;
+          if (w > 0 && h > 0) {
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            const imgData = ctx.getImageData(0, 0, w, h);
+            const hit = window.jsQR(imgData.data, w, h, { inversionAttempts: 'attemptBoth' });
+            if (hit && hit.data) return hit.data;
+          }
+        }
+        return '';
+      }
+
+      function stopScanTracks() {
+        if (state.scanTimer) { clearInterval(state.scanTimer); state.scanTimer = null; }
+        state.scanBusy = false;
+        const video = $('scan-video');
+        if (state.scanStream) {
+          for (const tr of state.scanStream.getTracks()) {
+            try { tr.stop(); } catch (_) {}
+          }
+          state.scanStream = null;
+        }
+        if (video) video.srcObject = null;
+      }
+
+      function closeScanner() {
+        stopScanTracks();
+        $('modal-scanner').classList.remove('open');
+      }
+
+      async function handleScannedText(raw) {
+        const code = extractSpaceCode(raw);
+        if (!code) {
+          $('scan-status').textContent = t('未识别到有效 Kwikr 配对码，请对准二维码重试', 'No valid Kwikr pairing code found');
+          return false;
+        }
+        closeScanner();
+        await joinSpace(code, true);
+        return true;
+      }
+
+      async function startScanCamera() {
+        stopScanTracks();
+        const statusEl = $('scan-status');
+        if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+          statusEl.textContent = t('当前环境不支持相机直扫，请点击下方「从相册选图识别」。', 'Camera API unavailable. Please choose an image below.');
+          return;
+        }
+        statusEl.textContent = t('正在启动相机…', 'Starting camera…');
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: state.scanFacing }, width: { ideal: 1280 }, height: { ideal: 1280 } },
+            audio: false
+          });
+          state.scanStream = stream;
+          const video = $('scan-video');
+          video.srcObject = stream;
+          await video.play().catch(() => {});
+          statusEl.textContent = t('将对方屏幕上的配对二维码放入框内…', 'Align the pairing QR code inside the frame…');
+
+          try {
+            const devs = await navigator.mediaDevices.enumerateDevices();
+            const cams = devs.filter((d) => d.kind === 'videoinput');
+            $('btn-scan-flip').style.display = cams.length > 1 ? 'inline-flex' : 'none';
+          } catch (_) {}
+
+          state.scanTimer = setInterval(async () => {
+            if (state.scanBusy || !state.scanStream) return;
+            const vw = video.videoWidth;
+            const vh = video.videoHeight;
+            if (!vw || !vh) return;
+            state.scanBusy = true;
+            try {
+              const side = Math.min(vw, vh, 640);
+              qrCanvas.width = side;
+              qrCanvas.height = side;
+              const sx = Math.max(0, Math.floor((vw - Math.min(vw, vh)) / 2));
+              const sy = Math.max(0, Math.floor((vh - Math.min(vw, vh)) / 2));
+              const sSide = Math.min(vw, vh);
+              qrCtx.drawImage(video, sx, sy, sSide, sSide, 0, 0, side, side);
+              const raw = await decodeCanvasQr(qrCanvas);
+              if (raw) await handleScannedText(raw);
+            } catch (_) {}
+            finally { state.scanBusy = false; }
+          }, 180);
+        } catch (_) {
+          statusEl.textContent = t('未能打开相机权限，可点击「从相册选图识别」或手动输入配对码。', 'Camera access denied. Use Choose Image or enter the code manually.');
+        }
+      }
+
+      function openScanner() {
+        $('modal-scanner').classList.add('open');
+        startScanCamera();
+      }
+
+      $('btn-scan-close').onclick = closeScanner;
+      $('btn-scan-cancel').onclick = closeScanner;
+      $('btn-scan-flip').onclick = () => {
+        state.scanFacing = state.scanFacing === 'environment' ? 'user' : 'environment';
+        startScanCamera();
+      };
+      $('btn-scan-photo').onclick = () => $('scan-file-input').click();
+      $('scan-file-input').onchange = async (e) => {
+        const file = e.target.files && e.target.files[0];
+        e.target.value = '';
+        if (!file) return;
+        const imgUrl = URL.createObjectURL(file);
+        try {
+          const img = new Image();
+          await new Promise((resolve, reject) => {
+            img.onload = resolve;
+            img.onerror = reject;
+            img.src = imgUrl;
+          });
+          const scale = Math.min(1, 1024 / Math.max(img.width, img.height));
+          qrCanvas.width = Math.max(1, Math.round(img.width * scale));
+          qrCanvas.height = Math.max(1, Math.round(img.height * scale));
+          qrCtx.drawImage(img, 0, 0, qrCanvas.width, qrCanvas.height);
+          const raw = await decodeCanvasQr(qrCanvas);
+          if (!raw) {
+            $('scan-status').textContent = t('图片中未检测到二维码，请换一张更清晰的图片。', 'No QR code detected in the image.');
+            return;
+          }
+          await handleScannedText(raw);
+        } catch (_) {
+          $('scan-status').textContent = t('图片解析失败，请重试。', 'Failed to read image.');
+        } finally {
+          URL.revokeObjectURL(imgUrl);
+        }
+      };
+
+      /* Screen Sharing & Remote Viewer (KTP/1 Media) */
+      const displayMediaSupported = Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
+      function openShareModal(peer) {
+        state.shareTargetPeerId = peer.id;
+        $('modal-share-title').textContent = `${t('共享给', 'Share to')} ${peer.name}`;
+        const screenBtn = $('btn-share-screen');
+        const noteEl = $('share-screen-note');
+        const audioWrap = $('wrap-share-audio');
+        if (displayMediaSupported) {
+          screenBtn.disabled = false;
+          audioWrap.style.display = 'flex';
+          noteEl.textContent = t(
+            '优先 WebRTC 直连（30–60 fps），代理拦截时自动切换 E2EE 加密画面中继。',
+            'Prefers direct WebRTC (30–60 fps) with automatic E2EE encrypted relay fallback.'
+          );
+        } else {
+          screenBtn.disabled = true;
+          audioWrap.style.display = 'none';
+          noteEl.textContent = t(
+            'iOS Safari 浏览器不支持捕获系统屏幕（受苹果 WebKit 限制）；你可以直接接收电脑投屏，或使用下方「摄像头投屏」。',
+            'iOS Safari does not support system screen capture (WebKit limit). You can watch desktop screens or use Live Camera Cast below.'
+          );
+        }
+        $('modal-share').classList.add('open');
+      }
+
+      $('btn-share-screen').onclick = async () => {
+        const pid = state.shareTargetPeerId;
+        if (!pid) return;
+        $('modal-share').classList.remove('open');
+        try {
+          await client.startScreenShare(pid, { source: 'screen', audio: $('chk-share-audio').checked });
+          toast(t('已发送屏幕共享邀请…', 'Screen share invite sent…'));
+        } catch (err) {
+          toast(err && err.name === 'NotAllowedError' ? t('已取消屏幕选择', 'Screen selection cancelled') : (err.message || String(err)));
+        }
+      };
+      $('btn-share-camera').onclick = async () => {
+        const pid = state.shareTargetPeerId;
+        if (!pid) return;
+        $('modal-share').classList.remove('open');
+        try {
+          await client.startScreenShare(pid, { source: 'camera', audio: false, facingMode: 'environment' });
+          toast(t('已发送摄像头投屏邀请…', 'Camera cast invite sent…'));
+        } catch (err) {
+          toast(err && err.name === 'NotAllowedError' ? t('已取消摄像头授权', 'Camera permission denied') : (err.message || String(err)));
+        }
+      };
+
+      function updateShareBanner(s) {
+        const banner = $('share-banner');
+        if (!s) { banner.classList.remove('active'); return; }
+        banner.classList.add('active');
+        const kind = s.source === 'camera' ? t('摄像头', 'Camera') : t('屏幕', 'Screen');
+        $('share-banner-title').textContent = s.status === 'inviting'
+          ? `${t('正在等待对方接受', 'Waiting for')} ${s.peerName}…`
+          : `${t('正在向', 'Sharing')} ${s.peerName} ${t('共享' + kind, kind)}`;
+        const routeBadge = $('share-banner-route');
+        if (s.route === 'webrtc') {
+          routeBadge.className = 'tag p2p';
+          routeBadge.textContent = t('直连视频 · WebRTC', 'Direct · WebRTC');
+        } else if (s.route === 'relay') {
+          routeBadge.className = 'tag relay';
+          routeBadge.textContent = t('加密中继 · E2EE', 'Relay · E2EE');
+        } else {
+          routeBadge.className = 'tag probing';
+          routeBadge.textContent = t('连接中…', 'Connecting…');
+        }
+        const res = s.width && s.height ? `${s.width}×${s.height}` : '—';
+        $('share-banner-meta').textContent = `${res} · ${s.fps || 0} fps`;
+      }
+
+      $('btn-stop-share').onclick = () => client.stopScreenShare('presenter-stop');
+      $('btn-media-accept').onclick = () => {
+        const inc = client.incomingShare;
+        $('modal-media-invite').classList.remove('open');
+        if (!inc) return;
+        client.acceptScreenShare(inc.sessionId);
+        openViewerModal(inc);
+      };
+      $('btn-media-reject').onclick = () => {
+        const inc = client.incomingShare;
+        $('modal-media-invite').classList.remove('open');
+        if (inc) client.rejectScreenShare(inc.sessionId);
+      };
+
+      function openViewerModal(inc) {
+        const stage = $('viewer-stage');
+        stage.classList.remove('mode-webrtc', 'mode-relay');
+        $('viewer-waiting').style.display = 'flex';
+        $('viewer-title').textContent = inc.peerName;
+        $('viewer-sas').textContent = `🔒 ${inc.sas || '----'}`;
+        updateViewerMeta(inc);
+        $('modal-viewer').classList.add('open');
+      }
+
+      function updateViewerMeta(s) {
+        const badge = $('viewer-route');
+        if (s.route === 'webrtc') {
+          badge.className = 'tag p2p';
+          badge.textContent = t('直连视频 · WebRTC', 'Direct · WebRTC');
+        } else if (s.route === 'relay') {
+          badge.className = 'tag relay';
+          badge.textContent = t('加密中继 · E2EE', 'Relay · E2EE');
+        } else {
+          badge.className = 'tag probing';
+          badge.textContent = t('探测中…', 'Probing…');
+        }
+        const w = s.width || 0;
+        const h = s.height || 0;
+        $('viewer-stats').textContent = `${w && h ? w + '×' + h : '—'} · ${s.fps || 0} fps`;
+      }
+
+      function closeViewerModal() {
+        $('modal-viewer').classList.remove('open');
+        const v = $('viewer-video');
+        if (v) { try { v.pause(); } catch (_) {} v.srcObject = null; }
+        const c = $('viewer-canvas');
+        if (c) { const ctx = c.getContext('2d'); if (ctx) ctx.clearRect(0, 0, c.width, c.height); }
+        if (state.viewerLastBlobUrl) {
+          URL.revokeObjectURL(state.viewerLastBlobUrl);
+          state.viewerLastBlobUrl = '';
+        }
+        $('viewer-stage').classList.remove('mode-webrtc', 'mode-relay');
+        $('viewer-waiting').style.display = 'flex';
+      }
+
+      $('btn-viewer-stop').onclick = () => {
+        client.stopScreenShare('viewer-stop');
+        closeViewerModal();
+      };
+      $('btn-viewer-fit').onclick = () => {
+        state.viewerFitCover = !state.viewerFitCover;
+        $('viewer-stage').classList.toggle('fit-cover', state.viewerFitCover);
+        $('btn-viewer-fit').textContent = state.viewerFitCover ? t('填满', 'Cover') : t('适应', 'Fit');
+      };
+      $('btn-viewer-mute').onclick = () => {
+        state.viewerMuted = !state.viewerMuted;
+        $('viewer-video').muted = state.viewerMuted;
+        $('btn-viewer-mute').textContent = state.viewerMuted ? t('静音', 'Muted') : t('声音', 'Sound');
+      };
+      $('btn-viewer-fs').onclick = () => {
+        const card = $('modal-viewer').querySelector('.viewer-card');
+        if (!document.fullscreenElement && card.requestFullscreen) card.requestFullscreen().catch(() => {});
+        else if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
+      };
+
+      let pointerHideTimer = 0;
+      $('viewer-stage').addEventListener('click', (e) => {
+        const inc = client.incomingShare;
+        if (!inc) return;
+        const stage = $('viewer-stage');
+        const target = stage.classList.contains('mode-webrtc') ? $('viewer-video') : $('viewer-canvas');
+        const rect = target.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+        client.sendPointer(inc.peerId, x, y);
+        const dot = $('viewer-pointer');
+        dot.style.left = `${e.clientX - stage.getBoundingClientRect().left}px`;
+        dot.style.top = `${e.clientY - stage.getBoundingClientRect().top}px`;
+        dot.classList.add('show');
+        clearTimeout(pointerHideTimer);
+        pointerHideTimer = setTimeout(() => dot.classList.remove('show'), 900);
       });
 
       /* Instantiate KwikrClient */
@@ -1232,9 +1947,92 @@
         toast(`${t('收到来自', 'Message from')} ${m.peerName}`);
       });
 
+      /* KTP/1 Media event bindings */
+      client.on('media-out-state', (s) => updateShareBanner(s));
+      client.on('media-invite', (inc) => {
+        $('media-inv-from').textContent = `${inc.peerName}`;
+        const kind = inc.source === 'camera' ? t('摄像头 / 桌面投屏', 'Camera Cast') : t('屏幕共享', 'Screen Share');
+        $('media-inv-meta').textContent = `${kind} · 🔒 ${inc.sas}`;
+        $('modal-media-invite').classList.add('open');
+      });
+      client.on('media-in-state', (inc) => {
+        if (!$('modal-viewer').classList.contains('open')) openViewerModal(inc);
+        else updateViewerMeta(inc);
+      });
+      client.on('media-in-stream', (payload) => {
+        if (!$('modal-viewer').classList.contains('open')) openViewerModal(payload);
+        const stage = $('viewer-stage');
+        const video = $('viewer-video');
+        stage.classList.remove('mode-relay');
+        stage.classList.add('mode-webrtc');
+        $('viewer-waiting').style.display = 'none';
+        video.srcObject = payload.stream;
+        video.muted = state.viewerMuted;
+        video.play().catch(() => {});
+        video.onloadedmetadata = () => {
+          if (client.incomingShare) {
+            client.incomingShare.width = video.videoWidth;
+            client.incomingShare.height = video.videoHeight;
+            updateViewerMeta(client.incomingShare);
+          }
+        };
+        updateViewerMeta(payload);
+      });
+
+      let frameRenderBusy = false;
+      client.on('media-in-frame', async (payload) => {
+        if (!$('modal-viewer').classList.contains('open')) openViewerModal(client.incomingShare || payload);
+        if (frameRenderBusy) return;
+        frameRenderBusy = true;
+        const url = URL.createObjectURL(payload.blob);
+        try {
+          const img = new Image();
+          await new Promise((resolve, reject) => {
+            img.onload = resolve;
+            img.onerror = reject;
+            img.src = url;
+          });
+          if (!client.incomingShare) return;
+          const canvas = $('viewer-canvas');
+          if (canvas.width !== img.naturalWidth || canvas.height !== img.naturalHeight) {
+            canvas.width = img.naturalWidth;
+            canvas.height = img.naturalHeight;
+          }
+          const ctx = canvas.getContext('2d', { alpha: false });
+          ctx.drawImage(img, 0, 0);
+          $('viewer-stage').classList.remove('mode-webrtc');
+          $('viewer-stage').classList.add('mode-relay');
+          $('viewer-waiting').style.display = 'none';
+          client.incomingShare.width = img.naturalWidth;
+          client.incomingShare.height = img.naturalHeight;
+          updateViewerMeta(client.incomingShare);
+        } catch (_) {}
+        finally {
+          URL.revokeObjectURL(url);
+          frameRenderBusy = false;
+        }
+      });
+
+      client.on('media-ended', (ev) => {
+        if (ev.direction === 'out') {
+          updateShareBanner(null);
+          toast(ev.reason === 'rejected' ? t('对方已拒绝共享', 'Share declined') : t('屏幕共享已结束', 'Screen share ended'));
+        } else {
+          $('modal-media-invite').classList.remove('open');
+          closeViewerModal();
+          toast(t('远程画面已断开', 'Remote screen closed'));
+        }
+      });
+
+      client.on('media-pointer', (pt) => {
+        state.lastPointer = pt;
+        toast(`📍 ${pt.peerName} ${t('指向了屏幕', 'pointed at')} (${Math.round(pt.x * 100)}%, ${Math.round(pt.y * 100)}%)`, 1600);
+      });
+
       /* Expose clean test & debug hook */
       window.kwikrDebug = {
         client,
+        extractSpaceCode,
         getState: () => ({
           selfId: client.selfId,
           connected: client.connected,
@@ -1242,7 +2040,10 @@
           roomHint: client.roomHint,
           peers: client.getPeers(),
           txs: Array.from(state.txs.values()),
-          msgs: state.msgs
+          msgs: state.msgs,
+          outgoingShare: client._mediaOutSummary ? client._mediaOutSummary() : null,
+          incomingShare: client._mediaInSummary ? client._mediaInSummary() : null,
+          lastPointer: state.lastPointer
         }),
         joinSpace: (code) => joinSpace(code, false),
         setTransportMode: (mode) => {
@@ -1253,6 +2054,68 @@
         sendTestFile: async (peerId, name, bytes) => {
           const f = new File([bytes], name, { type: 'application/octet-stream' });
           return client.sendFiles(peerId, [f]);
+        },
+        decodeQrTextFromSvg: async (svgStr) => {
+          const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgStr);
+          const img = new Image();
+          await new Promise((resolve, reject) => {
+            img.onload = resolve;
+            img.onerror = reject;
+            img.src = url;
+          });
+          const c = document.createElement('canvas');
+          c.width = 360;
+          c.height = 360;
+          const ctx = c.getContext('2d', { willReadFrequently: true });
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, c.width, c.height);
+          ctx.drawImage(img, 20, 20, 320, 320);
+          return decodeCanvasQr(c);
+        },
+        startCanvasShare: async (peerId) => {
+          const c = document.createElement('canvas');
+          c.width = 640;
+          c.height = 360;
+          const ctx = c.getContext('2d');
+          let tick = 0;
+          const draw = () => {
+            tick++;
+            ctx.fillStyle = '#0F172A';
+            ctx.fillRect(0, 0, 640, 360);
+            const grad = ctx.createLinearGradient(0, 0, 640, 360);
+            grad.addColorStop(0, '#0284C7');
+            grad.addColorStop(1, '#10B981');
+            ctx.fillStyle = grad;
+            ctx.fillRect(28, 28, 584, 304);
+            ctx.fillStyle = '#FFFFFF';
+            ctx.font = 'bold 34px sans-serif';
+            ctx.fillText('Kwikr KTP/1 Media Live', 62, 148);
+            ctx.font = '20px monospace';
+            ctx.fillText(`FRAME #${tick}  E2EE AES-256-GCM`, 62, 198);
+            const x = 62 + ((tick * 12) % 440);
+            ctx.fillStyle = '#FBBF24';
+            ctx.beginPath();
+            ctx.arc(x, 260, 18, 0, Math.PI * 2);
+            ctx.fill();
+          };
+          draw();
+          const timer = setInterval(() => {
+            if (!client.outgoingShare) { clearInterval(timer); return; }
+            draw();
+          }, 80);
+          const stream = c.captureStream(15);
+          return client.startScreenShare(peerId, { source: 'screen', stream });
+        },
+        acceptShare: () => {
+          if (client.incomingShare) {
+            $('modal-media-invite').classList.remove('open');
+            client.acceptScreenShare(client.incomingShare.sessionId);
+            openViewerModal(client.incomingShare);
+          }
+        },
+        stopShare: () => {
+          client.stopScreenShare('debug-stop');
+          closeViewerModal();
         }
       };
 
