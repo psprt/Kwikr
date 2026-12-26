@@ -1,4 +1,4 @@
-const CACHE = 'kwikr-shell-v10';
+const CACHE = 'kwikr-shell-v11';
 const SHELL = [
   './',
   './index.html',
@@ -40,6 +40,21 @@ self.addEventListener('fetch', (e) => {
     u.pathname.startsWith('/tcp') ||
     u.pathname.startsWith('/api/')
   ) {
+    return;
+  }
+  if (
+    e.request.mode === 'navigate' ||
+    u.pathname === '/' ||
+    u.pathname.endsWith('/index.html')
+  ) {
+    e.respondWith(
+      caches.open(CACHE).then((cache) =>
+        fetch(e.request).then((res) => {
+          if (res && res.ok) cache.put(e.request, res.clone()).catch(() => {});
+          return res;
+        }).catch(() => cache.match(e.request).then((c) => c || cache.match('./index.html') || cache.match('./')))
+      )
+    );
     return;
   }
   e.respondWith(

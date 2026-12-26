@@ -26,7 +26,6 @@
     document.querySelectorAll('.ws-view').forEach((v) => {
       v.classList.toggle('active', v.id === `view-${resolved}`);
     });
-    if (resolved === 'wb' && wb) wb.resize();
     if (resolved === 'ssh') {
       ensureSshTerminal();
       setTimeout(() => { try { fitAddon && fitAddon.fit(); } catch (_) {} }, 60);
