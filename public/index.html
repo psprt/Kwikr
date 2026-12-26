@@ -892,7 +892,7 @@
           <circle cx="64" cy="64" r="5.5" fill="#10B981"/>
         </svg>
         <span class="brand-name">Kwikr</span>
-        <button type="button" class="conn-pill" id="btn-conn-pill" title="查看网络状态">
+        <button type="button" class="conn-pill" id="btn-conn-pill" title="实时网络诊断">
           <span class="conn-dot" id="conn-dot"></span>
           <span id="conn-label">连接中…</span>
         </button>
@@ -1484,11 +1484,11 @@
     </div>
   </div>
 
-  <!-- Settings & Diagnostics Modal -->
+  <!-- Settings Modal -->
   <div class="modal-backdrop" id="modal-settings">
     <div class="modal-card" role="dialog" aria-modal="true">
       <div class="modal-head">
-        <span data-zh>传输策略与网络诊断</span><span data-en>Settings &amp; Diagnostics</span>
+        <span data-zh>设置</span><span data-en>Settings</span>
         <button type="button" class="pill-btn sq" data-close="modal-settings">✕</button>
       </div>
       <div class="modal-body">
@@ -1535,16 +1535,25 @@
             <button type="button" class="btn" id="btn-save-relay" style="height:34px;"><span data-zh>应用</span><span data-en>Apply</span></button>
           </div>
         </div>
+      </div>
+    </div>
+  </div>
 
-        <div style="border-top:1px solid var(--line);padding-top:12px;">
-          <span class="field-lbl"><span data-zh>实时网络诊断</span><span data-en>Live Diagnostics</span></span>
-          <div class="diag-grid">
-            <div class="diag-cell"><div class="diag-k">SIGNALING</div><div class="diag-v" id="diag-ws">-</div></div>
-            <div class="diag-cell"><div class="diag-k">RTT</div><div class="diag-v" id="diag-rtt">-</div></div>
-            <div class="diag-cell"><div class="diag-k">P2P PROBE</div><div class="diag-v" id="diag-ice">-</div></div>
-            <div class="diag-cell"><div class="diag-k">SPACE</div><div class="diag-v" id="diag-room">-</div></div>
-          </div>
+  <!-- Live Network Diagnostics Modal (opened via status indicator) -->
+  <div class="modal-backdrop" id="modal-diag">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <span data-zh>实时网络诊断</span><span data-en>Network Diagnostics</span>
+        <button type="button" class="pill-btn sq" data-close="modal-diag">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="diag-grid">
+          <div class="diag-cell"><div class="diag-k">SIGNALING</div><div class="diag-v" id="diag-ws">-</div></div>
+          <div class="diag-cell"><div class="diag-k">RTT</div><div class="diag-v" id="diag-rtt">-</div></div>
+          <div class="diag-cell"><div class="diag-k">P2P PROBE</div><div class="diag-v" id="diag-ice">-</div></div>
+          <div class="diag-cell"><div class="diag-k">SPACE</div><div class="diag-v" id="diag-room">-</div></div>
         </div>
+        <button type="button" class="btn primary" id="btn-diag-refresh"><span data-zh>重新探测连接</span><span data-en>Refresh Connection</span></button>
       </div>
     </div>
   </div>
@@ -1804,6 +1813,7 @@
         if (sshSt && !sshSt.dataset.live) sshSt.textContent = t('就绪 · SSH-2.0 (E2EE)', 'Ready · SSH-2.0 (E2EE)');
         const vncSt = $('vnc-status');
         if (vncSt && !vncSt.dataset.live) vncSt.textContent = t('就绪 · RFB 3.3 / 3.7 / 3.8', 'Ready · RFB 3.3 / 3.7 / 3.8');
+        $('btn-conn-pill').setAttribute('title', t('实时网络诊断', 'Network Diagnostics'));
         if (window.kwikrWorkspace && window.kwikrWorkspace.refreshLang) window.kwikrWorkspace.refreshLang();
       }
 
@@ -2230,8 +2240,13 @@
         syncSpaceBadge(); renderPeers(); renderTxs(); renderMsgs(); applyLangUi();
         if (lastConnStatus) updateConnBadge(lastConnStatus);
       };
-      $('btn-settings').onclick = () => { updateDiagnostics(); $('modal-settings').classList.add('open'); };
-      $('btn-conn-pill').onclick = () => { updateDiagnostics(); $('modal-settings').classList.add('open'); };
+      $('btn-settings').onclick = () => { $('modal-settings').classList.add('open'); };
+      $('btn-conn-pill').onclick = () => { updateDiagnostics(); $('modal-diag').classList.add('open'); };
+      $('btn-diag-refresh').onclick = () => {
+        client.ensureAlive();
+        updateDiagnostics();
+        toast(t('已发送探测心跳', 'Connection probed'));
+      };
       document.querySelectorAll('#transport-row .seg-opt').forEach((b) => {
         b.onclick = () => {
           state.transportMode = b.dataset.mode;
