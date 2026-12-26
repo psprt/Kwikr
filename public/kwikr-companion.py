@@ -239,6 +239,81 @@ def inject_pointer(x: int, y: int, mask: int, demo: bool):
         except Exception:
             pass
 
+import urllib.parse
+
+def _pump_ws_to_tcp(ws: WsConn, remote: socket.socket):
+    try:
+        while not ws.closed:
+            data = ws.recv_ws_message()
+            if data:
+                remote.sendall(data)
+    except Exception:
+        pass
+    finally:
+        ws.closed = True
+        try:
+            remote.shutdown(socket.SHUT_RDWR)
+        except Exception:
+            pass
+        try:
+            remote.close()
+        except Exception:
+            pass
+
+def _pump_tcp_to_ws(remote: socket.socket, ws: WsConn):
+    try:
+        while not ws.closed:
+            data = remote.recv(32768)
+            if not data:
+                break
+            ws.send_binary(data)
+    except Exception:
+        pass
+    finally:
+        ws.closed = True
+        try:
+            ws.sock.close()
+        except Exception:
+            pass
+
+def handle_tcp_bridge(sock: socket.socket, rest: bytes, ws_key: str, query_str: str):
+    qs = urllib.parse.parse_qs(query_str)
+    host = (qs.get("host", [""])[0] or "").strip()
+    try:
+        port = int(qs.get("port", ["22"])[0])
+    except ValueError:
+        port = 0
+    if not host or port < 1 or port > 65535:
+        body = b'{"error":"Invalid host or port"}'
+        sock.sendall(
+            b"HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: application/json\r\nContent-Length: "
+            + str(len(body)).encode() + b"\r\n\r\n" + body
+        )
+        return
+    try:
+        remote = socket.create_connection((host, port), timeout=6)
+        remote.settimeout(None)
+    except Exception as exc:
+        body = f'{{"error":"Cannot reach {host}:{port} ({exc})"}}'.encode("utf-8", "replace")
+        sock.sendall(
+            b"HTTP/1.1 502 Bad Gateway\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: application/json\r\nContent-Length: "
+            + str(len(body)).encode() + b"\r\n\r\n" + body
+        )
+        return
+    accept = base64.b64encode(hashlib.sha1((ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+    sock.sendall(
+        f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode()
+    )
+    ws = WsConn(sock)
+    if rest:
+        ws.buf.extend(rest)
+    t1 = threading.Thread(target=_pump_ws_to_tcp, args=(ws, remote), daemon=True)
+    t2 = threading.Thread(target=_pump_tcp_to_ws, args=(remote, ws), daemon=True)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+
 def handle_client(sock: socket.socket, password: str, fps: int, demo: bool):
     try:
         raw_req = b""
@@ -248,13 +323,29 @@ def handle_client(sock: socket.socket, password: str, fps: int, demo: bool):
                 return
             raw_req += c
         hdr_part, rest = raw_req.split(b"\r\n\r\n", 1)
+        lines = hdr_part.decode("latin-1").split("\r\n")
+        req_path = "/"
+        if lines:
+            parts = lines[0].split()
+            if len(parts) >= 2:
+                req_path = parts[1]
+        parsed = urllib.parse.urlsplit(req_path)
         ws_key = ""
-        for line in hdr_part.decode("latin-1").split("\r\n"):
+        for line in lines[1:]:
             if line.lower().startswith("sec-websocket-key:"):
                 ws_key = line.split(":", 1)[1].strip()
         if not ws_key:
-            sock.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+            body = b'{"error":"Expected WebSocket upgrade"}'
+            sock.sendall(
+                b"HTTP/1.1 426 Upgrade Required\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: application/json\r\nContent-Length: "
+                + str(len(body)).encode() + b"\r\n\r\n" + body
+            )
             return
+
+        if parsed.path == "/tcp":
+            handle_tcp_bridge(sock, rest, ws_key, parsed.query)
+            return
+
         accept = base64.b64encode(hashlib.sha1((ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
         sock.sendall(
             f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode()
@@ -350,6 +441,8 @@ def main():
     srv.bind((args.host, args.port))
     srv.listen(8)
     print(f"Kwikr Companion listening at ws://{args.host}:{args.port} (demo={args.demo})", flush=True)
+    print(f"  VNC (RFB):       ws://{args.host}:{args.port}", flush=True)
+    print(f"  LAN TCP Gateway: ws://{args.host}:{args.port}/tcp?host=<lan-ip>&port=22", flush=True)
     while True:
         conn, _ = srv.accept()
         threading.Thread(target=handle_client, args=(conn, args.password, args.fps, args.demo), daemon=True).start()

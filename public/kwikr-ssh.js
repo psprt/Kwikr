@@ -460,11 +460,19 @@
       this.creds = { username, password, privateKey, authType, cols, rows };
 
       let target = (wsUrl || '').trim();
+      const usingDefaultGateway = !target;
+      const isLocalOrigin = typeof location !== 'undefined' && /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(location.hostname || '');
       if (!target) {
+        if (!isLocalOrigin && isPrivateLanHost(host)) {
+          const msg = `LAN host (${host}:${port}) cannot be reached through the public edge gateway. Run kwikr-companion.py locally and use ws://127.0.0.1:5908/tcp?host=${host}&port=${port}`;
+          this.onState({ status: 'error', code: 'LAN_BLOCKED', host, port, msg });
+          return;
+        }
         const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
         target = `${proto}//${location.host}/tcp?host=${encodeURIComponent(host)}&port=${encodeURIComponent(port)}`;
       }
       this.onState({ status: 'connecting', msg: `Connecting ${username}@${host}:${port}…` });
+      let gotError = false;
       const ws = new WebSocket(target);
       ws.binaryType = 'arraybuffer';
       this.ws = ws;
@@ -480,11 +488,30 @@
           if (!this.closed) this.onState({ status: 'error', msg: String(err?.message || err) });
         });
       });
-      ws.addEventListener('close', () => {
-        if (!this.closed) this.onState({ status: 'disconnected', msg: 'Connection closed' });
+      ws.addEventListener('close', (ev) => {
+        if (!this.closed && !gotError) {
+          this.onState({ status: 'disconnected', msg: ev && ev.reason ? `Closed: ${ev.reason}` : 'Connection closed' });
+        }
       });
-      ws.addEventListener('error', () => {
-        this.onState({ status: 'error', msg: 'WebSocket gateway error' });
+      ws.addEventListener('error', async () => {
+        gotError = true;
+        let detail = 'WebSocket gateway error';
+        if (usingDefaultGateway && typeof fetch === 'function') {
+          try {
+            const httpUrl = target.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:');
+            const res = await fetch(httpUrl, { cache: 'no-store' });
+            const txt = await res.text();
+            if (res.status === 403) {
+              try { detail = JSON.parse(txt).error || detail; } catch (_) { detail = txt || detail; }
+              this.onState({ status: 'error', code: 'LAN_BLOCKED', host, port, msg: detail });
+              return;
+            }
+            if (!res.ok && txt) {
+              try { detail = JSON.parse(txt).error || `Gateway HTTP ${res.status}`; } catch (_) { detail = `Gateway HTTP ${res.status}`; }
+            }
+          } catch (_) {}
+        }
+        if (!this.closed) this.onState({ status: 'error', msg: detail });
       });
     }
 
@@ -1003,7 +1030,87 @@
     }
   }
 
-  const api = { KwikrSshClient, KwikrSftp, importPrivateKey };
+  function isPrivateLanHost(rawHost) {
+    const h = String(rawHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (!h) return false;
+    if (h === 'localhost' || h === '::1' || h.endsWith('.local') || h.endsWith('.lan') || h.endsWith('.internal')) return true;
+    if (/^(fc|fd)[0-9a-f]{2}:/i.test(h) || /^fe80:/i.test(h)) return true;
+    const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (!m) return false;
+    const [a, b] = [Number(m[1]), Number(m[2])];
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    return false;
+  }
+
+  function probeSshTarget({ wsUrl, host, port = 22, timeoutMs = 6000 }) {
+    const t0 = performance.now();
+    let target = String(wsUrl || '').trim();
+    const isLocalOrigin = typeof location !== 'undefined' && /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(location.hostname || '');
+    const usingDefault = !target;
+    if (!target) {
+      if (!isLocalOrigin && isPrivateLanHost(host)) {
+        return Promise.resolve({
+          ok: false,
+          code: 'LAN_BLOCKED',
+          error: `LAN host (${host}:${port}) is blocked on the public edge gateway.`
+        });
+      }
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      target = `${proto}//${location.host}/tcp?host=${encodeURIComponent(host)}&port=${encodeURIComponent(port)}`;
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (res) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { ws.close(); } catch (_) {}
+        resolve(res);
+      };
+      const timer = setTimeout(() => done({ ok: false, code: 'TIMEOUT', error: `Timeout after ${timeoutMs} ms` }), timeoutMs);
+      let ws;
+      try {
+        ws = new WebSocket(target);
+        ws.binaryType = 'arraybuffer';
+      } catch (err) {
+        done({ ok: false, error: String(err?.message || err) });
+        return;
+      }
+      let buf = '';
+      ws.addEventListener('message', (ev) => {
+        if (!(ev.data instanceof ArrayBuffer)) return;
+        buf += dec.decode(new Uint8Array(ev.data));
+        const nl = buf.indexOf('\n');
+        if (nl >= 0 || buf.length >= 64) {
+          const line = (nl >= 0 ? buf.slice(0, nl) : buf).trim();
+          done({ ok: true, banner: line, rttMs: Math.max(1, Math.round(performance.now() - t0)) });
+        }
+      });
+      ws.addEventListener('error', async () => {
+        let detail = 'WebSocket gateway unreachable';
+        let code = 'NET_ERR';
+        if (usingDefault && typeof fetch === 'function') {
+          try {
+            const httpUrl = target.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:');
+            const res = await fetch(httpUrl, { cache: 'no-store' });
+            const txt = await res.text();
+            if (res.status === 403) code = 'LAN_BLOCKED';
+            try { detail = JSON.parse(txt).error || detail; } catch (_) { if (txt) detail = txt.slice(0, 140); }
+          } catch (_) {}
+        }
+        done({ ok: false, code, error: detail });
+      });
+      ws.addEventListener('close', () => {
+        done({ ok: false, error: 'Connection closed before SSH banner' });
+      });
+    });
+  }
+
+  const api = { KwikrSshClient, KwikrSftp, importPrivateKey, isPrivateLanHost, probeSshTarget };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.KwikrSsh = api;
 })(typeof window !== 'undefined' ? window : globalThis);
