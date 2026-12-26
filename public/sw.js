@@ -1,4 +1,4 @@
-const CACHE = 'kwikr-shell-v9';
+const CACHE = 'kwikr-shell-v10';
 const SHELL = [
   './',
   './index.html',
@@ -13,6 +13,7 @@ const SHELL = [
   './kwikr-ssh.js',
   './kwikr-vnc.js',
   './kwikr-workspace.js',
+  './kwikr-companion.py',
   './manifest.webmanifest',
   './icon.svg',
   './icon-192.png'

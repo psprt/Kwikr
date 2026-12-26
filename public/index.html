@@ -853,11 +853,58 @@
     }
     .pin-btn:hover { background: var(--surface); color: var(--ink); }
     .pin-btn.pinned { color: var(--warn); border-color: rgba(217, 119, 6, 0.4); background: var(--warn-soft); }
+    .assist-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .assist-card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 16px 18px;
+      box-shadow: var(--shadow-card);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+    }
+    .assist-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .assist-card-title { font-size: 14.5px; font-weight: 750; }
+    .assist-desc { margin: 0; font-size: 12.2px; color: var(--muted); line-height: 1.5; }
+    .assist-cmd {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      padding: 7px 10px;
+      color: var(--ink-2);
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+    .viewer-pointer.pulse {
+      animation: laser-pop 0.55s ease-out;
+    }
+    @keyframes laser-pop {
+      0% { transform: translate(-50%, -50%) scale(0.5); box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.55); }
+      100% { transform: translate(-50%, -50%) scale(1.1); box-shadow: 0 0 0 18px rgba(56, 189, 248, 0); }
+    }
     .term-watch-pre {
       width: 100%; height: 340px; overflow: auto;
       background: #0B0E14; color: #E2E8F0; border-radius: 12px;
       padding: 12px; font-family: var(--mono); font-size: 12px;
       white-space: pre-wrap; word-break: break-all; margin: 0;
+    }
+
+    @media (max-width: 860px) {
+      .assist-grid { grid-template-columns: 1fr; }
     }
 
     @media (max-width: 600px) {
@@ -874,6 +921,9 @@
       .nav-right { gap: 5px; }
       .pill-btn { height: 30px; padding: 0 8px; font-size: 11.5px; }
       .pill-btn.sq { width: 30px; height: 30px; padding: 0; }
+      .ws-tabs { gap: 3px; padding: 3px; }
+      .ws-tab { padding: 0 7px; font-size: 11.5px; gap: 4px; height: 32px; }
+      .ws-tab svg { width: 12.5px; height: 12.5px; }
       .modal-backdrop.viewer-backdrop { padding: 0; }
       .modal-card.viewer-card { width: 100vw; height: 100dvh; border-radius: 0; border: none; }
       .viewer-head { padding-top: max(10px, env(safe-area-inset-top)); }
@@ -954,7 +1004,10 @@
         <span class="share-live-dot"></span>
         <span style="font-size:13.5px;font-weight:700;" id="share-banner-title">正在共享屏幕</span>
         <span class="tag relay" id="share-banner-route">PROBER</span>
-        <span style="font-family:var(--mono);font-size:11.5px;color:var(--muted);" id="share-banner-meta">—</span>
+        <div id="share-banner-meta-wrap" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span style="font-family:var(--mono);font-size:11.5px;color:var(--muted);" id="share-banner-meta">—</span>
+          <button type="button" class="btn" id="btn-share-voice" style="height:28px;font-size:11.5px;"><span data-zh>语音</span><span data-en>Voice</span></button>
+        </div>
       </div>
       <div class="row-wrap">
         <button type="button" class="btn" id="btn-share-flip" style="height:32px;font-size:12px;display:none;"><span data-zh>翻转镜头</span><span data-en>Flip Camera</span></button>
@@ -1007,9 +1060,9 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
         <span>SSH</span>
       </button>
-      <button type="button" class="ws-tab" data-tab="vnc">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
-        <span>VNC</span>
+      <button type="button" class="ws-tab" data-tab="assist">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/><circle cx="12" cy="10" r="2.2"/></svg>
+        <span data-zh>远程协助</span><span data-en>Assist</span>
       </button>
     </nav>
 
@@ -1148,6 +1201,7 @@
             <button type="button" class="btn" id="btn-ssh-save-bm" style="height:28px;font-size:11.5px;"><span data-zh>保存主机</span><span data-en>Save Host</span></button>
           </div>
           <div class="row-wrap">
+            <button type="button" class="btn" id="btn-ssh-probe" style="height:28px;font-size:11.5px;"><span data-zh>测速</span><span data-en>Probe</span></button>
             <button type="button" class="btn" id="btn-ssh-clear" style="height:28px;font-size:11.5px;"><span data-zh>清屏</span><span data-en>Clear</span></button>
             <button type="button" class="btn" id="btn-ssh-copy" style="height:28px;font-size:11.5px;"><span data-zh>复制输出</span><span data-en>Copy</span></button>
             <button type="button" class="btn" id="btn-ssh-reconnect" style="height:28px;font-size:11.5px;"><span data-zh>重连</span><span data-en>Reconnect</span></button>
@@ -1177,6 +1231,14 @@
           <button type="button" class="btn" data-key="\x1b[D">←</button>
           <button type="button" class="btn" data-key="\x1b[C">→</button>
         </div>
+        <div class="row-wrap" style="justify-content:space-between;padding:10px 12px;background:var(--surface);border:1px solid var(--line);border-radius:12px;">
+          <span style="font-size:12px;color:var(--muted);" data-zh>公网主机可直连；局域网内网 SSH 请在本地运行伴侣网关后点击填入。</span>
+          <span style="font-size:12px;color:var(--muted);" data-en>Public hosts connect directly. For LAN SSH, run the companion gateway locally.</span>
+          <div class="row-wrap">
+            <button type="button" class="btn" id="btn-ssh-use-local" style="height:28px;font-size:11.5px;"><span data-zh>填入本地网关</span><span data-en>Use Local Gateway</span></button>
+            <a class="btn" href="./kwikr-companion.py" download="kwikr-companion.py" style="height:28px;font-size:11.5px;"><span data-zh>下载脚本</span><span data-en>Helper</span></a>
+          </div>
+        </div>
       </div>
 
       <div class="panel-card" id="sftp-panel" style="display:none;">
@@ -1194,8 +1256,69 @@
       </div>
     </div>
 
-    <!-- TAB 5: VNC REMOTE DESKTOP -->
-    <div class="ws-view" id="view-vnc">
+    <!-- TAB 5: REMOTE ASSISTANCE (Web Assist + VNC Full Control) -->
+    <div class="ws-view" id="view-assist">
+      <div class="assist-grid">
+        <!-- Solution A: Zero-Install Live Screen + Laser Pointer + Encrypted Voice -->
+        <div class="assist-card">
+          <div class="assist-card-head">
+            <span class="assist-card-title"><span data-zh>Web 实时协助</span><span data-en>Live Web Assist</span></span>
+            <span class="tag p2p"><span data-zh>零安装 · E2EE</span><span data-en>Zero-Install · E2EE</span></span>
+          </div>
+          <p class="assist-desc">
+            <span data-zh>共享画面 + 拖动激光指引 + 加密语音对讲，无需安装任何软件即可远程辅导。</span>
+            <span data-en>Screen share + drag laser pointer + encrypted voice call with zero install.</span>
+          </p>
+          <div class="row-wrap">
+            <select class="inp" id="assist-peer-select" style="flex:1;min-width:160px;height:34px;font-size:12.5px;"></select>
+            <button type="button" class="btn" id="btn-assist-code" style="height:34px;font-size:12px;">
+              <span data-zh>协助码</span><span data-en>Assist Code</span>
+            </button>
+          </div>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12.2px;cursor:pointer;">
+            <input type="checkbox" id="chk-assist-voice" checked />
+            <span data-zh>同时发起加密语音通话</span>
+            <span data-en>Include encrypted voice call</span>
+          </label>
+          <div class="row-wrap">
+            <button type="button" class="btn primary" id="btn-assist-start" style="flex:1;height:34px;font-size:12.5px;">
+              <span data-zh>发起实时协助</span><span data-en>Start Live Assist</span>
+            </button>
+            <button type="button" class="btn" id="btn-assist-cam" style="height:34px;font-size:12px;">
+              <span data-zh>摄像头实拍</span><span data-en>Camera</span>
+            </button>
+            <button type="button" class="btn" id="btn-assist-voice" style="height:34px;font-size:12px;">
+              <span data-zh>仅语音</span><span data-en>Voice Only</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Solution B: Full Desktop Control via VNC + Companion Script -->
+        <div class="assist-card">
+          <div class="assist-card-head">
+            <span class="assist-card-title"><span data-zh>完整远控 · VNC + 脚本</span><span data-en>Full Control · VNC</span></span>
+            <span class="tag relay"><span data-zh>鼠标键盘控制</span><span data-en>Mouse &amp; Keyboard</span></span>
+          </div>
+          <p class="assist-desc">
+            <span data-zh>通过 RFB/VNC 或单文件伴侣脚本接管桌面键鼠，同时提供本地局域网 SSH <code style="font-family:var(--mono);">/tcp</code> 网关。</span>
+            <span data-en>Control desktop input via RFB/VNC or run the single-file helper (also bridges LAN SSH).</span>
+          </p>
+          <div class="assist-cmd" id="vnc-cmd-text">python3 kwikr-companion.py --port 5908 --password kwikr</div>
+          <div class="row-wrap">
+            <button type="button" class="btn primary" id="btn-vnc-fill-local" style="flex:1;height:34px;font-size:12.2px;">
+              <span data-zh>填入本机地址</span><span data-en>Fill Localhost</span>
+            </button>
+            <button type="button" class="btn" id="btn-vnc-copy-cmd" style="height:34px;font-size:12px;">
+              <span data-zh>复制命令</span><span data-en>Copy Cmd</span>
+            </button>
+            <a class="btn" href="./kwikr-companion.py" download="kwikr-companion.py" style="height:34px;font-size:12px;">
+              <span data-zh>下载脚本</span><span data-en>Download</span>
+            </a>
+          </div>
+        </div>
+      </div>
+
+      <!-- Full-width VNC Canvas Console -->
       <div class="panel-card">
         <div class="conn-form">
           <div><label class="field-lbl"><span data-zh>主机</span><span data-en>Host</span></label><input class="inp" id="vnc-host" placeholder="example.com" style="height:34px;font-size:12.5px;" /></div>
@@ -1218,11 +1341,6 @@
         </div>
         <div class="vnc-stage" id="vnc-stage">
           <canvas id="vnc-canvas" width="640" height="360"></canvas>
-        </div>
-        <div class="row-wrap" style="justify-content:space-between;padding:10px 12px;background:var(--surface);border:1px solid var(--line);border-radius:12px;">
-          <span style="font-size:12px;color:var(--muted);" data-zh>免配置 VNC？运行单文件伴侣脚本：<code style="font-family:var(--mono);">python3 kwikr-companion.py --port 5908</code></span>
-          <span style="font-size:12px;color:var(--muted);" data-en>No VNC server? Run helper script: <code style="font-family:var(--mono);">python3 kwikr-companion.py --port 5908</code></span>
-          <a class="btn" href="./kwikr-companion.py" download="kwikr-companion.py" style="height:28px;font-size:11.5px;"><span data-zh>下载伴侣脚本</span><span data-en>Download Helper</span></a>
         </div>
       </div>
     </div>
@@ -1423,6 +1541,7 @@
           <span class="viewer-meta" id="viewer-stats">—</span>
         </div>
         <div class="viewer-tools">
+          <button type="button" class="viewer-btn" id="btn-viewer-voice"><span data-zh>语音</span><span data-en>Voice</span></button>
           <button type="button" class="viewer-btn" id="btn-viewer-fit"><span data-zh>适应</span><span data-en>Fit</span></button>
           <button type="button" class="viewer-btn" id="btn-viewer-rot">旋转 0°</button>
           <button type="button" class="viewer-btn" id="btn-viewer-pip">PiP</button>
@@ -1441,8 +1560,8 @@
         <div class="viewer-pointer" id="viewer-pointer"></div>
       </div>
       <div class="viewer-foot">
-        <span data-zh>点击画面可向对方发送激光指示点 · 端到端加密传输</span>
-        <span data-en>Click stage to send encrypted pointer · E2EE</span>
+        <span data-zh>点击或拖动画面向对方发送实时激光指引 · 端到端加密传输</span>
+        <span data-en>Click or drag stage to send live laser pointer · E2EE</span>
         <span style="font-family:var(--mono);" id="viewer-sas">🔒 ----</span>
       </div>
     </div>
@@ -1814,6 +1933,22 @@
         const vncSt = $('vnc-status');
         if (vncSt && !vncSt.dataset.live) vncSt.textContent = t('就绪 · RFB 3.3 / 3.7 / 3.8', 'Ready · RFB 3.3 / 3.7 / 3.8');
         $('btn-conn-pill').setAttribute('title', t('实时网络诊断', 'Network Diagnostics'));
+        const scanBtn = $('btn-scan');
+        if (scanBtn) scanBtn.setAttribute('title', t('扫码配对', 'Scan QR'));
+        const renBtn = $('btn-rename');
+        if (renBtn) renBtn.setAttribute('title', t('点击修改设备名', 'Click to rename device'));
+        const pairNew = $('btn-pair-new');
+        if (pairNew) pairNew.setAttribute('title', t('重新生成', 'Regenerate'));
+        const mvTitle = $('viewer-title');
+        if (mvTitle && !client.incomingShare) mvTitle.textContent = t('远程画面', 'Remote Screen');
+        const btnRot = $('btn-viewer-rot');
+        if (btnRot) btnRot.textContent = btnRot.textContent.replace(/^(旋转|Rotate)/, t('旋转', 'Rotate'));
+        const btnFit = $('btn-viewer-fit');
+        if (btnFit) btnFit.textContent = state.viewerFitCover ? t('填满', 'Cover') : t('适应', 'Fit');
+        const btnMute = $('btn-viewer-mute');
+        if (btnMute) btnMute.textContent = state.viewerMuted ? t('静音', 'Muted') : t('声音', 'Sound');
+        const scanStatus = $('scan-status');
+        if (scanStatus && !state.scanStream) scanStatus.textContent = t('将对方屏幕上的配对二维码放入框内…', 'Align the pairing QR code inside the frame…');
         if (window.kwikrWorkspace && window.kwikrWorkspace.refreshLang) window.kwikrWorkspace.refreshLang();
       }
 
@@ -1934,7 +2069,7 @@
                 <div class="peer-name"></div>
                 <div class="peer-sub">${p.os} / ${p.browser}</div>
               </div>
-              <button type="button" class="pin-btn ${pref.pinned ? 'pinned' : ''}" data-act="pin" title="置顶 / 备注">${pref.pinned ? '★' : '☆'}</button>
+              <button type="button" class="pin-btn ${pref.pinned ? 'pinned' : ''}" data-act="pin" title="${t('置顶 / 备注', 'Pin / Alias')}">${pref.pinned ? '★' : '☆'}</button>
             </div>
             <div class="peer-badges">${routeTag}${sasTag}</div>
             <div class="peer-actions">
@@ -2600,7 +2735,9 @@
       };
 
       let pointerHideTimer = 0;
-      $('viewer-stage').addEventListener('click', (e) => {
+      let laserDragging = false;
+      let lastLaserSent = 0;
+      const emitLaserAt = (e, force) => {
         const inc = client.incomingShare;
         if (!inc) return;
         const stage = $('viewer-stage');
@@ -2609,14 +2746,33 @@
         if (!rect.width || !rect.height) return;
         const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
         const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-        client.sendPointer(inc.peerId, x, y);
+        const now = performance.now();
+        if (force || now - lastLaserSent >= 75) {
+          lastLaserSent = now;
+          client.sendPointer(inc.peerId, x, y);
+        }
+        const stageRect = stage.getBoundingClientRect();
         const dot = $('viewer-pointer');
-        dot.style.left = `${e.clientX - stage.getBoundingClientRect().left}px`;
-        dot.style.top = `${e.clientY - stage.getBoundingClientRect().top}px`;
-        dot.classList.add('show');
+        dot.style.left = `${e.clientX - stageRect.left}px`;
+        dot.style.top = `${e.clientY - stageRect.top}px`;
+        dot.classList.remove('pulse');
+        void dot.offsetWidth;
+        dot.classList.add('show', 'pulse');
         clearTimeout(pointerHideTimer);
-        pointerHideTimer = setTimeout(() => dot.classList.remove('show'), 900);
+        pointerHideTimer = setTimeout(() => dot.classList.remove('show', 'pulse'), 950);
+      };
+      $('viewer-stage').addEventListener('pointerdown', (e) => {
+        laserDragging = true;
+        emitLaserAt(e, true);
       });
+      $('viewer-stage').addEventListener('pointermove', (e) => {
+        if (!laserDragging) return;
+        emitLaserAt(e, false);
+      });
+      const endLaserDrag = () => { laserDragging = false; };
+      $('viewer-stage').addEventListener('pointerup', endLaserDrag);
+      $('viewer-stage').addEventListener('pointercancel', endLaserDrag);
+      $('viewer-stage').addEventListener('pointerleave', endLaserDrag);
 
       /* Instantiate KwikrClient */
       const client = new KwikrProtocol.KwikrClient({
@@ -2650,9 +2806,9 @@
       client.on('status', (s) => { updateConnBadge(s); updateDiagnostics(); });
       client.on('peers-reset', () => { state.peers.clear(); renderPeers(); updateDiagnostics(); });
       client.on('rtt', () => updateDiagnostics());
-      client.on('peer-join', (p) => { state.peers.set(p.id, p); renderPeers(); updateDiagnostics(); });
-      client.on('peer-update', (p) => { state.peers.set(p.id, p); renderPeers(); updateDiagnostics(); });
-      client.on('peer-leave', ({ id }) => { state.peers.delete(id); renderPeers(); updateDiagnostics(); });
+      client.on('peer-join', (p) => { state.peers.set(p.id, p); renderPeers(); updateDiagnostics(); if (window.kwikrWorkspace?.renderAssistPeers) window.kwikrWorkspace.renderAssistPeers(); });
+      client.on('peer-update', (p) => { state.peers.set(p.id, p); renderPeers(); updateDiagnostics(); if (window.kwikrWorkspace?.renderAssistPeers) window.kwikrWorkspace.renderAssistPeers(); });
+      client.on('peer-leave', ({ id }) => { state.peers.delete(id); renderPeers(); updateDiagnostics(); if (window.kwikrWorkspace?.renderAssistPeers) window.kwikrWorkspace.renderAssistPeers(); });
       document.addEventListener('visibilitychange', () => {
         if (!document.hidden) client.ensureAlive();
       });
@@ -2857,7 +3013,7 @@
       };
 
       window.kwikrApp = {
-        $, state, client, t, fmtErr, toast, fmtBytes, genCode, renderPeers, renderMsgs, renderTxs, openShareModal, updateShareBanner, closeViewerModal
+        $, state, client, t, fmtErr, toast, fmtBytes, genCode, renderPeers, renderMsgs, renderTxs, openShareModal, openPairModal, updateShareBanner, closeViewerModal
       };
 
       syncSpaceBadge();

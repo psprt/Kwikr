@@ -18,20 +18,22 @@
 
   /* ---------------- 1. Workspace Tab Switcher ---------------- */
   function switchTab(tab) {
-    activeTab = tab;
+    const resolved = tab === 'vnc' ? 'assist' : tab;
+    activeTab = resolved;
     document.querySelectorAll('#ws-tabs .ws-tab').forEach((b) => {
-      b.classList.toggle('active', b.dataset.tab === tab);
+      b.classList.toggle('active', b.dataset.tab === resolved);
     });
     document.querySelectorAll('.ws-view').forEach((v) => {
-      v.classList.toggle('active', v.id === `view-${tab}`);
+      v.classList.toggle('active', v.id === `view-${resolved}`);
     });
-    if (tab === 'wb' && wb) wb.resize();
-    if (tab === 'ssh') {
+    if (resolved === 'wb' && wb) wb.resize();
+    if (resolved === 'ssh') {
       ensureSshTerminal();
       setTimeout(() => { try { fitAddon && fitAddon.fit(); } catch (_) {} }, 60);
     }
-    if (tab === 'drive') renderDrivePeers();
-    if (tab === 'cloud') renderCloudProfiles();
+    if (resolved === 'drive') renderDrivePeers();
+    if (resolved === 'cloud') renderCloudProfiles();
+    if (resolved === 'assist') renderAssistPeers();
   }
   document.querySelectorAll('#ws-tabs .ws-tab').forEach((b) => {
     b.onclick = () => switchTab(b.dataset.tab);
@@ -112,7 +114,7 @@
       const card = document.createElement('div');
       card.className = 'msg-card';
       card.dataset.clip = m.imgUrl;
-      card.innerHTML = `<div class="tx-top"><div class="tx-sub" style="margin:0;"><strong>${m.peerName}</strong><span>剪贴板图片</span></div><a class="btn primary" style="height:26px;font-size:11px;" download="${m.name}">保存</a></div><img class="clip-img" alt="" />`;
+      card.innerHTML = `<div class="tx-top"><div class="tx-sub" style="margin:0;"><strong>${m.peerName}</strong><span>${t('剪贴板图片', 'Clipboard Image')}</span></div><a class="btn primary" style="height:26px;font-size:11px;" download="${m.name}">${t('保存', 'Save')}</a></div><img class="clip-img" alt="" />`;
       card.querySelector('a').href = m.imgUrl;
       card.querySelector('img').src = m.imgUrl;
       listEl.prepend(card);
@@ -143,9 +145,9 @@
     try {
       if (document.pictureInPictureElement) await document.exitPictureInPicture();
       else if (v.srcObject && v.requestPictureInPicture) await v.requestPictureInPicture();
-      else toast('当前为加密帧中继模式，或浏览器不支持 PiP');
+      else toast(t('当前为加密帧中继模式，或浏览器不支持 PiP', 'PiP unavailable in relay mode or this browser'));
     } catch (_) {
-      toast('PiP 切换失败');
+      toast(t('PiP 切换失败', 'Failed to toggle PiP'));
     }
   };
 
@@ -225,7 +227,7 @@
     host.on('drop-pull', async ({ peerId }) => {
       if (host._dropMeta.burned || served.has(peerId)) return;
       served.add(peerId);
-      $('drop-status').textContent = '对方已连入，正在加密投送…';
+      $('drop-status').textContent = t('对方已连入，正在加密投送…', 'Recipient connected, sending encrypted…');
       if (text && text.trim()) {
         await host.sendText(peerId, text.trim(), { dropCode }).catch(() => {});
       }
@@ -234,7 +236,7 @@
       } else if (burnAfterRead) {
         host._dropMeta.burned = true;
         host._dropMeta.downloads++;
-        $('drop-status').textContent = '已取件并销毁 🔥';
+        $('drop-status').textContent = t('已取件并销毁', 'Picked up & destroyed');
         setTimeout(() => { host.disconnect(); if (dropHost === host) dropHost = null; }, 500);
       }
     });
@@ -243,10 +245,10 @@
         host._dropMeta.downloads++;
         if (burnAfterRead) {
           host._dropMeta.burned = true;
-          $('drop-status').textContent = '校验完成，取件码已阅后即焚 🔥';
+          $('drop-status').textContent = t('校验完成，取件码已阅后即焚', 'Verified & drop code destroyed');
           setTimeout(() => { host.disconnect(); if (dropHost === host) dropHost = null; }, 400);
         } else {
-          $('drop-status').textContent = `已完成 ${host._dropMeta.downloads} 次取件`;
+          $('drop-status').textContent = t(`已完成 ${host._dropMeta.downloads} 次取件`, `Completed ${host._dropMeta.downloads} pickup(s)`);
         }
       }
     });
@@ -255,7 +257,7 @@
     const link = `${location.origin}${location.pathname}#d=${dropCode}`;
     try { $('drop-qr').innerHTML = KwikrQR.toSvg(link, { margin: 2 }); } catch (_) { $('drop-qr').textContent = link; }
     $('drop-result').style.display = 'flex';
-    $('drop-status').textContent = '等待对方扫码或输入取件码…';
+    $('drop-status').textContent = t('等待对方扫码或输入取件码…', 'Waiting for recipient to scan or enter code…');
     return dropCode;
   }
 
@@ -263,7 +265,7 @@
     const files = $('drop-file-input').files;
     const text = $('drop-text-input').value;
     if ((!files || !files.length) && !text.trim()) {
-      toast('请选择文件或输入要分享的文本');
+      toast(t('请选择文件或输入要分享的文本', 'Choose a file or enter text to share'));
       return;
     }
     createDrop({ files, text, burnAfterRead: $('drop-burn').checked }).catch((e) => toast(e.message));
@@ -275,9 +277,9 @@
 
   async function pullDrop(code) {
     const clean = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (clean.length < 6) { toast('请输入有效取件码'); return null; }
+    if (clean.length < 6) { toast(t('请输入有效取件码', 'Enter a valid pickup code')); return null; }
     if (dropPullClient) { dropPullClient.disconnect(); dropPullClient = null; }
-    $('drop-pull-status').textContent = `正在提取 #${clean}…`;
+    $('drop-pull-status').textContent = t(`正在提取 #${clean}…`, `Picking up #${clean}…`);
     return new Promise((resolve) => {
       const result = { code: clean, files: [], texts: [] };
       const c = new KwikrProtocol.KwikrClient({
@@ -293,7 +295,7 @@
       dropPullClient = c;
       let pulled = false;
       const timer = setTimeout(() => {
-        $('drop-pull-status').textContent = '未找到在线取件通道（可能已销毁或过期）';
+        $('drop-pull-status').textContent = t('未找到在线取件通道（可能已销毁或过期）', 'Drop not found (may have expired or burned)');
         resolve(result);
       }, 9000);
       const tryPull = (p) => {
@@ -306,7 +308,7 @@
         result.texts.push(m.text);
         state.msgs.push(m);
         renderMsgs();
-        $('drop-pull-status').textContent = `已提取文本：${m.text.slice(0, 40)}`;
+        $('drop-pull-status').textContent = t(`已提取文本：${m.text.slice(0, 40)}`, `Picked up text: ${m.text.slice(0, 40)}`);
         clearTimeout(timer);
         setTimeout(() => resolve(result), 300);
       });
@@ -317,8 +319,8 @@
       c.on('tx-complete', (tx) => {
         if (tx.direction === 'in' && tx.verified) {
           result.files.push(tx);
-          $('drop-pull-status').textContent = `已提取并校验：${tx.name}`;
-          toast(`取件成功：${tx.name}`);
+          $('drop-pull-status').textContent = t(`已提取并校验：${tx.name}`, `Picked up & verified: ${tx.name}`);
+          toast(t(`取件成功：${tx.name}`, `Picked up: ${tx.name}`));
           clearTimeout(timer);
           if (tx.blobUrl && state.autoDownload) {
             const a = document.createElement('a'); a.href = tx.blobUrl; a.download = tx.name; a.click();
@@ -427,7 +429,7 @@
     activeDriveDir = dirPath;
     renderDrivePeers();
     $('drive-browser').style.display = 'flex';
-    $('drive-files').innerHTML = '<span style="font-size:12px;color:var(--muted);">正在加密读取目录…</span>';
+    $('drive-files').innerHTML = `<span style="font-size:12px;color:var(--muted);">${t('正在加密读取目录…', 'Reading encrypted directory…')}</span>`;
     try {
       const res = await client.listRemoteDrive(peerId, dirPath);
       lastDriveEntries = res.entries || [];
@@ -462,22 +464,22 @@
     const wrap = $('drive-files');
     const items = lastDriveEntries.filter((e) => !q || e.name.toLowerCase().includes(q));
     if (!items.length) {
-      wrap.innerHTML = '<span style="font-size:12px;color:var(--muted);">此目录为空</span>';
+      wrap.innerHTML = `<span style="font-size:12px;color:var(--muted);">${t('此目录为空', 'Empty directory')}</span>`;
       return;
     }
     wrap.innerHTML = '';
     for (const e of items) {
       const row = document.createElement('div');
       row.className = 'file-row';
-      row.innerHTML = `<div class="file-row-main"><span>${e.isDir ? '📁' : '📄'}</span><span class="file-row-name"></span><span class="file-row-meta">${e.isDir ? '目录' : fmtBytes(e.size)}</span></div><div class="file-row-acts"></div>`;
+      row.innerHTML = `<div class="file-row-main"><span>${e.isDir ? '📁' : '📄'}</span><span class="file-row-name"></span><span class="file-row-meta">${e.isDir ? t('目录', 'Folder') : fmtBytes(e.size)}</span></div><div class="file-row-acts"></div>`;
       row.querySelector('.file-row-name').textContent = e.name;
       const acts = row.querySelector('.file-row-acts');
       if (e.isDir) {
         row.querySelector('.file-row-main').onclick = () => openPeerDrive(activeDrivePeerId, e.path);
       } else {
-        const pv = document.createElement('button'); pv.className = 'btn'; pv.textContent = '预览';
+        const pv = document.createElement('button'); pv.className = 'btn'; pv.textContent = t('预览', 'Preview');
         pv.onclick = () => client.fetchRemoteDriveFile(activeDrivePeerId, e.path, { preview: true });
-        const dl = document.createElement('button'); dl.className = 'btn primary'; dl.textContent = '下载';
+        const dl = document.createElement('button'); dl.className = 'btn primary'; dl.textContent = t('下载', 'Download');
         dl.onclick = () => client.fetchRemoteDriveFile(activeDrivePeerId, e.path, { preview: false });
         acts.appendChild(pv); acts.appendChild(dl);
       }
@@ -513,7 +515,7 @@
       body.appendChild(pre);
     }
     const dl = document.createElement('a');
-    dl.className = 'btn primary'; dl.href = blobUrl; dl.download = name; dl.textContent = '下载原文件';
+    dl.className = 'btn primary'; dl.href = blobUrl; dl.download = name; dl.textContent = t('下载原文件', 'Download File');
     body.appendChild(dl);
     $('modal-preview').classList.add('open');
   }
@@ -548,7 +550,7 @@
       useProxy: $('cp-proxy').checked,
       pathStyle: true
     };
-    if (!p.url) { toast('请填写服务地址'); return; }
+    if (!p.url) { toast(t('请填写服务地址', 'Enter endpoint URL')); return; }
     cloudProfiles.push(p);
     KwikrCloud.saveProfiles(cloudProfiles);
     $('modal-cloud').classList.remove('open');
@@ -583,7 +585,7 @@
     $('btn-cloud-refresh').style.display = 'inline-flex';
     $('cloud-browser').style.display = 'flex';
     renderCloudBreadcrumb(profile.name, dirPath);
-    $('cloud-files').innerHTML = '<span style="font-size:12px;color:var(--muted);">加载中…</span>';
+    $('cloud-files').innerHTML = `<span style="font-size:12px;color:var(--muted);">${t('加载中…', 'Loading…')}</span>`;
     try {
       const entries = await KwikrCloud.list(profile, dirPath);
       renderCloudEntries(entries);
@@ -613,20 +615,20 @@
   function renderCloudEntries(entries) {
     const wrap = $('cloud-files');
     if (!entries.length) {
-      wrap.innerHTML = '<span style="font-size:12px;color:var(--muted);">空目录</span>';
+      wrap.innerHTML = `<span style="font-size:12px;color:var(--muted);">${t('空目录', 'Empty folder')}</span>`;
       return;
     }
     wrap.innerHTML = '';
     for (const e of entries) {
       const row = document.createElement('div');
       row.className = 'file-row';
-      row.innerHTML = `<div class="file-row-main"><span>${e.isDir ? '📁' : '📄'}</span><span class="file-row-name"></span><span class="file-row-meta">${e.isDir ? '目录' : fmtBytes(e.size)}</span></div><div class="file-row-acts"></div>`;
+      row.innerHTML = `<div class="file-row-main"><span>${e.isDir ? '📁' : '📄'}</span><span class="file-row-name"></span><span class="file-row-meta">${e.isDir ? t('目录', 'Folder') : fmtBytes(e.size)}</span></div><div class="file-row-acts"></div>`;
       row.querySelector('.file-row-name').textContent = e.name;
       const acts = row.querySelector('.file-row-acts');
       if (e.isDir) {
         row.querySelector('.file-row-main').onclick = () => openCloudProfile(activeCloud, e.path);
       } else {
-        const dl = document.createElement('button'); dl.className = 'btn'; dl.textContent = '下载';
+        const dl = document.createElement('button'); dl.className = 'btn'; dl.textContent = t('下载', 'Download');
         dl.onclick = async () => {
           try {
             const blob = await KwikrCloud.get(activeCloud, e.path);
@@ -635,18 +637,18 @@
             setTimeout(() => URL.revokeObjectURL(url), 5000);
           } catch (err) { toast(err.message); }
         };
-        const snd = document.createElement('button'); snd.className = 'btn primary'; snd.textContent = '发给设备';
+        const snd = document.createElement('button'); snd.className = 'btn primary'; snd.textContent = t('发给设备', 'Send');
         snd.onclick = async () => {
           const peers = client.getPeers();
-          if (!peers.length) { toast('当前没有在线 Kwikr 设备'); return; }
+          if (!peers.length) { toast(t('当前没有在线 Kwikr 设备', 'No online Kwikr devices')); return; }
           try {
             const blob = await KwikrCloud.get(activeCloud, e.path);
             await client.sendFiles(peers[0].id, [new File([blob], e.name, { type: blob.type || 'application/octet-stream' })]);
-            toast(`已转发 ${e.name} 给 ${peers[0].name}`);
+            toast(t(`已转发 ${e.name} 给 ${peers[0].name}`, `Sent ${e.name} to ${peers[0].name}`));
             switchTab('transfer');
           } catch (err) { toast(err.message); }
         };
-        const del = document.createElement('button'); del.className = 'btn danger'; del.textContent = '删';
+        const del = document.createElement('button'); del.className = 'btn danger'; del.textContent = t('删', 'Del');
         del.onclick = async () => {
           try { await KwikrCloud.remove(activeCloud, e.path); openCloudProfile(activeCloud, activeCloudPath); }
           catch (err) { toast(err.message); }
@@ -670,7 +672,7 @@
   };
   $('btn-cloud-mkdir').onclick = async () => {
     if (!activeCloud) return;
-    const name = prompt('新建文件夹名称：');
+    const name = prompt(t('新建文件夹名称：', 'New folder name:'));
     if (!name || !name.trim()) return;
     const target = activeCloudPath ? `${activeCloudPath}/${name.trim()}` : name.trim();
     await KwikrCloud.mkdir(activeCloud, target).catch((err) => toast(err.message));
@@ -723,7 +725,7 @@
       sshAuthMode = b.dataset.auth;
       document.querySelectorAll('#ssh-auth-seg button').forEach((x) => x.classList.toggle('active', x === b));
       $('ssh-key-wrap').style.display = sshAuthMode === 'publickey' ? 'flex' : 'none';
-      $('ssh-pass').placeholder = sshAuthMode === 'publickey' ? '可选回退密码' : 'SSH 密码';
+      $('ssh-pass').placeholder = sshAuthMode === 'publickey' ? t('可选回退密码', 'Optional fallback password') : t('SSH 密码', 'SSH password');
     };
   });
   $('btn-ssh-key-file').onclick = () => $('ssh-key-input').click();
@@ -753,7 +755,7 @@
 
   $('btn-ssh-save-bm').onclick = async () => {
     const host = $('ssh-host').value.trim();
-    if (!host) { toast('请先输入主机地址'); return; }
+    if (!host) { toast(t('请先输入主机地址', 'Enter a host first')); return; }
     const entry = {
       host,
       port: Number($('ssh-port').value || 22),
@@ -763,32 +765,68 @@
     sshBookmarks.push(entry);
     try { localStorage.setItem('kwikr_ssh_hosts', JSON.stringify(sshBookmarks)); } catch (_) {}
     renderSshBookmarks();
-    toast('已保存 SSH 主机书签');
+    toast(t('已保存 SSH 主机书签', 'Saved SSH host bookmark'));
   };
   let lastSshCfg = null;
   $('btn-ssh-clear').onclick = () => { if (term) term.clear(); };
   $('btn-ssh-copy').onclick = async () => {
     const txt = window.kwikrDebug?.getTermText ? window.kwikrDebug.getTermText() : '';
-    try { await navigator.clipboard.writeText(txt); toast('已复制终端输出'); } catch (_) { toast('复制失败'); }
+    try { await navigator.clipboard.writeText(txt); toast(t('已复制终端输出', 'Copied terminal output')); } catch (_) { toast(t('复制失败', 'Copy failed')); }
   };
   $('btn-ssh-reconnect').onclick = () => {
     if (lastSshCfg) connectSsh(lastSshCfg);
-    else toast('暂无历史 SSH 连接');
+    else toast(t('暂无历史 SSH 连接', 'No previous SSH connection'));
   };
+  const sshUseLocalBtn = $('btn-ssh-use-local');
+  if (sshUseLocalBtn) {
+    sshUseLocalBtn.onclick = () => {
+      const h = ($('ssh-host').value || '127.0.0.1').trim();
+      const p = Number($('ssh-port').value || 22);
+      $('ssh-ws').value = `ws://127.0.0.1:5908/tcp?host=${encodeURIComponent(h)}&port=${encodeURIComponent(p)}`;
+      toast(t('已填入本地伴侣 /tcp 网关地址', 'Filled local companion /tcp gateway URL'));
+    };
+  }
+  const sshProbeBtn = $('btn-ssh-probe');
+  if (sshProbeBtn) {
+    sshProbeBtn.onclick = async () => {
+      ensureSshTerminal();
+      const host = $('ssh-host').value.trim();
+      const port = Number($('ssh-port').value || 22);
+      const wsUrl = $('ssh-ws').value.trim();
+      if (!host && !wsUrl) { toast(t('请输入主机或网关地址', 'Enter a host or gateway URL')); return; }
+      $('ssh-status').dataset.live = '1';
+      $('ssh-status').textContent = t('正在探测 TCP 连通性…', 'Probing TCP connectivity…');
+      if (term) term.writeln(`\r\n\x1b[90mProbing ${wsUrl || `${host}:${port}`}…\x1b[0m`);
+      const res = await KwikrSsh.probeSshTarget({ wsUrl, host, port });
+      if (res.ok) {
+        const msg = t(`可达 · ${res.banner} (${res.rttMs} ms)`, `Reachable · ${res.banner} (${res.rttMs} ms)`);
+        $('ssh-status').textContent = msg;
+        if (term) term.writeln(`\x1b[32m✓ ${msg}\x1b[0m`);
+        toast(msg);
+      } else {
+        const hint = res.code === 'LAN_BLOCKED'
+          ? t('内网 IP 无法走公网网关，请运行 kwikr-companion.py 并点击「填入本地网关」', 'LAN hosts are blocked on public gateway. Run kwikr-companion.py and click Use Local Gateway.')
+          : (res.error || 'Unreachable');
+        $('ssh-status').textContent = hint;
+        if (term) term.writeln(`\x1b[31m✕ ${hint}\x1b[0m`);
+        toast(hint, 3200);
+      }
+    };
+  }
 
   function startTermBroadcast(allowInput = true) {
     termBcActive = true;
     termBcAllowInput = !!allowInput;
     termBcSession = Math.random().toString(36).slice(2, 10);
-    $('btn-ssh-bc').textContent = '停止广播';
+    $('btn-ssh-bc').textContent = t('停止广播', 'Stop Cast');
     $('btn-ssh-bc').classList.add('danger');
     client.sendTermBroadcast({ op: 'start', sessionId: termBcSession, label: $('ssh-host').value.trim() || 'SSH', allowInput: termBcAllowInput });
-    toast('已开启 SSH 终端加密广播');
+    toast(t('已开启 SSH 终端加密广播', 'Started encrypted SSH broadcast'));
   }
   function stopTermBroadcast() {
     if (!termBcActive) return;
     termBcActive = false;
-    $('btn-ssh-bc').textContent = '广播终端';
+    $('btn-ssh-bc').textContent = t('广播终端', 'Broadcast');
     $('btn-ssh-bc').classList.remove('danger');
     client.sendTermBroadcast({ op: 'stop', sessionId: termBcSession });
   }
@@ -798,7 +836,7 @@
     if (!msg) return;
     if (msg.op === 'start') {
       watchPeerId = peerId; watchSessionId = msg.sessionId;
-      $('tw-title').textContent = `${peerName} · 终端广播 (${msg.label || 'SSH'})`;
+      $('tw-title').textContent = `${peerName} · ${t('终端广播', 'Terminal Cast')} (${msg.label || 'SSH'})`;
       $('tw-out').textContent = '';
       $('tw-input-row').style.display = msg.allowInput ? 'flex' : 'none';
       $('modal-term-watch').classList.add('open');
@@ -810,7 +848,7 @@
       if (sshClient) sshClient.sendInput(String(msg.text || ''));
     } else if (msg.op === 'stop' && msg.sessionId === watchSessionId) {
       $('modal-term-watch').classList.remove('open');
-      toast('终端广播已结束');
+      toast(t('终端广播已结束', 'Terminal broadcast ended'));
     }
   });
   $('btn-tw-close').onclick = () => $('modal-term-watch').classList.remove('open');
@@ -833,7 +871,16 @@
         },
         onFingerprint: (fp) => { if (term) term.writeln(`\r\n\x1b[90mHost Key ${fp}\x1b[0m`); },
         onState: (s) => {
-          $('ssh-status').textContent = s.msg || s.status;
+          $('ssh-status').dataset.live = '1';
+          let displayMsg = s.msg || s.status;
+          if (s.code === 'LAN_BLOCKED') {
+            displayMsg = t(
+              `内网地址 (${s.host}:${s.port}) 无法通过公网边缘网关直连，请在本地运行 kwikr-companion.py 并点击「填入本地网关」`,
+              `LAN host (${s.host}:${s.port}) cannot be reached via the public edge gateway. Run kwikr-companion.py locally and click Use Local Gateway.`
+            );
+            if (term) term.writeln(`\r\n\x1b[33m! ${displayMsg}\x1b[0m`);
+          }
+          $('ssh-status').textContent = displayMsg;
           const live = s.status === 'connected';
           $('btn-ssh-connect').style.display = live ? 'none' : 'inline-flex';
           $('btn-ssh-disconnect').style.display = live ? 'inline-flex' : 'none';
@@ -858,7 +905,7 @@
   $('btn-ssh-connect').onclick = () => {
     const host = $('ssh-host').value.trim();
     const wsUrl = $('ssh-ws').value.trim();
-    if (!host && !wsUrl) { toast('请输入主机或网关地址'); return; }
+    if (!host && !wsUrl) { toast(t('请输入主机或网关地址', 'Enter host or gateway URL')); return; }
     connectSsh({
       host, port: $('ssh-port').value, username: $('ssh-user').value, password: $('ssh-pass').value,
       privateKey: sshAuthMode === 'publickey' ? $('ssh-privkey').value : '', authType: sshAuthMode, wsUrl
@@ -878,7 +925,7 @@
   });
 
   async function openSftpDir(dirPath) {
-    if (!sshClient) { toast('请先连接 SSH'); return; }
+    if (!sshClient) { toast(t('请先连接 SSH', 'Connect SSH first')); return; }
     if (!sftpRef) sftpRef = await sshClient.openSftp();
     $('sftp-panel').style.display = 'flex';
     const resolved = await sftpRef.realpath(dirPath || '.');
@@ -890,13 +937,13 @@
     for (const e of entries) {
       const row = document.createElement('div');
       row.className = 'file-row';
-      row.innerHTML = `<div class="file-row-main"><span>${e.isDir ? '📁' : '📄'}</span><span class="file-row-name"></span><span class="file-row-meta">${e.isDir ? '目录' : fmtBytes(e.size)}</span></div><div class="file-row-acts"></div>`;
+      row.innerHTML = `<div class="file-row-main"><span>${e.isDir ? '📁' : '📄'}</span><span class="file-row-name"></span><span class="file-row-meta">${e.isDir ? t('目录', 'Folder') : fmtBytes(e.size)}</span></div><div class="file-row-acts"></div>`;
       row.querySelector('.file-row-name').textContent = e.name;
       const acts = row.querySelector('.file-row-acts');
       if (e.isDir) {
         row.querySelector('.file-row-main').onclick = () => openSftpDir(e.path);
       } else {
-        const dl = document.createElement('button'); dl.className = 'btn primary'; dl.textContent = '下载';
+        const dl = document.createElement('button'); dl.className = 'btn primary'; dl.textContent = t('下载', 'Download');
         dl.onclick = async () => {
           const blob = await sftpRef.readFile(e.path);
           const u = URL.createObjectURL(blob);
@@ -921,16 +968,101 @@
   };
   $('btn-sftp-mkdir').onclick = async () => {
     if (!sftpRef) return;
-    const n = prompt('新建远程目录名：');
+    const n = prompt(t('新建远程目录名：', 'New remote directory name:'));
     if (n && n.trim()) {
       await sftpRef.mkdir(`${sftpCurDir.replace(/\/+$/, '')}/${n.trim()}`);
       openSftpDir(sftpCurDir);
     }
   };
 
-  /* ---------------- 9. VNC Remote Desktop ---------------- */
+  /* ---------------- 9. Remote Assistance (Solution A: Live Assist + Solution B: VNC) ---------------- */
+  function renderAssistPeers() {
+    const sel = $('assist-peer-select');
+    if (!sel) return;
+    const prev = sel.value;
+    const peers = client.getPeers();
+    sel.innerHTML = '';
+    if (!peers.length) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = t('暂无在线设备（可点右侧协助码配对）', 'No online devices (use Assist Code)');
+      sel.appendChild(opt);
+      return;
+    }
+    for (const p of peers) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = `${p.name} (${p.os})${p.e2eeReady ? '' : ' …'}`;
+      sel.appendChild(opt);
+    }
+    if (prev && peers.some((p) => p.id === prev)) sel.value = prev;
+  }
+  const assistCodeBtn = $('btn-assist-code');
+  if (assistCodeBtn) assistCodeBtn.onclick = () => app.openPairModal('create');
+  const getAssistTargetId = () => {
+    const sel = $('assist-peer-select');
+    const id = sel && sel.value;
+    if (!id) { toast(t('请先配对并选择一台在线设备', 'Pair and select an online device first')); return ''; }
+    return id;
+  };
+  const assistStartBtn = $('btn-assist-start');
+  if (assistStartBtn) assistStartBtn.onclick = async () => {
+    const pid = getAssistTargetId();
+    if (!pid) return;
+    try {
+      await client.startScreenShare(pid, { source: 'screen', audio: false });
+      if ($('chk-assist-voice')?.checked) {
+        await client.startVoice(pid).catch(() => {});
+      }
+      toast(t('已发起实时协助邀请', 'Live assist invite sent'));
+    } catch (err) {
+      toast(fmtErr(err));
+    }
+  };
+  const assistCamBtn = $('btn-assist-cam');
+  if (assistCamBtn) assistCamBtn.onclick = async () => {
+    const pid = getAssistTargetId();
+    if (!pid) return;
+    try {
+      await client.startScreenShare(pid, { source: 'camera', audio: false, facingMode: 'environment' });
+      if ($('chk-assist-voice')?.checked) await client.startVoice(pid).catch(() => {});
+      toast(t('已发起摄像头实拍协助', 'Camera assist invite sent'));
+    } catch (err) {
+      toast(fmtErr(err));
+    }
+  };
+  const assistVoiceBtn = $('btn-assist-voice');
+  if (assistVoiceBtn) assistVoiceBtn.onclick = () => {
+    const pid = getAssistTargetId();
+    if (pid) client.startVoice(pid).catch((err) => toast(fmtErr(err)));
+  };
+  const toggleVoiceForPeer = (peerId) => {
+    if (client.voiceSession) { client.stopVoice('user'); return; }
+    if (!peerId) { toast(t('未找到对方设备', 'No active peer')); return; }
+    client.startVoice(peerId).catch((err) => toast(fmtErr(err)));
+  };
+  const viewerVoiceBtn = $('btn-viewer-voice');
+  if (viewerVoiceBtn) viewerVoiceBtn.onclick = () => toggleVoiceForPeer(client.incomingShare?.peerId);
+  const shareVoiceBtn = $('btn-share-voice');
+  if (shareVoiceBtn) shareVoiceBtn.onclick = () => toggleVoiceForPeer(client.outgoingShare?.peerId);
+
+  const vncFillBtn = $('btn-vnc-fill-local');
+  if (vncFillBtn) vncFillBtn.onclick = () => {
+    $('vnc-host').value = '127.0.0.1';
+    $('vnc-port').value = '5908';
+    $('vnc-ws').value = 'ws://127.0.0.1:5908';
+    toast(t('已填入本机伴侣 VNC 地址', 'Filled local companion VNC address'));
+  };
+  const vncCopyCmdBtn = $('btn-vnc-copy-cmd');
+  if (vncCopyCmdBtn) vncCopyCmdBtn.onclick = async () => {
+    const cmd = ($('vnc-cmd-text')?.textContent || '').trim();
+    try { await navigator.clipboard.writeText(cmd); toast(t('已复制启动命令', 'Copied command')); }
+    catch (_) { toast(cmd); }
+  };
+
   const vncClient = new KwikrVnc.KwikrVncClient($('vnc-canvas'), {
     onState: (s) => {
+      $('vnc-status').dataset.live = '1';
       $('vnc-status').textContent = s.status === 'connected'
         ? `${s.name || 'VNC'} · ${s.width}×${s.height} · ${s.frameCount} frames`
         : (s.msg || s.status);
@@ -938,12 +1070,12 @@
       $('btn-vnc-connect').style.display = live ? 'none' : 'inline-flex';
       $('btn-vnc-disconnect').style.display = live ? 'inline-flex' : 'none';
     },
-    onClipboard: (txt) => { toast('收到远程 VNC 剪贴板'); try { navigator.clipboard.writeText(txt); } catch (_) {} }
+    onClipboard: (txt) => { toast(t('收到远程 VNC 剪贴板', 'Received remote VNC clipboard')); try { navigator.clipboard.writeText(txt); } catch (_) {} }
   });
   $('btn-vnc-connect').onclick = () => {
     const host = $('vnc-host').value.trim();
     const wsUrl = $('vnc-ws').value.trim();
-    if (!host && !wsUrl) { toast('请输入 VNC 主机或 WebSocket 地址'); return; }
+    if (!host && !wsUrl) { toast(t('请输入 VNC 主机或 WebSocket 地址', 'Enter VNC host or WebSocket URL')); return; }
     vncClient.connect({ host, port: Number($('vnc-port').value || 5900), password: $('vnc-pass').value, wsUrl });
   };
   $('btn-vnc-disconnect').onclick = () => {
@@ -953,13 +1085,13 @@
   };
   $('btn-vnc-cad').onclick = () => vncClient.sendCtrlAltDel();
   $('btn-vnc-clip').onclick = async () => {
-    const txt = prompt('发送文本到远程 VNC 剪贴板：');
+    const txt = prompt(t('发送文本到远程 VNC 剪贴板：', 'Send text to remote VNC clipboard:'));
     if (txt !== null) vncClient.sendCutText(txt);
   };
   $('btn-vnc-scale').onclick = () => {
     const st = $('vnc-stage');
     const actual = st.classList.toggle('actual');
-    $('btn-vnc-scale').textContent = actual ? '适应窗口' : '1:1 比例';
+    $('btn-vnc-scale').textContent = actual ? t('适应窗口', 'Fit Window') : t('1:1 比例', '1:1 Scale');
   };
   $('btn-vnc-fs').onclick = () => {
     const st = $('vnc-stage');
@@ -1031,7 +1163,7 @@
     const u = URL.createObjectURL(zipBlob);
     const a = document.createElement('a'); a.href = u; a.download = 'kwikr-received.zip'; a.click();
     setTimeout(() => URL.revokeObjectURL(u), 5000);
-    toast(`已打包 ${entries.length} 个文件为 ZIP`);
+    toast(t(`已打包 ${entries.length} 个文件为 ZIP`, `Packed ${entries.length} files into ZIP`));
   };
 
   // Global Full-Page Drag & Drop Overlay
@@ -1067,7 +1199,7 @@
     }
     if (!filesToSend.length) return;
     const peers = client.getPeers().filter((p) => p.e2eeReady);
-    if (!peers.length) { toast('当前没有在线设备'); return; }
+    if (!peers.length) { toast(t('当前没有在线设备', 'No online devices')); return; }
     if (peers.length === 1) {
       await client.sendFiles(peers[0].id, filesToSend, { isFolder });
       return;
@@ -1076,7 +1208,7 @@
     list.innerHTML = '';
     const allBtn = document.createElement('button');
     allBtn.className = 'btn primary';
-    allBtn.textContent = `群发给全部 ${peers.length} 台在线设备`;
+    allBtn.textContent = t(`群发给全部 ${peers.length} 台在线设备`, `Broadcast to all ${peers.length} devices`);
     allBtn.onclick = () => { $('modal-drop-target').classList.remove('open'); broadcastFilesToAll(filesToSend, { isFolder }); };
     list.appendChild(allBtn);
     for (const p of peers) {
@@ -1108,21 +1240,21 @@
   $('btn-open-handoff').onclick = () => $('modal-handoff').classList.add('open');
   $('btn-ho-send').onclick = async () => {
     const raw = $('ho-url').value.trim();
-    if (!raw) { toast('请填写链接'); return; }
+    if (!raw) { toast(t('请填写链接', 'Enter a URL')); return; }
     const url = normalizeHandoffUrl(raw, $('ho-ts').value, $('ho-page').value);
     const title = $('ho-title').value.trim() || raw;
     await client.sendHandoff({ kind: 'url', title, url, tsStr: $('ho-ts').value.trim(), page: $('ho-page').value.trim() });
     $('modal-handoff').classList.remove('open');
-    toast('已发送跨设备接力');
+    toast(t('已发送跨设备接力', 'Handoff sent'));
   };
   $('handoff-dismiss').onclick = () => $('handoff-banner').classList.remove('active');
   client.on('handoff-recv', ({ peerName, item }) => {
     if (!item || !item.url) return;
-    $('handoff-title').textContent = `${peerName}: ${item.title || '接力链接'}`;
+    $('handoff-title').textContent = `${peerName}: ${item.title || t('接力链接', 'Handoff Link')}`;
     $('handoff-detail').textContent = item.url;
     $('handoff-open').href = item.url;
     $('handoff-banner').classList.add('active');
-    toast(`收到来自 ${peerName} 的接力链接`);
+    toast(t(`收到来自 ${peerName} 的接力链接`, `Handoff link from ${peerName}`));
   });
 
   /* ---------------- 12. Public Hooks & Extended kwikrDebug ---------------- */
@@ -1130,9 +1262,16 @@
     updateDriveLocalStatus(client.sharedDrive ? { rootName: client.sharedDrive.rootName, fileCount: client.sharedDrive.entries.filter((e) => !e.isDir).length } : null);
     renderDrivePeers();
     renderCloudProfiles();
+    renderAssistPeers();
     $('btn-viewer-rot').textContent = `${t('旋转', 'Rotate')} ${viewerRotation}°`;
+    const bcBtn = $('btn-ssh-bc');
+    if (bcBtn) bcBtn.textContent = termBcActive ? t('停止广播', 'Stop Cast') : t('广播终端', 'Broadcast');
+    const scBtn = $('btn-vnc-scale');
+    if (scBtn) scBtn.textContent = $('vnc-stage').classList.contains('actual') ? t('适应窗口', 'Fit Window') : t('1:1 比例', '1:1 Scale');
+    const sshPass = $('ssh-pass');
+    if (sshPass) sshPass.placeholder = sshAuthMode === 'publickey' ? t('可选回退密码', 'Optional fallback password') : t('SSH 密码', 'SSH password');
   }
-  window.kwikrWorkspace = { switchTab, openPeerDrive, openCloudProfile, openSftpDir, connectSsh, vncClient, startTermBroadcast, stopTermBroadcast, broadcastFilesToAll, refreshLang };
+  window.kwikrWorkspace = { switchTab, openPeerDrive, openCloudProfile, openSftpDir, connectSsh, vncClient, startTermBroadcast, stopTermBroadcast, broadcastFilesToAll, renderAssistPeers, refreshLang };
   if (window.kwikrDebug) {
     Object.assign(window.kwikrDebug, {
       switchTab,
