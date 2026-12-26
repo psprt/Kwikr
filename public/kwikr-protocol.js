@@ -292,6 +292,7 @@
   class KwikrClient {
     constructor(opts) {
       this.opts = Object.assign({
+        deviceId: '',
         name: 'Device',
         os: 'Web',
         browser: 'Browser',
@@ -300,6 +301,8 @@
         transportMode: 'auto', // 'auto' | 'relay' | 'p2p'
         autoAcceptInSpace: false
       }, opts || {});
+
+      this._pongTimer = null;
 
       this.listeners = new Map();
       this.ws = null;
@@ -401,6 +404,7 @@
         this.diag.lastError = '';
         ws.send(JSON.stringify({
           type: 'hello',
+          deviceId: this.opts.deviceId || '',
           name: this.opts.name,
           os: this.opts.os,
           browser: this.opts.browser,
@@ -443,7 +447,9 @@
 
     _cleanupSocket() {
       clearTimeout(this.reconnectTimer);
+      clearTimeout(this._pongTimer);
       clearInterval(this.pingTimer);
+      this._pongTimer = null;
       if (this.ws) {
         try { this.ws.close(); } catch (_) {}
         this.ws = null;
@@ -455,6 +461,44 @@
       this._cleanupIncomingShare('disconnect', false);
       this._cleanupVoice('disconnect', false);
       this.connected = false;
+      this._emit('peers-reset', {});
+    }
+
+    ensureAlive() {
+      if (this.destroyed) return;
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        this.reconnectAttempt = 0;
+        this.connect();
+        return;
+      }
+      clearTimeout(this._pongTimer);
+      try {
+        this.ws.send(JSON.stringify({ type: 'ping', t: performance.now() }));
+      } catch (_) {
+        this.connect();
+        return;
+      }
+      this._pongTimer = setTimeout(() => {
+        if (!this.destroyed) {
+          this.reconnectAttempt = 0;
+          this.connect();
+        }
+      }, 2500);
+    }
+
+    async _requireReadyPeer(peerId, waitMs = 2000) {
+      const deadline = Date.now() + waitMs;
+      let peer = this.peers.get(peerId);
+      while (peer && !peer.aesKey && peer.pubKey && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 40));
+        peer = this.peers.get(peerId);
+      }
+      if (!peer || !peer.aesKey) {
+        const err = new Error('对方设备尚未连接就绪，请稍等片刻或确认对方仍在页面内');
+        err.code = 'PEER_NOT_READY';
+        throw err;
+      }
+      return peer;
     }
 
     _scheduleReconnect() {
@@ -505,6 +549,7 @@
     _peerPublic(p) {
       return {
         id: p.id,
+        deviceId: p.deviceId || '',
         name: p.name,
         os: p.os,
         browser: p.browser,
@@ -522,8 +567,20 @@
 
     async _registerPeer(raw) {
       if (!raw || !raw.id || raw.id === this.selfId) return;
+      if (raw.deviceId && this.opts.deviceId && raw.deviceId === this.opts.deviceId) return;
+      // Deduplicate any stale socket belonging to the same deviceId
+      if (raw.deviceId) {
+        for (const [oldId, oldPeer] of Array.from(this.peers.entries())) {
+          if (oldId !== raw.id && oldPeer.deviceId === raw.deviceId) {
+            this._teardownPeer(oldPeer);
+            this.peers.delete(oldId);
+            this._emit('peer-leave', { id: oldId });
+          }
+        }
+      }
       const existing = this.peers.get(raw.id);
       if (existing) {
+        existing.deviceId = raw.deviceId || existing.deviceId;
         existing.name = raw.name || existing.name;
         existing.os = raw.os || existing.os;
         existing.browser = raw.browser || existing.browser;
@@ -537,6 +594,7 @@
 
       const peer = {
         id: raw.id,
+        deviceId: raw.deviceId || '',
         name: raw.name || 'Device',
         os: raw.os || 'Web',
         browser: raw.browser || 'Browser',
@@ -722,6 +780,8 @@
     async _handleJson(msg) {
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'pong') {
+        clearTimeout(this._pongTimer);
+        this._pongTimer = null;
         this.rttMs = Math.max(1, Math.round(performance.now() - Number(msg.t || 0)));
         this._emit('rtt', { rttMs: this.rttMs });
         return;
@@ -731,6 +791,9 @@
         this.roomType = msg.roomType;
         this.roomHint = msg.roomHint;
         this.connected = true;
+        for (const oldPeer of this.peers.values()) this._teardownPeer(oldPeer);
+        this.peers.clear();
+        this._emit('peers-reset', {});
         this._emit('status', {
           state: 'connected',
           selfId: this.selfId,
@@ -794,8 +857,7 @@
 
     /* Send encrypted text / clipboard message */
     async sendText(peerId, text, extraMeta = {}) {
-      const peer = this.peers.get(peerId);
-      if (!peer || !peer.aesKey) throw new Error('Peer E2EE key not ready');
+      const peer = await this._requireReadyPeer(peerId);
       const cipher = await encryptJson(peer.aesKey, Object.assign({ text: String(text), ts: Date.now() }, extraMeta));
       this._sendSignal(peerId, 'ktp-text', { cipher });
     }
@@ -824,8 +886,7 @@
 
     /* Initiate encrypted file transfer with optional metadata flags */
     async sendFiles(peerId, files, extraMeta = {}) {
-      const peer = this.peers.get(peerId);
-      if (!peer || !peer.aesKey) throw new Error('Peer E2EE key not ready');
+      const peer = await this._requireReadyPeer(peerId);
       const list = Array.from(files || []);
       const txIds = [];
       for (const file of list) {
@@ -1394,8 +1455,7 @@
     }
 
     async startScreenShare(peerId, opts = {}) {
-      const peer = this.peers.get(peerId);
-      if (!peer || !peer.aesKey) throw new Error('Peer E2EE key not ready');
+      const peer = await this._requireReadyPeer(peerId);
       const source = opts.source === 'camera' ? 'camera' : 'screen';
       const audio = !!opts.audio;
       const qualityKey = SHARE_PRESETS[opts.quality] ? opts.quality : 'smooth';
@@ -1906,8 +1966,7 @@
     }
 
     async listRemoteDrive(peerId, dirPath = '') {
-      const peer = this.peers.get(peerId);
-      if (!peer || !peer.aesKey) throw new Error('Peer E2EE key not ready');
+      const peer = await this._requireReadyPeer(peerId);
       const reqId = newTxId();
       const cipher = await encryptJson(peer.aesKey, { reqId, dirPath });
       return new Promise((resolve, reject) => {
@@ -1924,8 +1983,7 @@
     }
 
     async fetchRemoteDriveFile(peerId, filePath, opts = {}) {
-      const peer = this.peers.get(peerId);
-      if (!peer || !peer.aesKey) throw new Error('Peer E2EE key not ready');
+      const peer = await this._requireReadyPeer(peerId);
       const clean = String(filePath || '').replace(/^\/+/, '');
       this.requestedDrivePaths.add(`${peerId}:${clean}`);
       const cipher = await encryptJson(peer.aesKey, { path: clean, preview: !!opts.preview });
@@ -1950,8 +2008,7 @@
     }
 
     async startVoice(peerId, opts = {}) {
-      const peer = this.peers.get(peerId);
-      if (!peer || !peer.aesKey) throw new Error('Peer E2EE key not ready');
+      const peer = await this._requireReadyPeer(peerId);
       let stream = opts.stream || null;
       if (!stream) {
         stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false });

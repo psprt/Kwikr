@@ -55,6 +55,7 @@ export class KwikrRoom {
     this.ctx.acceptWebSocket(server, [peerId]);
     server.serializeAttachment({
       peerId,
+      deviceId: '',
       roomType,
       roomHint,
       name: 'Device',
@@ -62,7 +63,8 @@ export class KwikrRoom {
       browser: 'Browser',
       pubKey: null,
       ready: false,
-      joinedAt: Date.now()
+      joinedAt: Date.now(),
+      lastSeen: Date.now()
     });
 
     return new Response(null, { status: 101, webSocket: client });
@@ -76,6 +78,7 @@ export class KwikrRoom {
   _publicPeer(att) {
     return {
       id: att.peerId,
+      deviceId: att.deviceId || '',
       name: att.name,
       os: att.os,
       browser: att.browser,
@@ -135,16 +138,21 @@ export class KwikrRoom {
     if (!msg || typeof msg !== 'object') return;
 
     if (msg.type === 'ping') {
+      att.lastSeen = Date.now();
+      try { ws.serializeAttachment(att); } catch (_) {}
       try { ws.send(JSON.stringify({ type: 'pong', t: msg.t })); } catch (_) {}
       return;
     }
 
     if (msg.type === 'hello') {
+      const now = Date.now();
+      att.deviceId = String(msg.deviceId || '').slice(0, 32);
       att.name = String(msg.name || 'Device').slice(0, 48);
       att.os = String(msg.os || 'Web').slice(0, 24);
       att.browser = String(msg.browser || 'Browser').slice(0, 24);
       att.pubKey = msg.pubKey && typeof msg.pubKey === 'object' ? msg.pubKey : null;
       att.ready = true;
+      att.lastSeen = now;
       ws.serializeAttachment(att);
 
       const peers = [];
@@ -152,6 +160,15 @@ export class KwikrRoom {
         let oAtt;
         try { oAtt = other.deserializeAttachment(); } catch (_) { continue; }
         if (!oAtt || oAtt.peerId === att.peerId || !oAtt.ready) continue;
+        const sameDevice = att.deviceId && oAtt.deviceId && oAtt.deviceId === att.deviceId;
+        const isStale = now - (oAtt.lastSeen || oAtt.joinedAt || 0) > 75000;
+        if (sameDevice || isStale) {
+          oAtt.ready = false;
+          try { other.serializeAttachment(oAtt); } catch (_) {}
+          this._broadcast(oAtt.peerId, { type: 'peer-leave', id: oAtt.peerId });
+          try { other.close(1000, 'replaced'); } catch (_) {}
+          continue;
+        }
         peers.push(this._publicPeer(oAtt));
       }
 
@@ -215,7 +232,7 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === '/api/health') {
-      return jsonResponse({ ok: true, protocol: 'KTP/1', edge: true, version: '1.0.0' });
+      return jsonResponse({ ok: true, protocol: 'KTP/1', edge: true, version: '3.2.0' });
     }
 
     if (url.pathname === '/ws') {

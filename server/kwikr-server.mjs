@@ -188,7 +188,7 @@ function getRoom(name) {
 }
 
 function publicPeer(p) {
-  return { id: p.id, name: p.name, os: p.os, browser: p.browser, pubKey: p.pubKey };
+  return { id: p.id, deviceId: p.deviceId || '', name: p.name, os: p.os, browser: p.browser, pubKey: p.pubKey };
 }
 
 function broadcast(room, exceptId, obj) {
@@ -208,7 +208,7 @@ const server = http.createServer((req, res) => {
       ok: true,
       protocol: 'KTP/1',
       edge: false,
-      version: '3.1.0',
+      version: '3.2.0',
       capabilities: { tcp: true, proxy: true, lanTcp: true }
     }));
     return;
@@ -405,11 +405,13 @@ server.on('upgrade', (req, socket) => {
   const room = getRoom(roomName);
   const peer = {
     id: peerId,
+    deviceId: '',
     name: 'Device',
     os: 'Web',
     browser: 'Browser',
     pubKey: null,
     ready: false,
+    lastSeen: Date.now(),
     ws: null
   };
   room.set(peerId, peer);
@@ -446,20 +448,33 @@ server.on('upgrade', (req, socket) => {
       if (!msg || typeof msg !== 'object') return;
 
       if (msg.type === 'ping') {
+        peer.lastSeen = Date.now();
         peer.ws.sendText(JSON.stringify({ type: 'pong', t: msg.t }));
         return;
       }
 
       if (msg.type === 'hello') {
+        const now = Date.now();
+        peer.deviceId = String(msg.deviceId || '').slice(0, 32);
         peer.name = String(msg.name || 'Device').slice(0, 48);
         peer.os = String(msg.os || 'Web').slice(0, 24);
         peer.browser = String(msg.browser || 'Browser').slice(0, 24);
         peer.pubKey = msg.pubKey && typeof msg.pubKey === 'object' ? msg.pubKey : null;
         peer.ready = true;
+        peer.lastSeen = now;
 
         const peers = [];
-        for (const other of room.values()) {
+        for (const other of Array.from(room.values())) {
           if (other.id === peerId || !other.ready) continue;
+          const sameDevice = peer.deviceId && other.deviceId && other.deviceId === peer.deviceId;
+          const isStale = now - (other.lastSeen || 0) > 75000;
+          if (sameDevice || isStale) {
+            other.ready = false;
+            room.delete(other.id);
+            broadcast(room, other.id, { type: 'peer-leave', id: other.id });
+            try { other.ws.close(); } catch (_) {}
+            continue;
+          }
           peers.push(publicPeer(other));
         }
 

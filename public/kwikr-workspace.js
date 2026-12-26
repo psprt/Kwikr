@@ -10,7 +10,7 @@
   'use strict';
   const app = window.kwikrApp;
   if (!app) return;
-  const { $, state, client, t, toast, fmtBytes, genCode, renderPeers, renderMsgs, renderTxs } = app;
+  const { $, state, client, t, fmtErr, toast, fmtBytes, genCode, renderPeers, renderMsgs, renderTxs } = app;
 
   let activeTab = 'transfer';
   let shareQuality = 'smooth';
@@ -133,7 +133,7 @@
   });
   $('btn-viewer-rot').onclick = () => {
     viewerRotation = (viewerRotation + 90) % 360;
-    $('btn-viewer-rot').textContent = `旋转 ${viewerRotation}°`;
+    $('btn-viewer-rot').textContent = `${t('旋转', 'Rotate')} ${viewerRotation}°`;
     const tr = viewerRotation ? `rotate(${viewerRotation}deg)` : '';
     $('viewer-video').style.transform = tr;
     $('viewer-canvas').style.transform = tr;
@@ -175,10 +175,10 @@
     if (!v) { b.classList.remove('active'); return; }
     b.classList.add('active');
     $('voice-banner-title').textContent = v.status === 'inviting'
-      ? `正在呼叫 ${v.peerName}…`
-      : `与 ${v.peerName} 加密通话中`;
-    $('voice-banner-route').textContent = v.route === 'webrtc' ? 'WebRTC 音频' : 'E2EE 音频中继';
-    $('btn-voice-mute').textContent = v.muted ? '取消静音' : '静音';
+      ? `${t('正在呼叫', 'Calling')} ${v.peerName}…`
+      : `${t('通话中 ·', 'On call ·')} ${v.peerName}`;
+    $('voice-banner-route').textContent = v.route === 'webrtc' ? 'WebRTC' : 'E2EE Relay';
+    $('btn-voice-mute').textContent = v.muted ? t('取消静音', 'Unmute') : t('静音', 'Mute');
   }
   client.on('voice-state', syncVoiceBanner);
   client.on('voice-stream', (payload) => {
@@ -390,22 +390,23 @@
     client.setSharedDrive(rootName, entries, fileMap);
   };
 
-  client.on('local-drive-change', (info) => {
+  function updateDriveLocalStatus(info) {
     if (info) {
-      $('drive-local-status').textContent = `正在共享「${info.rootName}」· 共 ${info.fileCount} 个文件（E2EE 按需读取）`;
+      $('drive-local-status').textContent = t(`正在共享「${info.rootName}」· ${info.fileCount} 个文件`, `Sharing "${info.rootName}" · ${info.fileCount} files`);
       $('btn-drive-unshare').style.display = 'inline-flex';
     } else {
-      $('drive-local-status').textContent = '未共享本机目录 · 选择文件夹后，同空间设备可加密浏览目录树与按需下载';
+      $('drive-local-status').textContent = t('未共享本机目录', 'No local folder shared');
       $('btn-drive-unshare').style.display = 'none';
     }
-  });
+  }
+  client.on('local-drive-change', updateDriveLocalStatus);
   client.on('drive-peers', () => { renderPeers(); renderDrivePeers(); });
 
   function renderDrivePeers() {
     const wrap = $('drive-peer-list');
     const drives = client.getSharedDrives();
     if (!drives.length) {
-      wrap.innerHTML = '<span style="font-size:12px;color:var(--muted);">暂无其他设备共享文件夹</span>';
+      wrap.innerHTML = `<span style="font-size:12px;color:var(--muted);">${t('暂无其他设备共享文件夹', 'No shared folders yet')}</span>`;
       return;
     }
     wrap.innerHTML = '';
@@ -558,7 +559,7 @@
   function renderCloudProfiles() {
     const bar = $('cloud-profiles-bar');
     if (!cloudProfiles.length) {
-      bar.innerHTML = '<span style="font-size:12px;color:var(--muted);">尚未挂载云盘 · 支持群晖/威联通/Alist WebDAV 与 R2/MinIO/S3 兼容存储</span>';
+      bar.innerHTML = `<span style="font-size:12px;color:var(--muted);">${t('尚未挂载云盘 · 支持 WebDAV 与 S3 兼容存储', 'No cloud mounted · WebDAV & S3 compatible')}</span>`;
       return;
     }
     bar.innerHTML = '';
@@ -698,7 +699,7 @@
     }
     term.open($('ssh-term'));
     if (fitAddon) fitAddon.fit();
-    term.writeln('\x1b[38;5;39mKwikr WebSSH v2.0\x1b[0m — ECDH P-256 + AES-256-GCM (client-side E2EE)');
+    term.writeln('\x1b[38;5;39mKwikr SSH\x1b[0m · SSH-2.0 (E2EE)');
     term.onData((d) => { if (sshClient) sshClient.sendInput(d); });
     window.addEventListener('resize', () => {
       if (activeTab !== 'ssh' || !fitAddon) return;
@@ -994,11 +995,11 @@
 
   async function broadcastFilesToAll(files, extraMeta = {}) {
     const peers = client.getPeers().filter((p) => p.e2eeReady);
-    if (!peers.length) { toast('当前没有在线设备'); return 0; }
+    if (!peers.length) { toast(t('当前没有在线设备', 'No online devices')); return 0; }
     for (const p of peers) {
-      await client.sendFiles(p.id, files, extraMeta).catch(() => {});
+      await client.sendFiles(p.id, files, extraMeta).catch((err) => toast(fmtErr(err)));
     }
-    toast(`已群发给 ${peers.length} 台设备`);
+    toast(t(`已群发给 ${peers.length} 台设备`, `Broadcast to ${peers.length} devices`));
     return peers.length;
   }
   $('btn-broadcast-file').onclick = () => $('broadcast-picker').click();
@@ -1125,7 +1126,13 @@
   });
 
   /* ---------------- 12. Public Hooks & Extended kwikrDebug ---------------- */
-  window.kwikrWorkspace = { switchTab, openPeerDrive, openCloudProfile, openSftpDir, connectSsh, vncClient, startTermBroadcast, stopTermBroadcast, broadcastFilesToAll };
+  function refreshLang() {
+    updateDriveLocalStatus(client.sharedDrive ? { rootName: client.sharedDrive.rootName, fileCount: client.sharedDrive.entries.filter((e) => !e.isDir).length } : null);
+    renderDrivePeers();
+    renderCloudProfiles();
+    $('btn-viewer-rot').textContent = `${t('旋转', 'Rotate')} ${viewerRotation}°`;
+  }
+  window.kwikrWorkspace = { switchTab, openPeerDrive, openCloudProfile, openSftpDir, connectSsh, vncClient, startTermBroadcast, stopTermBroadcast, broadcastFilesToAll, refreshLang };
   if (window.kwikrDebug) {
     Object.assign(window.kwikrDebug, {
       switchTab,
