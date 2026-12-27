@@ -1,14 +1,18 @@
 # Kwikr
 
-**Kwikr** is a focused, proxy-proof, end-to-end encrypted cross-platform transfer & remote workspace powered by **KTP/1** — organized into 5 crisp core tabs: **Transfer · LAN Drive · Cloud · SSH · VNC**.
+**Kwikr** is a focused, proxy-proof, end-to-end encrypted cross-platform transfer, remote assistance & workspace powered by **KTP/1** — organized into 5 clean tabs: **Transfer · LAN Drive · Cloud · SSH · Assist**.
+
+- **Live App**: [https://kwikr.pages.dev/](https://kwikr.pages.dev/)
+- **Source Repo**: [https://github.com/psprt/Kwikr](https://github.com/psprt/Kwikr)
 
 ## Core Capabilities
 
-- **Transfer (`互传`)**: Auto LAN discovery + 6-digit Personal Space + in-app QR scanner (`BarcodeDetector` + local `jsQR`), global full-page drag-and-drop overlay, **broadcast send to all online peers**, **batch download received files as ZIP**, folder ZIP transfer, chunk-level breakpoint resume (`ktp-resume`), `Ctrl/Cmd+V` clipboard text/image drop, ephemeral dead-drops (`#d=XXXXXX`), cross-device **Handoff**, Screen Share Pro (`1080p`/`720p`/`540p`, rotate, PiP, camera flip, laser pointer), encrypted **Voice Intercom**, pinned/aliased devices, and optional Web Audio completion chime.
+- **Transfer (`互传`)**: Auto LAN discovery + 6-digit Personal Space + in-app QR scanner (`BarcodeDetector` + local `jsQR`), global drag-and-drop overlay, **broadcast send to all online peers**, **batch ZIP download**, folder ZIP transfer, chunk-level breakpoint resume (`ktp-resume`), `Ctrl/Cmd + V` clipboard text/image drop, ephemeral dead-drops (`#d=XXXXXX`), cross-device **Handoff**, Screen Share Pro (`1080p`/`720p`/`540p`, rotate, PiP, camera flip, laser pointer), encrypted **Voice Intercom**, pinned/aliased devices, and optional completion chime.
 - **LAN Drive (`共享盘`)**: Zero-config virtual shared folder (`File System Access API` or directory fallback) — browse trees, preview inline, and download on demand over E2EE.
 - **Cloud Mount (`云盘`)**: WebDAV & S3-compatible (pure WebCrypto AWS SigV4) browser with 1-click forward to any online Kwikr peer.
-- **WebSSH + SFTP v3 (`SSH`)**: Pure WebCrypto SSH2 (`ecdh-sha2-nistp256`, `aes256-gcm@openssh.com` / CTR + HMAC) supporting password, `keyboard-interactive`, and **private key auth** (PKCS#8 Ed25519 / ECDSA P-256 / RSA & unencrypted OpenSSH Ed25519), local bookmarks, live encrypted **terminal broadcast**, clear/copy/reconnect controls, and built-in SFTP v3 browser.
-- **VNC Remote Desktop (`VNC`)**: Pure-JS RFB 3.3/3.7/3.8 client with DES auth, Raw/CopyRect/RRE/Hextile/DesktopSize, plus optional single-file zero-dependency Python companion (`companion/kwikr-companion.py`).
+- **WebSSH + SFTP v3 (`SSH`)**: Pure WebCrypto SSH2 (`ecdh-sha2-nistp256`, `aes256-gcm@openssh.com` / CTR + HMAC) supporting password, `keyboard-interactive`, and **private key auth** (PKCS#8 Ed25519 / ECDSA P-256 / RSA & OpenSSH Ed25519), local bookmarks, live encrypted terminal broadcast, built-in **TCP banner probe**, clear/copy/reconnect controls, and SFTP v3 browser.
+- **Remote Assist (`远程协助`)**: Unified two-track assistance — **Live Web Assist** (screen share + drag laser trail + encrypted voice toggle) and **VNC (RFB 3.3/3.7/3.8)** with single-file zero-dependency Python companion (`companion/kwikr-companion.py`) including built-in LAN `/tcp` WebSocket bridge.
+- **Polished Cross-Platform UX**: Complete `中文 / EN` parity, platform-adaptive spaced shortcuts (`Ctrl + D` / `Cmd + D`), live network diagnostics via status indicator dot, network-first HTML Service Worker (`kwikr-shell-v11`), and responsive mobile 5-tab layout.
 
 ## Run Locally (Zero Dependencies)
 
