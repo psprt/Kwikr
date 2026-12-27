@@ -12,7 +12,7 @@
 - **Cloud Mount (`云盘`)**: WebDAV & S3-compatible (pure WebCrypto AWS SigV4) browser with 1-click forward to any online Kwikr peer.
 - **WebSSH + SFTP v3 (`SSH`)**: Pure WebCrypto SSH2 (`ecdh-sha2-nistp256`, `aes256-gcm@openssh.com` / CTR + HMAC) supporting password, `keyboard-interactive`, and **private key auth** (PKCS#8 Ed25519 / ECDSA P-256 / RSA & OpenSSH Ed25519), local bookmarks, live encrypted terminal broadcast, built-in **TCP banner probe**, clear/copy/reconnect controls, and SFTP v3 browser.
 - **Remote Assist (`远程协助`)**: Unified two-track assistance — **Live Web Assist** (screen share + drag laser trail + encrypted voice toggle) and **VNC (RFB 3.3/3.7/3.8)** with single-file zero-dependency Python companion (`companion/kwikr-companion.py`) including built-in LAN `/tcp` WebSocket bridge.
-- **Polished Cross-Platform UX**: Complete `中文 / EN` parity, platform-adaptive spaced shortcuts (`Ctrl + D` / `Cmd + D`), live network diagnostics via status indicator dot, network-first HTML Service Worker (`kwikr-shell-v11`), and responsive mobile 5-tab layout.
+- **Polished Cross-Platform UX**: Complete `中文 / EN` parity, platform-adaptive spaced shortcuts (`Ctrl + D` / `Cmd + D`), live network diagnostics via status indicator dot, network-first HTML Service Worker (`kwikr-shell-v12`), WAN/proxy voice & screen-share resilience (bidirectional PCM relay, auto-rebind), and responsive mobile 5-tab layout.
 
 ## Run Locally (Zero Dependencies)
 
