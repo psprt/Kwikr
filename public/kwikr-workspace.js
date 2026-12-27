@@ -150,7 +150,73 @@
     }
   };
 
-  /* ---------------- 4. KTP/1 Encrypted Voice / Intercom ---------------- */
+  /* ---------------- 4. KTP/1 Encrypted Voice / Intercom + PCM Jitter Player ---------------- */
+  class PcmJitterPlayer {
+    constructor(sampleRate = 16000) {
+      this.sampleRate = sampleRate;
+      this.ctx = null;
+      this.gain = null;
+      this.nextPlayTime = 0;
+      this.muted = false;
+      this.chunksPlayed = 0;
+    }
+    unlock() {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!this.ctx) {
+        try {
+          this.ctx = new AC();
+          this.gain = this.ctx.createGain();
+          this.gain.gain.value = this.muted ? 0 : 1;
+          this.gain.connect(this.ctx.destination);
+        } catch (_) { return; }
+      }
+      if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+    }
+    setMuted(m) {
+      this.muted = !!m;
+      if (this.gain) this.gain.gain.value = this.muted ? 0 : 1;
+    }
+    enqueue(u8, sr) {
+      if (!u8 || u8.byteLength < 2) return;
+      this.unlock();
+      if (!this.ctx || !this.gain) return;
+      const rate = sr || this.sampleRate;
+      const view = new Int16Array(u8.buffer, u8.byteOffset, Math.floor(u8.byteLength / 2));
+      const f32 = new Float32Array(view.length);
+      const fade = Math.min(32, Math.floor(view.length / 8));
+      for (let i = 0; i < view.length; i++) {
+        let s = view[i] / 32768;
+        if (i < fade) s *= i / fade;
+        else if (i >= view.length - fade) s *= (view.length - 1 - i) / fade;
+        f32[i] = s;
+      }
+      const buf = this.ctx.createBuffer(1, f32.length, rate);
+      buf.getChannelData(0).set(f32);
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(this.gain);
+      const now = this.ctx.currentTime;
+      if (this.nextPlayTime < now + 0.015 || this.nextPlayTime > now + 0.40) {
+        this.nextPlayTime = now + 0.10; // 100ms target jitter buffer
+      }
+      try {
+        src.start(this.nextPlayTime);
+        this.nextPlayTime += buf.duration;
+        this.chunksPlayed++;
+      } catch (_) {}
+    }
+    reset() {
+      this.nextPlayTime = 0;
+    }
+  }
+  const voicePcmPlayer = new PcmJitterPlayer(16000);
+  const screenPcmPlayer = new PcmJitterPlayer(16000);
+  window.kwikrAudioStats = () => ({
+    voiceChunksPlayed: voicePcmPlayer.chunksPlayed,
+    screenChunksPlayed: screenPcmPlayer.chunksPlayed
+  });
+
   const voiceAudio = new Audio();
   voiceAudio.autoplay = true;
   client.on('voice-invite', (v) => {
@@ -159,6 +225,7 @@
     $('modal-voice-invite').classList.add('open');
   });
   $('btn-voice-accept').onclick = async () => {
+    voicePcmPlayer.unlock();
     $('modal-voice-invite').classList.remove('open');
     await client.acceptVoice().catch((err) => toast(err?.message || String(err)));
   };
@@ -171,26 +238,82 @@
     if (!client.voiceSession) return;
     client.setVoiceMuted(!client.voiceSession.muted);
   };
+  const voiceRouteBtn = $('btn-voice-route-toggle');
+  if (voiceRouteBtn) {
+    voiceRouteBtn.onclick = () => {
+      const v = client.voiceSession;
+      if (!v) return;
+      const next = v.route === 'relay' ? 'webrtc' : 'relay';
+      client.forceMediaRoute('voice', next);
+      toast(next === 'relay' ? t('已切至加密中继模式', 'Switched to E2EE Relay') : t('正在重试直连 P2P…', 'Retrying direct P2P…'));
+    };
+  }
   function syncVoiceBanner(v) {
     const b = $('voice-banner');
     if (!v) { b.classList.remove('active'); return; }
     b.classList.add('active');
-    $('voice-banner-title').textContent = v.status === 'inviting'
-      ? `${t('正在呼叫', 'Calling')} ${v.peerName}…`
-      : `${t('通话中 ·', 'On call ·')} ${v.peerName}`;
-    $('voice-banner-route').textContent = v.route === 'webrtc' ? 'WebRTC' : 'E2EE Relay';
+    const rttTxt = client.rttMs ? ` · ${client.rttMs}ms` : '';
+    if (v.status === 'reconnecting') {
+      $('voice-banner-title').textContent = `${t('正在重连 ·', 'Reconnecting ·')} ${v.peerName}`;
+    } else if (v.status === 'inviting') {
+      $('voice-banner-title').textContent = `${t('正在呼叫', 'Calling')} ${v.peerName}…`;
+    } else {
+      $('voice-banner-title').textContent = `${t('通话中 ·', 'On call ·')} ${v.peerName}`;
+    }
+    const routeEl = $('voice-banner-route');
+    if (v.status === 'reconnecting') {
+      routeEl.className = 'tag probing';
+      routeEl.textContent = t('重连中', 'Reconnecting');
+    } else if (v.route === 'webrtc') {
+      routeEl.className = 'tag p2p';
+      routeEl.textContent = `WebRTC${rttTxt}`;
+    } else {
+      routeEl.className = 'tag relay';
+      routeEl.textContent = `E2EE Relay${rttTxt}`;
+    }
+    if (voiceRouteBtn) {
+      voiceRouteBtn.textContent = v.route === 'relay' ? t('重试 P2P', 'Retry P2P') : t('切中继', 'Use Relay');
+    }
     $('btn-voice-mute').textContent = v.muted ? t('取消静音', 'Unmute') : t('静音', 'Mute');
   }
   client.on('voice-state', syncVoiceBanner);
   client.on('voice-stream', (payload) => {
+    voicePcmPlayer.reset();
     syncVoiceBanner(payload);
     voiceAudio.srcObject = payload.stream;
     voiceAudio.play().catch(() => {});
   });
+  client.on('voice-audio-chunk', (payload) => {
+    voicePcmPlayer.enqueue(payload.bytes, payload.sampleRate);
+  });
+  client.on('media-audio-chunk', (payload) => {
+    const appState = window.kwikrApp?.state;
+    screenPcmPlayer.setMuted(!!appState?.viewerMuted);
+    screenPcmPlayer.enqueue(payload.bytes, payload.sampleRate);
+  });
   client.on('voice-ended', () => {
     $('modal-voice-invite').classList.remove('open');
     voiceAudio.srcObject = null;
+    voicePcmPlayer.reset();
     syncVoiceBanner(null);
+  });
+  client.on('media-ended', (ev) => {
+    if (ev && ev.direction === 'in') screenPcmPlayer.reset();
+  });
+  const shareRouteBtn = $('btn-share-route-toggle');
+  if (shareRouteBtn) {
+    shareRouteBtn.onclick = () => {
+      const s = client.outgoingShare;
+      if (!s) return;
+      const next = s.route === 'relay' ? 'webrtc' : 'relay';
+      client.forceMediaRoute('screen', next);
+      toast(next === 'relay' ? t('投屏已切至加密中继', 'Screen share switched to E2EE Relay') : t('投屏正在重试直连…', 'Retrying direct WebRTC…'));
+    };
+  }
+  client.on('media-out-state', (s) => {
+    if (shareRouteBtn && s) {
+      shareRouteBtn.textContent = s.route === 'relay' ? t('重试 P2P', 'Retry P2P') : t('切中继', 'Use Relay');
+    }
   });
 
   /* ---------------- 5. Ephemeral Dead-Drop (#d=XXXXXX) ---------------- */

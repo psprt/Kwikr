@@ -978,6 +978,7 @@
         <span class="tag p2p" id="voice-banner-route">WebRTC</span>
       </div>
       <div class="row-wrap">
+        <button type="button" class="btn" id="btn-voice-route-toggle" style="height:30px;font-size:11.5px;"><span data-zh>切中继</span><span data-en>Use Relay</span></button>
         <button type="button" class="btn" id="btn-voice-mute" style="height:30px;font-size:12px;">静音</button>
         <button type="button" class="btn danger" id="btn-voice-hangup" style="height:30px;font-size:12px;"><span data-zh>挂断</span><span data-en>Hang Up</span></button>
       </div>
@@ -991,6 +992,7 @@
         <span class="tag relay" id="share-banner-route">PROBER</span>
         <div id="share-banner-meta-wrap" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <span style="font-family:var(--mono);font-size:11.5px;color:var(--muted);" id="share-banner-meta">—</span>
+          <button type="button" class="btn" id="btn-share-route-toggle" style="height:28px;font-size:11.5px;"><span data-zh>切中继</span><span data-en>Use Relay</span></button>
           <button type="button" class="btn" id="btn-share-voice" style="height:28px;font-size:11.5px;"><span data-zh>语音</span><span data-en>Voice</span></button>
         </div>
       </div>
@@ -1639,6 +1641,20 @@
             <button type="button" class="btn" id="btn-save-relay" style="height:34px;"><span data-zh>应用</span><span data-en>Apply</span></button>
           </div>
         </div>
+
+        <details style="border:1px solid var(--line);border-radius:10px;padding:8px 10px;">
+          <summary style="cursor:pointer;font-size:12px;font-weight:650;color:var(--ink-2);">
+            <span data-zh>自定义 TURN 服务器（可选 · 广域网穿透）</span><span data-en>Custom TURN Server (Optional · WAN NAT)</span>
+          </summary>
+          <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
+            <input type="text" class="inp" id="inp-turn-url" placeholder="turn:turn.example.com:3478" style="height:32px;font-size:11.5px;font-family:var(--mono);" />
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+              <input type="text" class="inp" id="inp-turn-user" placeholder="Username" style="height:32px;font-size:11.5px;" />
+              <input type="password" class="inp" id="inp-turn-pass" placeholder="Credential" style="height:32px;font-size:11.5px;" />
+            </div>
+            <button type="button" class="btn" id="btn-save-turn" style="height:30px;font-size:12px;"><span data-zh>保存 TURN 配置</span><span data-en>Save TURN Config</span></button>
+          </div>
+        </details>
       </div>
     </div>
   </div>
@@ -1873,6 +1889,9 @@
         space: initialSpace,
         transportMode: lsGet('kwikr_mode', 'auto'),
         relayUrl: lsGet('kwikr_relay', ''),
+        turnUrl: lsGet('kwikr_turn_url', ''),
+        turnUser: lsGet('kwikr_turn_user', ''),
+        turnPass: lsGet('kwikr_turn_pass', ''),
         autoAcceptInSpace: lsGet('kwikr_auto_accept', '0') === '1',
         autoDownload: lsGet('kwikr_auto_dl', '1') === '1',
         peers: new Map(),
@@ -2393,6 +2412,30 @@
         client.connect();
         toast(t('已重新连接中继', 'Reconnecting relay'));
       };
+      const buildCustomIceServers = () => {
+        if (!state.turnUrl) return null;
+        const entry = { urls: state.turnUrl.split(',').map((s) => s.trim()).filter(Boolean) };
+        if (state.turnUser) entry.username = state.turnUser;
+        if (state.turnPass) entry.credential = state.turnPass;
+        return entry.urls.length ? [entry] : null;
+      };
+      if ($('inp-turn-url')) {
+        $('inp-turn-url').value = state.turnUrl;
+        $('inp-turn-user').value = state.turnUser;
+        $('inp-turn-pass').value = state.turnPass;
+      }
+      if ($('btn-save-turn')) {
+        $('btn-save-turn').onclick = () => {
+          state.turnUrl = $('inp-turn-url').value.trim();
+          state.turnUser = $('inp-turn-user').value.trim();
+          state.turnPass = $('inp-turn-pass').value;
+          lsSet('kwikr_turn_url', state.turnUrl);
+          lsSet('kwikr_turn_user', state.turnUser);
+          lsSet('kwikr_turn_pass', state.turnPass);
+          client.opts.iceServers = buildCustomIceServers();
+          toast(t('已保存 TURN 服务器配置', 'TURN server config saved'));
+        };
+      }
       $('btn-clear-tx').onclick = () => {
         for (const [id, tx] of state.txs.entries()) {
           if (['done', 'rejected', 'cancelled', 'error'].includes(tx.status)) state.txs.delete(id);
@@ -2626,16 +2669,22 @@
         if (!s) { banner.classList.remove('active'); return; }
         banner.classList.add('active');
         const kind = s.source === 'camera' ? t('摄像头', 'Camera') : t('屏幕', 'Screen');
-        $('share-banner-title').textContent = s.status === 'inviting'
-          ? `${t('正在等待对方接受', 'Waiting for')} ${s.peerName}…`
-          : `${t('正在向', 'Sharing')} ${s.peerName} ${t('共享' + kind, kind)}`;
+        $('share-banner-title').textContent = s.status === 'reconnecting'
+          ? `${t('正在重连 ·', 'Reconnecting ·')} ${s.peerName}`
+          : s.status === 'inviting'
+            ? `${t('正在等待对方接受', 'Waiting for')} ${s.peerName}…`
+            : `${t('正在向', 'Sharing')} ${s.peerName} ${t('共享' + kind, kind)}`;
         const routeBadge = $('share-banner-route');
-        if (s.route === 'webrtc') {
+        const rttTxt = client.rttMs ? ` · ${client.rttMs}ms` : '';
+        if (s.status === 'reconnecting') {
+          routeBadge.className = 'tag probing';
+          routeBadge.textContent = t('重连中…', 'Reconnecting…');
+        } else if (s.route === 'webrtc') {
           routeBadge.className = 'tag p2p';
-          routeBadge.textContent = t('直连视频 · WebRTC', 'Direct · WebRTC');
+          routeBadge.textContent = `${t('直连视频 · WebRTC', 'Direct · WebRTC')}${rttTxt}`;
         } else if (s.route === 'relay') {
           routeBadge.className = 'tag relay';
-          routeBadge.textContent = t('加密中继 · E2EE', 'Relay · E2EE');
+          routeBadge.textContent = `${t('加密中继 · E2EE', 'Relay · E2EE')}${rttTxt}`;
         } else {
           routeBadge.className = 'tag probing';
           routeBadge.textContent = t('连接中…', 'Connecting…');
@@ -2670,12 +2719,19 @@
 
       function updateViewerMeta(s) {
         const badge = $('viewer-route');
-        if (s.route === 'webrtc') {
+        const rttTxt = client.rttMs ? ` · ${client.rttMs}ms` : '';
+        if (s.status === 'reconnecting') {
+          badge.className = 'tag probing';
+          badge.textContent = t('重连中…', 'Reconnecting…');
+        } else if (s.stalled) {
+          badge.className = 'tag probing';
+          badge.textContent = t('缓冲中…', 'Buffering…');
+        } else if (s.route === 'webrtc') {
           badge.className = 'tag p2p';
-          badge.textContent = t('直连视频 · WebRTC', 'Direct · WebRTC');
+          badge.textContent = `${t('直连视频 · WebRTC', 'Direct · WebRTC')}${rttTxt}`;
         } else if (s.route === 'relay') {
           badge.className = 'tag relay';
-          badge.textContent = t('加密中继 · E2EE', 'Relay · E2EE');
+          badge.textContent = `${t('加密中继 · E2EE', 'Relay · E2EE')}${rttTxt}`;
         } else {
           badge.className = 'tag probing';
           badge.textContent = t('探测中…', 'Probing…');
@@ -2769,7 +2825,8 @@
         simIp,
         relayUrl: state.relayUrl,
         transportMode: state.transportMode,
-        autoAcceptInSpace: state.autoAcceptInSpace
+        autoAcceptInSpace: state.autoAcceptInSpace,
+        iceServers: buildCustomIceServers()
       });
 
       let lastConnStatus = null;

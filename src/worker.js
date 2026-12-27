@@ -118,6 +118,11 @@ export class KwikrRoom {
       if (!targetWs) return;
 
       // Re-stamp authenticated senderId to prevent spoofing
+      const now = Date.now();
+      if (!att.lastSeen || now - att.lastSeen > 10000) {
+        att.lastSeen = now;
+        try { ws.serializeAttachment(att); } catch (_) {}
+      }
       const fromBytes = enc.encode(att.peerId);
       const inner = src.subarray(payloadOffset);
       const out = new Uint8Array(2 + toLen + 1 + fromBytes.byteLength + inner.byteLength);
@@ -161,7 +166,7 @@ export class KwikrRoom {
         try { oAtt = other.deserializeAttachment(); } catch (_) { continue; }
         if (!oAtt || oAtt.peerId === att.peerId || !oAtt.ready) continue;
         const sameDevice = att.deviceId && oAtt.deviceId && oAtt.deviceId === att.deviceId;
-        const isStale = now - (oAtt.lastSeen || oAtt.joinedAt || 0) > 75000;
+        const isStale = now - (oAtt.lastSeen || oAtt.joinedAt || 0) > 180000;
         if (sameDevice || isStale) {
           oAtt.ready = false;
           try { other.serializeAttachment(oAtt); } catch (_) {}
@@ -196,6 +201,11 @@ export class KwikrRoom {
     }
 
     if (msg.type === 'signal' && typeof msg.to === 'string') {
+      const now = Date.now();
+      if (!att.lastSeen || now - att.lastSeen > 10000) {
+        att.lastSeen = now;
+        try { ws.serializeAttachment(att); } catch (_) {}
+      }
       const targetWs = this._getSocketByPeer(msg.to);
       if (!targetWs) return;
       try {
@@ -232,7 +242,7 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === '/api/health') {
-      return jsonResponse({ ok: true, protocol: 'KTP/1', edge: true, version: '3.2.0' });
+      return jsonResponse({ ok: true, protocol: 'KTP/1', edge: true, version: '3.4.0' });
     }
 
     if (url.pathname === '/ws') {

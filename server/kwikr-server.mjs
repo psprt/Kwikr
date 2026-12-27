@@ -208,7 +208,7 @@ const server = http.createServer((req, res) => {
       ok: true,
       protocol: 'KTP/1',
       edge: false,
-      version: '3.2.0',
+      version: '3.4.0',
       capabilities: { tcp: true, proxy: true, lanTcp: true }
     }));
     return;
@@ -420,6 +420,7 @@ server.on('upgrade', (req, socket) => {
     socket,
     (isBinary, data) => {
       if (isBinary) {
+        peer.lastSeen = Date.now();
         if (data.length < 4 || data[0] !== ENVELOPE_MAGIC) return;
         const toLen = data[1];
         if (2 + toLen + 1 > data.length) return;
@@ -467,7 +468,7 @@ server.on('upgrade', (req, socket) => {
         for (const other of Array.from(room.values())) {
           if (other.id === peerId || !other.ready) continue;
           const sameDevice = peer.deviceId && other.deviceId && other.deviceId === peer.deviceId;
-          const isStale = now - (other.lastSeen || 0) > 75000;
+          const isStale = now - (other.lastSeen || 0) > 180000;
           if (sameDevice || isStale) {
             other.ready = false;
             room.delete(other.id);
@@ -498,6 +499,7 @@ server.on('upgrade', (req, socket) => {
       }
 
       if (msg.type === 'signal' && typeof msg.to === 'string') {
+        peer.lastSeen = Date.now();
         const target = room.get(msg.to);
         if (!target) return;
         target.ws.sendText(JSON.stringify({
