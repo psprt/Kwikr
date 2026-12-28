@@ -1954,11 +1954,11 @@
         }
         return (err && err.message) ? err.message : String(err || 'Error');
       };
-      let deviceId = lsGet('kwikr_device_id', '');
-      if (!deviceId) {
-        deviceId = (crypto.randomUUID ? crypto.randomUUID().replace(/-/g, '') : (Math.random().toString(36).slice(2) + Date.now().toString(36))).slice(0, 16);
-        lsSet('kwikr_device_id', deviceId);
-      }
+      // Per-tab instance ID (constant across reconnects inside this tab, unique across tabs/windows/synced profiles)
+      const deviceId = (crypto.randomUUID
+        ? crypto.randomUUID().replace(/-/g, '')
+        : (Math.random().toString(36).slice(2) + Date.now().toString(36) + Math.random().toString(36).slice(2))
+      ).slice(0, 16);
       function applyLangUi() {
         document.querySelectorAll('.mod-paste').forEach((el) => { el.textContent = isMac ? 'Cmd + V' : 'Ctrl + V'; });
         document.querySelectorAll('[data-ph-zh]').forEach((el) => {
@@ -2057,7 +2057,12 @@
         const list = Array.from(state.peers.values()).sort((a, b) => {
           const ap = prefs[a.name]?.pinned ? 1 : 0;
           const bp = prefs[b.name]?.pinned ? 1 : 0;
-          return bp - ap;
+          if (bp !== ap) return bp - ap;
+          const an = (prefs[a.name]?.alias || a.name || '');
+          const bn = (prefs[b.name]?.alias || b.name || '');
+          const cmp = an.localeCompare(bn);
+          if (cmp !== 0) return cmp;
+          return String(a.id || '').localeCompare(String(b.id || ''));
         });
         $('peer-count').textContent = `${list.length} online`;
         if (!list.length) {

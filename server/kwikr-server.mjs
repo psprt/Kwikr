@@ -210,7 +210,7 @@ const server = http.createServer((req, res) => {
       ok: true,
       protocol: 'KTP/1',
       edge: false,
-      version: '3.6.0',
+      version: '3.6.1',
       capabilities: { tcp: true, proxy: true, lanTcp: true }
     }));
     return;
@@ -469,9 +469,9 @@ server.on('upgrade', (req, socket) => {
         const peers = [];
         for (const other of Array.from(room.values())) {
           if (other.id === peerId || !other.ready) continue;
-          const sameDevice = peer.deviceId && other.deviceId && other.deviceId === peer.deviceId;
-          const isStale = now - (other.lastSeen || 0) > 180000;
-          if (sameDevice || isStale) {
+          const sameInstance = peer.deviceId && other.deviceId && other.deviceId === peer.deviceId && other.name === peer.name;
+          const isStale = now - (other.lastSeen || 0) > 300000;
+          if (sameInstance || isStale) {
             other.ready = false;
             room.delete(other.id);
             broadcast(room, other.id, { type: 'peer-leave', id: other.id });

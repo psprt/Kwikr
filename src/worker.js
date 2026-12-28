@@ -165,13 +165,13 @@ export class KwikrRoom {
         let oAtt;
         try { oAtt = other.deserializeAttachment(); } catch (_) { continue; }
         if (!oAtt || oAtt.peerId === att.peerId || !oAtt.ready) continue;
-        const sameDevice = att.deviceId && oAtt.deviceId && oAtt.deviceId === att.deviceId;
-        const isStale = now - (oAtt.lastSeen || oAtt.joinedAt || 0) > 180000;
-        if (sameDevice || isStale) {
+        const sameInstance = att.deviceId && oAtt.deviceId && oAtt.deviceId === att.deviceId && oAtt.name === att.name;
+        const isStale = now - (oAtt.lastSeen || oAtt.joinedAt || 0) > 300000;
+        if (sameInstance || isStale) {
           oAtt.ready = false;
           try { other.serializeAttachment(oAtt); } catch (_) {}
           this._broadcast(oAtt.peerId, { type: 'peer-leave', id: oAtt.peerId });
-          try { other.close(1000, 'replaced'); } catch (_) {}
+          try { other.close(sameInstance ? 4009 : 4008, sameInstance ? 'replaced' : 'stale'); } catch (_) {}
           continue;
         }
         peers.push(this._publicPeer(oAtt));
@@ -242,7 +242,7 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === '/api/health') {
-      return jsonResponse({ ok: true, protocol: 'KTP/1', edge: true, version: '3.6.0' });
+      return jsonResponse({ ok: true, protocol: 'KTP/1', edge: true, version: '3.6.1' });
     }
 
     if (url.pathname === '/ws') {

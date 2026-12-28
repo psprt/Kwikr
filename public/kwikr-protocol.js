@@ -367,6 +367,7 @@
 
       this._pongTimer = null;
       this._pongRetried = false;
+      this._connectSeq = 0;
       this._wakeLock = null;
       this._mediaWatchdog = null;
 
@@ -502,7 +503,9 @@
 
     async connect() {
       this.destroyed = false;
+      const seq = ++this._connectSeq;
       await this.initCrypto();
+      if (this.destroyed || seq !== this._connectSeq) return;
       this._cleanupSocket(this._hasActiveMediaSessions());
 
       const wsUrl = this._buildWsUrl();
@@ -554,7 +557,7 @@
         await this._handleJson(msg);
       });
 
-      ws.addEventListener('close', () => {
+      ws.addEventListener('close', (ev) => {
         if (this.ws !== ws) return;
         this.connected = false;
         this.diag.wsState = 'closed';
@@ -566,7 +569,17 @@
           if (this.voiceSession) this._scheduleSessionGrace('voice', this.voiceSession);
         }
         this._emit('status', { state: 'disconnected' });
-        if (!this.destroyed) this._scheduleReconnect();
+        if (!this.destroyed) {
+          if (ev && (ev.code === 4009 || ev.reason === 'replaced')) {
+            this.opts.deviceId = (crypto.randomUUID
+              ? crypto.randomUUID().replace(/-/g, '')
+              : (Math.random().toString(36).slice(2) + Date.now().toString(36) + Math.random().toString(36).slice(2))
+            ).slice(0, 16);
+            this._scheduleReconnect(2500);
+          } else {
+            this._scheduleReconnect();
+          }
+        }
       });
 
       ws.addEventListener('error', () => {
@@ -604,6 +617,7 @@
 
     ensureAlive() {
       if (this.destroyed) return;
+      if (this.ws && this.ws.readyState === WebSocket.CONNECTING) return;
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
         this.reconnectAttempt = 0;
         this.connect();
@@ -654,9 +668,10 @@
       return peer;
     }
 
-    _scheduleReconnect() {
+    _scheduleReconnect(minDelayMs = 0) {
       clearTimeout(this.reconnectTimer);
-      const delay = Math.min(8000, 1000 * Math.pow(1.5, this.reconnectAttempt++));
+      const jitter = Math.floor(Math.random() * 500);
+      const delay = Math.min(8000, Math.max(minDelayMs, 1000 * Math.pow(1.5, this.reconnectAttempt++))) + jitter;
       this.reconnectTimer = setTimeout(() => {
         if (!this.destroyed) this.connect();
       }, delay);
@@ -730,11 +745,11 @@
 
     async _registerPeer(raw) {
       if (!raw || !raw.id || raw.id === this.selfId) return;
-      if (raw.deviceId && this.opts.deviceId && raw.deviceId === this.opts.deviceId) return;
-      // Deduplicate any stale socket belonging to the same deviceId
+      if (raw.deviceId && this.opts.deviceId && raw.deviceId === this.opts.deviceId && raw.name === this.opts.name) return;
+      // Deduplicate any stale socket belonging to the same instance (deviceId + name)
       if (raw.deviceId) {
         for (const [oldId, oldPeer] of Array.from(this.peers.entries())) {
-          if (oldId !== raw.id && oldPeer.deviceId === raw.deviceId) {
+          if (oldId !== raw.id && oldPeer.deviceId === raw.deviceId && oldPeer.name === raw.name) {
             this._teardownPeer(oldPeer, true);
             this.peers.delete(oldId);
             this._emit('peer-leave', { id: oldId });
