@@ -20,13 +20,20 @@
   const FRAME_CHUNK = 0x01;
   const FRAME_VIDEO = 0x02;
   const FRAME_AUDIO = 0x03;
+  const FRAME_POINTER = 0x04;
+  const FRAME_CTRL = 0x05;
   const FLAG_FIRST = 0x01;
   const FLAG_LAST = 0x02;
   const HEADER_LEN = 28;       // [magic(1), ver(1), type(1), flags(1), txId(8), chunkIdx(4), iv(12)]
-  // 48KB payload + 44B KTP/1 header+GCM tag = 49196B (safely under Safari/iPadOS/Firefox 64KB SCTP maxMessageSize!)
-  const CHUNK_SIZE = 48 * 1024;
+  // Dynamic chunk negotiation: 48KB safe under Safari/iPadOS/Firefox 64KB SCTP; 128KB fast over WSS or large-SCTP Chromium
+  const SAFE_CHUNK_SIZE = 48 * 1024;
+  const FAST_CHUNK_SIZE = 128 * 1024;
+  const CHUNK_SIZE = SAFE_CHUNK_SIZE;
+  const MIN_WINDOW = 16;
+  const MAX_WINDOW = 96;
   const WINDOW_SIZE = 48;
-  const TX_BATCH = 4;
+  const TX_BATCH = 6;
+  const RX_PARALLEL_MAX = 6;
   const P2P_TIMEOUT_MS = 4000;
   const MEDIA_P2P_TIMEOUT_MS = 7000;
   const VOICE_P2P_TIMEOUT_MS = 4000;
@@ -307,8 +314,59 @@
     return JSON.parse(dec.decode(plain));
   }
 
+  // NIST SP 800-38D deterministic 96-bit counter nonce: 32-bit random salt || 64-bit monotonic counter
+  const IV_SALT_BYTES = new Uint8Array(4);
+  crypto.getRandomValues(IV_SALT_BYTES);
+  let _ivHi = 0;
+  let _ivLo = 0;
+  function writeCounterIv(header, offset) {
+    _ivLo = (_ivLo + 1) >>> 0;
+    if (_ivLo === 0) _ivHi = (_ivHi + 1) >>> 0;
+    header.set(IV_SALT_BYTES, offset);
+    const dv = new DataView(header.buffer, header.byteOffset, header.byteLength);
+    dv.setUint32(offset + 4, _ivHi, false);
+    dv.setUint32(offset + 8, _ivLo, false);
+  }
+
+  function encodePointerBatch(points) {
+    const list = Array.isArray(points) ? points.slice(0, 12) : [];
+    const buf = new Uint8Array(1 + list.length * 5);
+    buf[0] = list.length;
+    const dv = new DataView(buf.buffer);
+    let off = 1;
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i] || {};
+      const ph = p.phase === 'down' ? 1 : (p.phase === 'up' ? 2 : 0);
+      const x = Math.max(0, Math.min(1, Number(p.x) || 0));
+      const y = Math.max(0, Math.min(1, Number(p.y) || 0));
+      buf[off] = ph;
+      dv.setUint16(off + 1, Math.round(x * 65535), false);
+      dv.setUint16(off + 3, Math.round(y * 65535), false);
+      off += 5;
+    }
+    return buf;
+  }
+
+  function decodePointerBatch(u8) {
+    if (!u8 || u8.byteLength < 1) return [];
+    const count = Math.min(u8[0], Math.floor((u8.byteLength - 1) / 5));
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    const out = [];
+    let off = 1;
+    for (let i = 0; i < count; i++) {
+      const ph = u8[off];
+      out.push({
+        phase: ph === 1 ? 'down' : (ph === 2 ? 'up' : 'move'),
+        x: dv.getUint16(off + 1, false) / 65535,
+        y: dv.getUint16(off + 3, false) / 65535
+      });
+      off += 5;
+    }
+    return out;
+  }
+
   async function encryptKtpFrame(aesKey, frameType, txId, chunkIndex, flags, plainU8) {
-    // Write IV directly inside header[16..28] to avoid extra allocation & copy per frame
+    // Counter nonce written directly into header[16..28] — zero per-frame RNG syscall
     const header = new Uint8Array(HEADER_LEN);
     header[0] = KTP_MAGIC;
     header[1] = KTP_VERSION;
@@ -316,8 +374,8 @@
     header[3] = flags;
     header.set(txIdToBytes(txId), 4);
     new DataView(header.buffer).setUint32(12, chunkIndex, false);
+    writeCounterIv(header, 16);
     const iv = header.subarray(16, 28);
-    crypto.getRandomValues(iv);
     const ct = new Uint8Array(
       await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: header }, aesKey, plainU8)
     );
@@ -337,6 +395,14 @@
 
   function encryptAudioFrame(aesKey, sessionId, seq, flags, payloadU8) {
     return encryptKtpFrame(aesKey, FRAME_AUDIO, sessionId, seq, flags, payloadU8);
+  }
+
+  function encryptPointerFrame(aesKey, sessionId, seq, payloadU8) {
+    return encryptKtpFrame(aesKey, FRAME_POINTER, sessionId, seq, 0, payloadU8);
+  }
+
+  function encryptCtrlFrame(aesKey, txId, seq, payloadU8) {
+    return encryptKtpFrame(aesKey, FRAME_CTRL, txId, seq, 0, payloadU8);
   }
 
   async function decryptChunkFrame(aesKey, frameU8) {
@@ -380,6 +446,14 @@
       this._nackSent = new Map();
       this._wakeLock = null;
       this._mediaWatchdog = null;
+      this._viewerInPip = false;
+      this._orientCleanup = null;
+      this._ptrSeq = 0;
+      this._ctrlSeq = 0;
+      this._autoAcceptShareFrom = null;
+      this.pendingTakeover = null;
+      this.roomPresenter = null;
+      this.roomCalls = new Map(); // callId -> { sessionId, hostId, hostName, count, hasVideo, memberIds, ts }
 
       this.listeners = new Map();
       this.ws = null;
@@ -620,7 +694,9 @@
       for (const peer of this.peers.values()) this._teardownPeer(peer, preserveSessions);
       this.peers.clear();
       this.peerDrives.clear();
+      this.roomCalls.clear();
       if (!preserveSessions) {
+        this.roomPresenter = null;
         this._cleanupOutgoingShare('disconnect', false);
         this._cleanupIncomingShare('disconnect', false);
         this._cleanupVoice('disconnect', false);
@@ -922,6 +998,13 @@
         this._emit('peer-update', this._peerPublic(peer));
         if (this.sharedDrive) this._announceDriveToPeer(peer);
         this._tryRebindSessions(peer);
+        // Announce active room screen share & group call to newly ready peers (late joiners)
+        if (this.outgoingShare && !this.outgoingShare.stopped && this.outgoingShare.scope === 'room') {
+          this._announceShareToPeer(peer, true);
+        }
+        if (this.voiceSession && this.voiceSession.status !== 'invited') {
+          this._announceCallToPeer(peer, true);
+        }
       } catch (e) {
         console.warn('[kwikr] ECDH derive failed', e);
       }
@@ -1010,30 +1093,72 @@
         try { peer.pc.close(); } catch (_) {}
         peer.pc = null;
       }
+      if (peer.p2pPingTimer) {
+        clearInterval(peer.p2pPingTimer);
+        peer.p2pPingTimer = null;
+      }
+    }
+
+    _startP2PPing(peer) {
+      if (!peer || peer.p2pPingTimer) return;
+      const sendPing = async () => {
+        if (this.destroyed || !peer.aesKey || peer.route !== 'p2p') return;
+        const buf = new Uint8Array(9);
+        buf[0] = 0x01; // ping
+        new DataView(buf.buffer).setFloat64(1, performance.now(), false);
+        try {
+          const frame = await encryptCtrlFrame(peer.aesKey, '0000000000000000', this._ctrlSeq = (this._ctrlSeq + 1) >>> 0, buf);
+          this._sendFastBinary(peer, frame);
+        } catch (_) {}
+      };
+      sendPing();
+      peer.p2pPingTimer = setInterval(sendPing, 6000);
     }
 
     _teardownPeer(peer, preserveSessions = false) {
       this._teardownP2P(peer);
       this.peerDrives.delete(peer.id);
+      if (this.roomPresenter && this.roomPresenter.peerId === peer.id && !preserveSessions) {
+        this.roomPresenter = null;
+        this._emit('room-presenter', null);
+      }
+      let callsChanged = false;
+      for (const [cid, info] of Array.from(this.roomCalls.entries())) {
+        if (info.hostId === peer.id || (Array.isArray(info.memberIds) && info.memberIds.includes(peer.id))) {
+          if (Array.isArray(info.memberIds)) {
+            info.memberIds = info.memberIds.filter((id) => id !== peer.id);
+            info.count = Math.max(info.memberIds.length, 0);
+          }
+          if (info.count <= 0 || info.hostId === peer.id) {
+            this.roomCalls.delete(cid);
+          }
+          callsChanged = true;
+        }
+      }
+      if (callsChanged) this._emit('room-calls', Array.from(this.roomCalls.values()));
       if (preserveSessions) {
-        if (this.outgoingShare && this.outgoingShare.peerId === peer.id) {
+        if (this.outgoingShare && this.outgoingShare.viewers && this.outgoingShare.viewers.has(peer.id)) {
+          this._scheduleSessionGrace('media-out', this.outgoingShare);
+        } else if (this.outgoingShare && this.outgoingShare.peerId === peer.id) {
           this._scheduleSessionGrace('media-out', this.outgoingShare);
         }
         if (this.incomingShare && this.incomingShare.peerId === peer.id) {
           this._scheduleSessionGrace('media-in', this.incomingShare);
         }
-        if (this.voiceSession && this.voiceSession.peerId === peer.id) {
+        if (this.voiceSession && this.voiceSession.participants && this.voiceSession.participants.has(peer.id)) {
           this._scheduleSessionGrace('voice', this.voiceSession);
         }
       } else {
-        if (this.outgoingShare && this.outgoingShare.peerId === peer.id) {
+        if (this.outgoingShare && this.outgoingShare.viewers && this.outgoingShare.viewers.has(peer.id)) {
+          this._removeShareViewer(this.outgoingShare, peer.id, 'peer-leave', false);
+        } else if (this.outgoingShare && this.outgoingShare.peerId === peer.id) {
           this._cleanupOutgoingShare('peer-leave', false);
         }
         if (this.incomingShare && this.incomingShare.peerId === peer.id) {
           this._cleanupIncomingShare('peer-leave', false);
         }
-        if (this.voiceSession && this.voiceSession.peerId === peer.id) {
-          this._cleanupVoice('peer-leave', false);
+        if (this.voiceSession && this.voiceSession.participants && this.voiceSession.participants.has(peer.id)) {
+          this._removeCallParticipant(peer.id, 'peer-leave', false);
         }
       }
     }
@@ -1098,6 +1223,7 @@
             }
           } catch (_) {}
           this._emit('peer-update', this._peerPublic(peer));
+          this._startP2PPing(peer);
         });
         dc.addEventListener('close', () => {
           if (peer.dc === dc) peer.dc = null;
@@ -1340,8 +1466,34 @@
       });
     }
 
+    _negotiateChunkSize(peer) {
+      if (!peer) return SAFE_CHUNK_SIZE;
+      if (this.opts.transportMode === 'relay' || peer.route !== 'p2p') return FAST_CHUNK_SIZE;
+      const sctpMax = peer.pc && peer.pc.sctp && peer.pc.sctp.maxMessageSize ? peer.pc.sctp.maxMessageSize : 0;
+      if (sctpMax >= 200 * 1024) return FAST_CHUNK_SIZE;
+      return SAFE_CHUNK_SIZE;
+    }
+
+    _sendFastBinary(peer, frameU8) {
+      // Tier 0 Priority QoS: audio, laser pointer batches, and direct RTT probes NEVER wait behind bulk transfers
+      if (this.opts.transportMode !== 'relay') {
+        const sctpMax = (peer.pc && peer.pc.sctp && peer.pc.sctp.maxMessageSize) ? peer.pc.sctp.maxMessageSize - 64 : 64000;
+        if (frameU8.byteLength <= Math.max(16384, sctpMax)) {
+          const mdc = peer.mediaDc && peer.mediaDc.readyState === 'open' ? peer.mediaDc : null;
+          if (mdc) {
+            try { mdc.send(frameU8); return true; } catch (_) {}
+          }
+          const dc = peer.dc && peer.dc.readyState === 'open' ? peer.dc : null;
+          if (dc && dc.bufferedAmount < 512 * 1024) {
+            try { dc.send(frameU8); return true; } catch (_) {}
+          }
+        }
+      }
+      return this._sendWsBinary(peer.id, frameU8);
+    }
+
     _sendMediaBinary(peer, frameU8) {
-      // KTP/1 Fast Lane: send real-time audio/video directly over P2P DataChannel when within SCTP maxMessageSize
+      // Tier 1 QoS: real-time video over P2P unreliable DataChannel when within SCTP maxMessageSize
       if (this.opts.transportMode !== 'relay') {
         const sctpMax = (peer.pc && peer.pc.sctp && peer.pc.sctp.maxMessageSize) ? peer.pc.sctp.maxMessageSize - 64 : 64000;
         if (frameU8.byteLength <= Math.max(16384, sctpMax)) {
@@ -1359,8 +1511,12 @@
     }
 
     async _sendChunkBinary(peer, tx, frameU8) {
+      // Tier 2 QoS: yield bandwidth cleanly whenever a call or screen share is active
+      const realtimeActive = !!(this.voiceSession || this.outgoingShare || this.incomingShare);
+      const dcLimit = realtimeActive ? 512 * 1024 : DC_HIGH_WATER;
+      const wsLimit = realtimeActive ? 256 * 1024 : WS_HIGH_WATER;
       if (this.opts.transportMode !== 'relay' && peer.dc && peer.dc.readyState === 'open') {
-        while (peer.dc.bufferedAmount > DC_HIGH_WATER && !tx.cancelled) {
+        while (peer.dc.bufferedAmount > dcLimit && !tx.cancelled) {
           await this._waitDcDrain(peer.dc, tx);
         }
         try {
@@ -1369,8 +1525,8 @@
         } catch (_) {}
       }
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        while (this.ws.bufferedAmount > WS_HIGH_WATER && !tx.cancelled) {
-          await new Promise((r) => setTimeout(r, 10));
+        while (this.ws.bufferedAmount > wsLimit && !tx.cancelled) {
+          await new Promise((r) => setTimeout(r, realtimeActive ? 20 : 10));
         }
         this.ws.send(wrapRelayEnvelope(peer.id, frameU8));
         return 'relay';
@@ -1414,6 +1570,7 @@
       const txIds = [];
       for (const file of list) {
         const txId = newTxId();
+        const chunkSize = this._negotiateChunkSize(peer);
         const tx = {
           txId,
           peerId,
@@ -1424,7 +1581,9 @@
           size: file.size,
           mime: file.type || extraMeta.mime || 'application/octet-stream',
           route: peer.route === 'p2p' ? 'p2p' : 'relay',
-          totalChunks: Math.max(1, Math.ceil(file.size / CHUNK_SIZE)),
+          chunkSize,
+          cwnd: 32,
+          totalChunks: Math.max(1, Math.ceil(file.size / chunkSize)),
           acked: 0,
           sentBytes: 0,
           resumedFrom: 0,
@@ -1442,6 +1601,7 @@
           name: tx.name,
           size: tx.size,
           mime: tx.mime,
+          chunkSize: tx.chunkSize,
           totalChunks: tx.totalChunks,
           isClipboard: tx.isClipboard,
           isFolder: tx.isFolder,
@@ -1551,29 +1711,45 @@
       // Always honor plaintext stop/reject even if ECDH aesKey isn't ready yet
       if (kind === 'ktp-voice-stop') {
         if (this.voiceSession && this.voiceSession.sessionId === payload.sessionId) {
-          this._cleanupVoice(payload.reason || 'remote-stop', false);
+          this._removeCallParticipant(peer.id, payload.reason || 'remote-stop', false);
         }
         return;
       }
       if (kind === 'ktp-voice-reject') {
         if (this.voiceSession && this.voiceSession.sessionId === payload.sessionId) {
-          this._cleanupVoice(payload.reason || 'rejected', false);
+          this._removeCallParticipant(peer.id, payload.reason || 'rejected', false);
         }
         return;
       }
       if (kind === 'ktp-media-stop') {
         if (this.outgoingShare && this.outgoingShare.sessionId === payload.sessionId) {
-          this._cleanupOutgoingShare(payload.reason || 'remote-stop', false);
+          if (this.outgoingShare.viewers && this.outgoingShare.viewers.has(peer.id)) {
+            this._removeShareViewer(this.outgoingShare, peer.id, payload.reason || 'remote-stop', false);
+          } else {
+            this._cleanupOutgoingShare(payload.reason || 'remote-stop', false);
+          }
         }
         if (this.incomingShare && this.incomingShare.sessionId === payload.sessionId) {
-          this._cleanupIncomingShare(payload.reason || 'remote-stop', false);
+          if (payload.reason === 'handover' && payload.nextPresenterId) {
+            this._autoAcceptShareFrom = { peerId: payload.nextPresenterId, until: Date.now() + 12000 };
+            this._cleanupIncomingShare('handover', false, {
+              nextPresenterId: payload.nextPresenterId,
+              nextPresenterName: payload.nextPresenterName || ''
+            });
+          } else {
+            this._cleanupIncomingShare(payload.reason || 'remote-stop', false);
+          }
         }
         return;
       }
       if (kind === 'ktp-media-reject') {
         const share = this.outgoingShare;
         if (share && share.sessionId === payload.sessionId) {
-          this._cleanupOutgoingShare(payload.reason || 'rejected', false);
+          if (share.viewers && share.viewers.has(peer.id)) {
+            this._removeShareViewer(share, peer.id, payload.reason || 'rejected', false);
+          } else {
+            this._cleanupOutgoingShare(payload.reason || 'rejected', false);
+          }
         }
         return;
       }
@@ -1685,7 +1861,53 @@
         return;
       }
 
-      /* KTP/1 Voice / Intercom signaling */
+      /* KTP/1 Voice / Video Multi-Party Call Mesh signaling */
+      if (kind === 'ktp-call-announce') {
+        try {
+          const info = await decryptJson(peer.aesKey, payload.cipher);
+          if (!info || !info.sessionId) return;
+          if (info.active) {
+            this.roomCalls.set(info.sessionId, {
+              sessionId: info.sessionId,
+              hostId: info.hostId || peer.id,
+              hostName: info.hostName || peer.name,
+              count: Number(info.count || 1),
+              hasVideo: !!info.hasVideo,
+              memberIds: Array.isArray(info.memberIds) ? info.memberIds : [peer.id],
+              ts: Date.now()
+            });
+          } else {
+            this.roomCalls.delete(info.sessionId);
+          }
+          this._emit('room-calls', Array.from(this.roomCalls.values()));
+        } catch (_) {}
+        return;
+      }
+      if (kind === 'ktp-call-join') {
+        try {
+          const req = await decryptJson(peer.aesKey, payload.cipher);
+          const v = this.voiceSession;
+          if (!v || !req || req.sessionId !== v.sessionId) return;
+          const cp = this._ensureCallParticipant(v, peer, 'in');
+          cp.remoteVideoEnabled = !!req.video;
+          cp.remoteAllowControl = !!req.allowRemoteControl;
+          cp.status = 'connecting';
+          this._syncVoicePrimary(v);
+          this._broadcastCallAnnounce(v, true);
+          this._emit('voice-peer-joined', { sessionId: v.sessionId, peerId: peer.id, peerName: peer.name });
+          this._emit('voice-state', this._voiceSummary());
+          if (this.selfId && this.selfId < peer.id) {
+            await this._beginCallPeerLeg(peer, v, cp);
+          } else if (this.opts.transportMode === 'relay' || !this.diag.p2pSupported) {
+            cp.route = 'relay';
+            cp.status = 'live';
+            this._startVoiceRelayPump(peer, v);
+            if (v.videoEnabled) this._startVoiceVideoRelayPump(peer, v);
+            this._emit('voice-state', this._voiceSummary());
+          }
+        } catch (_) {}
+        return;
+      }
       if (kind === 'ktp-voice-invite') {
         try {
           const meta = await decryptJson(peer.aesKey, payload.cipher);
@@ -1695,50 +1917,32 @@
             this._emit('voice-busy-declined', { peerId: peer.id, peerName: peer.name });
             return;
           }
-          this.voiceSession = {
-            sessionId: meta.sessionId,
-            peerId: peer.id,
-            peerDeviceId: peer.deviceId || '',
-            peerName: peer.name,
-            peerSas: peer.sas,
-            direction: 'in',
-            status: 'invited',
-            route: 'probing',
+          if (this.voiceSession && this.voiceSession.sessionId === meta.sessionId) {
+            const cp = this._ensureCallParticipant(this.voiceSession, peer, 'in');
+            cp.remoteVideoEnabled = !!meta.video;
+            cp.remoteMuted = !!meta.ptt;
+            cp.remoteAllowControl = !!meta.allowRemoteControl;
+            this._syncVoicePrimary(this.voiceSession);
+            this._emit('voice-state', this._voiceSummary());
+            return;
+          }
+          const v = this._createVoiceSessionObj(meta.sessionId, {
+            hostId: meta.hostId || peer.id,
             ptt: !!meta.ptt,
             muted: false,
             videoEnabled: false,
-            remoteVideoEnabled: !!meta.video,
-            remoteMuted: !!meta.ptt,
-            remoteAllowControl: !!meta.allowRemoteControl,
-            allowRemoteControl: !!this.opts.allowRemoteAvControl,
-            facingMode: 'user',
-            voicePc: null,
-            localStream: null,
-            rawVideoStream: null,
-            localVideoTrack: null,
-            videoSender: null,
-            remoteStream: null,
-            remoteVideoStream: null,
-            fallbackTimer: null,
-            disconnectTimer: null,
-            iceRestartTimer: null,
-            iceRestartAttempt: 0,
-            graceTimer: null,
-            relayCtx: null,
-            relaySource: null,
-            relayProc: null,
-            relayGain: null,
-            videoRelayTimer: null,
-            videoRelayVideo: null,
-            videoRelayCanvas: null,
-            videoRelayCtx: null,
-            videoRelayBusy: false,
-            videoSeq: 0,
-            makingOffer: false,
-            ignoreOffer: false,
-            seq: 0,
-            pendingIce: []
-          };
+            status: 'invited',
+            direction: 'in',
+            isGroup: !!meta.isGroup,
+            memberIds: Array.isArray(meta.memberIds) ? meta.memberIds : [peer.id]
+          });
+          const cp = this._ensureCallParticipant(v, peer, 'in');
+          cp.remoteVideoEnabled = !!meta.video;
+          cp.remoteMuted = !!meta.ptt;
+          cp.remoteAllowControl = !!meta.allowRemoteControl;
+          cp.status = 'invited';
+          this.voiceSession = v;
+          this._syncVoicePrimary(v);
           if (this.opts.autoAcceptInSpace && this.roomType === 'space') {
             this.acceptVoice(peer.id).catch(() => {});
           } else {
@@ -1749,27 +1953,21 @@
       }
       if (kind === 'ktp-voice-accept') {
         const v = this.voiceSession;
-        const peerMatch = v && (v.peerId === peer.id || (peer.deviceId && v.peerDeviceId === peer.deviceId));
-        if (!v || v.sessionId !== payload.sessionId || !peerMatch) return;
-        v.peerId = peer.id;
-        v.peerName = peer.name;
-        v.peerSas = peer.sas;
-        if (typeof payload.video === 'boolean') v.remoteVideoEnabled = payload.video;
-        if (typeof payload.allowRemoteControl === 'boolean') v.remoteAllowControl = payload.allowRemoteControl;
+        if (!v || v.sessionId !== payload.sessionId) return;
+        const cp = this._ensureCallParticipant(v, peer, 'out');
+        cp.peerId = peer.id;
+        cp.peerName = peer.name;
+        cp.peerSas = peer.sas;
+        if (typeof payload.video === 'boolean') cp.remoteVideoEnabled = payload.video;
+        if (typeof payload.allowRemoteControl === 'boolean') cp.remoteAllowControl = payload.allowRemoteControl;
         this._clearSessionGrace(v);
         v.status = 'connecting';
+        cp.status = 'connecting';
+        this._syncVoicePrimary(v);
+        this._broadcastCallAnnounce(v, true);
+        this._emit('voice-peer-joined', { sessionId: v.sessionId, peerId: peer.id, peerName: peer.name });
         this._emit('voice-state', this._voiceSummary());
-        await this._beginOutgoingVoice(peer, v);
-        return;
-      }
-      if (kind === 'ktp-voice-reject') {
-        if (!this.voiceSession || this.voiceSession.sessionId !== payload.sessionId) return;
-        this._cleanupVoice('rejected', false);
-        return;
-      }
-      if (kind === 'ktp-voice-stop') {
-        if (!this.voiceSession || this.voiceSession.sessionId !== payload.sessionId) return;
-        this._cleanupVoice(payload.reason || 'remote-stop', false);
+        await this._beginCallPeerLeg(peer, v, cp);
         return;
       }
       if (kind === 'ktp-voice-sdp') {
@@ -1786,17 +1984,20 @@
           this._sendThrottledNack(peer.id, 'ktp-voice-stop', payload?.sessionId);
           return;
         }
+        const cp = this._ensureCallParticipant(v, peer, 'in');
         if (payload.route === 'relay') {
-          v.route = 'relay';
+          cp.route = 'relay';
+          cp.status = 'live';
           v.status = 'live';
           this._startVoiceRelayPump(peer, v);
           if (v.videoEnabled) this._startVoiceVideoRelayPump(peer, v);
+          this._syncVoicePrimary(v);
           this._emit('voice-state', this._voiceSummary());
         } else if (payload.route === 'webrtc') {
-          v.route = 'webrtc';
+          cp.route = 'webrtc';
+          cp.status = 'live';
           v.status = 'live';
-          this._stopVoiceRelayPump(v);
-          this._stopVoiceVideoRelayPump(v);
+          this._syncVoicePrimary(v);
           this._emit('voice-state', this._voiceSummary());
         }
         return;
@@ -1810,9 +2011,11 @@
             if (st?.sessionId) this._sendThrottledNack(peer.id, 'ktp-voice-stop', st.sessionId);
             return;
           }
-          if (typeof st.muted === 'boolean') v.remoteMuted = st.muted;
-          if (typeof st.videoEnabled === 'boolean') v.remoteVideoEnabled = st.videoEnabled;
-          if (typeof st.allowRemoteControl === 'boolean') v.remoteAllowControl = st.allowRemoteControl;
+          const cp = this._ensureCallParticipant(v, peer, 'in');
+          if (typeof st.muted === 'boolean') cp.remoteMuted = st.muted;
+          if (typeof st.videoEnabled === 'boolean') cp.remoteVideoEnabled = st.videoEnabled;
+          if (typeof st.allowRemoteControl === 'boolean') cp.remoteAllowControl = st.allowRemoteControl;
+          this._syncVoicePrimary(v);
           this._emit('voice-state', this._voiceSummary());
         } catch (_) {}
         return;
@@ -1848,14 +2051,17 @@
           this._sendThrottledNack(peer.id, 'ktp-voice-stop', payload?.sessionId);
           return;
         }
-        v.peerId = peer.id;
-        v.peerDeviceId = peer.deviceId || v.peerDeviceId;
+        const cp = this._ensureCallParticipant(v, peer, 'in');
+        cp.peerId = peer.id;
+        cp.peerDeviceId = peer.deviceId || cp.peerDeviceId;
         this._clearSessionGrace(v);
         v.status = 'live';
-        if (payload.route === 'relay' || v.route === 'relay') {
-          v.route = 'relay';
+        cp.status = 'live';
+        if (payload.route === 'relay' || cp.route === 'relay') {
+          cp.route = 'relay';
           this._startVoiceRelayPump(peer, v);
         }
+        this._syncVoicePrimary(v);
         this._emit('voice-state', this._voiceSummary());
         return;
       }
@@ -1866,6 +2072,7 @@
         const name = meta.name || 'file';
         const size = Number(meta.size || 0);
         const totalChunks = Number(meta.totalChunks || 1);
+        const chunkSize = Number(meta.chunkSize || SAFE_CHUNK_SIZE);
         const fp = this._txFingerprint(peer.id, name, size, totalChunks);
         const prev = this.resumableIncoming.get(fp);
 
@@ -1894,12 +2101,14 @@
           name,
           size,
           mime: meta.mime || 'application/octet-stream',
+          chunkSize,
           totalChunks,
           route: peer.route === 'p2p' ? 'p2p' : 'relay',
           recvBytes,
           expectedIdx,
           resumedFrom,
           parts,
+          reorderBuf: new Map(),
           hasher,
           status: 'pending',
           startedAt: Date.now(),
@@ -1946,7 +2155,20 @@
       if (kind === 'ktp-ack') {
         const tx = this.outgoing.get(payload.txId);
         if (!tx) return;
+        const prevAck = tx.acked;
         tx.acked = Math.max(tx.acked, Number(payload.nextIdx || 0));
+        // AIMD congestion window adaptation
+        if (tx.acked > prevAck) {
+          const effRtt = peer.p2pRttMs || this.rttMs || 40;
+          const sockBuf = peer.route === 'p2p'
+            ? (peer.dc ? peer.dc.bufferedAmount : 0)
+            : (this.ws ? this.ws.bufferedAmount : 0);
+          if (effRtt > 220 || sockBuf > 1024 * 1024) {
+            tx.cwnd = Math.max(MIN_WINDOW, Math.floor((tx.cwnd || 32) * 0.65));
+          } else if (effRtt < 95 && sockBuf < 512 * 1024) {
+            tx.cwnd = Math.min(MAX_WINDOW, (tx.cwnd || 32) + 4);
+          }
+        }
         if (tx._ackWait) { const fn = tx._ackWait; tx._ackWait = null; fn(); }
         return;
       }
@@ -1992,16 +2214,121 @@
         return;
       }
 
-      /* KTP/1 Media signaling */
+      /* KTP/1 Media signaling (multi-viewer + auto-orient + takeover) */
+      if (kind === 'ktp-media-announce') {
+        try {
+          const info = await decryptJson(peer.aesKey, payload.cipher);
+          if (!info || !info.sessionId) return;
+          if (info.active) {
+            this.roomPresenter = {
+              peerId: peer.id,
+              deviceId: peer.deviceId || '',
+              peerName: info.peerName || peer.name,
+              sessionId: info.sessionId,
+              source: info.source === 'camera' ? 'camera' : 'screen',
+              mode: info.mode === 'assist' ? 'assist' : 'cast'
+            };
+          } else if (this.roomPresenter && (this.roomPresenter.sessionId === info.sessionId || this.roomPresenter.peerId === peer.id)) {
+            this.roomPresenter = null;
+          }
+          this._emit('room-presenter', this.roomPresenter);
+        } catch (_) {}
+        return;
+      }
+
+      if (kind === 'ktp-media-watch-req') {
+        const share = this.outgoingShare;
+        if (!share || share.stopped || share.sessionId !== payload?.sessionId) return;
+        const vc = this._ensureShareViewer(share, peer);
+        vc.status = 'connecting';
+        const cipher = await encryptJson(peer.aesKey, {
+          sessionId: share.sessionId,
+          source: share.source,
+          mode: share.mode,
+          audio: share.audio,
+          quality: share.qualityKey,
+          orient: share.orient || this._getLocalOrientation(share.stream),
+          takeover: true
+        });
+        this._sendSignal(peer.id, 'ktp-media-invite', { cipher });
+        this._emit('media-out-state', this._mediaOutSummary());
+        return;
+      }
+
+      if (kind === 'ktp-media-orient') {
+        const inc = this.incomingShare;
+        if (!inc || inc.sessionId !== payload?.sessionId || !payload.orient) return;
+        inc.orient = payload.orient;
+        this._emit('media-orient', { sessionId: inc.sessionId, orient: inc.orient });
+        this._emit('media-in-state', this._mediaInSummary());
+        return;
+      }
+
+      if (kind === 'ktp-media-takeover-req') {
+        const share = this.outgoingShare;
+        if (!share || share.stopped || !payload?.cipher) return;
+        try {
+          const req = await decryptJson(peer.aesKey, payload.cipher);
+          if (!req || !req.reqId || req.sessionId !== share.sessionId) return;
+          this._emit('media-takeover-request', {
+            reqId: req.reqId,
+            sessionId: share.sessionId,
+            peerId: peer.id,
+            peerName: peer.name,
+            source: req.source === 'camera' ? 'camera' : 'screen',
+            mode: req.mode === 'assist' ? 'assist' : 'cast'
+          });
+        } catch (_) {}
+        return;
+      }
+
+      if (kind === 'ktp-media-takeover-res') {
+        const pending = this.pendingTakeover;
+        if (!pending || !payload?.reqId || pending.reqId !== payload.reqId) return;
+        clearTimeout(pending.timer);
+        this.pendingTakeover = null;
+        if (!payload.accepted) {
+          if (pending.stream) {
+            for (const tr of pending.stream.getTracks()) { try { tr.stop(); } catch (_) {} }
+          }
+          this._emit('media-takeover-denied', { peerId: peer.id, peerName: peer.name });
+          return;
+        }
+        // Takeover approved! Stop watching A silently, then immediately share our captured stream to A + all viewers
+        if (this.incomingShare) this._cleanupIncomingShare('handover-start', false);
+        const preferred = Array.from(new Set([peer.id, ...(Array.isArray(payload.viewerPeerIds) ? payload.viewerPeerIds : [])]))
+          .filter((id) => id && id !== this.selfId);
+        this.startScreenShare('all', {
+          stream: pending.stream,
+          source: pending.source,
+          mode: pending.mode,
+          audio: pending.audio,
+          quality: pending.quality,
+          facingMode: pending.facingMode,
+          takeover: true,
+          preferredPeerIds: preferred
+        }).catch(() => {});
+        return;
+      }
+
       if (kind === 'ktp-media-invite') {
         let meta;
         try { meta = await decryptJson(peer.aesKey, payload.cipher); } catch (_) { return; }
         if (!meta || !meta.sessionId) return;
+        const autoFromHandover = !!(
+          meta.takeover ||
+          (this._autoAcceptShareFrom && this._autoAcceptShareFrom.peerId === peer.id && Date.now() < this._autoAcceptShareFrom.until)
+        );
         if (this.incomingShare && this.incomingShare.sessionId !== meta.sessionId) {
-          this._sendSignal(peer.id, 'ktp-media-reject', { sessionId: meta.sessionId, reason: 'busy' });
-          this._emit('media-busy-declined', { peerId: peer.id, peerName: peer.name });
-          return;
+          if (autoFromHandover) {
+            this._cleanupIncomingShare('handover-replace', false);
+          } else {
+            this._sendSignal(peer.id, 'ktp-media-reject', { sessionId: meta.sessionId, reason: 'busy' });
+            this._emit('media-busy-declined', { peerId: peer.id, peerName: peer.name });
+            return;
+          }
         }
+        if (autoFromHandover) this._autoAcceptShareFrom = null;
         this.incomingShare = {
           sessionId: meta.sessionId,
           peerId: peer.id,
@@ -2012,6 +2339,7 @@
           mode: meta.mode === 'assist' ? 'assist' : 'cast',
           audio: !!meta.audio,
           qualityKey: SHARE_PRESETS[meta.quality] ? meta.quality : 'hd',
+          orient: meta.orient || null,
           status: 'invited',
           route: 'probing',
           stalled: false,
@@ -2034,7 +2362,7 @@
           pendingIce: []
         };
         this.pendingMediaInvite = this.incomingShare.sessionId;
-        if (this.opts.autoAcceptInSpace && this.roomType === 'space') {
+        if (autoFromHandover || (this.opts.autoAcceptInSpace && this.roomType === 'space')) {
           this.acceptScreenShare(this.incomingShare.sessionId);
         } else {
           this._emit('media-invite', this._mediaInSummary());
@@ -2044,14 +2372,16 @@
 
       if (kind === 'ktp-media-accept') {
         const share = this.outgoingShare;
-        const peerMatch = share && (share.peerId === peer.id || (peer.deviceId && share.peerDeviceId === peer.deviceId));
-        if (!share || share.sessionId !== payload.sessionId || !peerMatch) return;
-        share.peerId = peer.id;
-        share.peerName = peer.name;
+        if (!share || share.sessionId !== payload.sessionId) return;
+        const vc = this._ensureShareViewer(share, peer);
+        vc.peerId = peer.id;
+        vc.peerName = peer.name;
         this._clearSessionGrace(share);
+        vc.status = 'connecting';
         share.status = 'connecting';
+        this._syncSharePrimary(share);
         this._emit('media-out-state', this._mediaOutSummary());
-        await this._beginOutgoingMedia(peer, share);
+        await this._beginOutgoingMediaForViewer(peer, share, vc);
         return;
       }
 
@@ -2137,13 +2467,23 @@
           return;
         }
         out._forceKeyframe = true;
-        if (payload.preferRelay && out.route !== 'relay') {
-          this._stopOutMediaStats(out);
-          this._sendSignal(peer.id, 'ktp-media-mode', { sessionId: out.sessionId, route: 'relay' });
-          this._startMediaRelayPump(peer, out);
-          if (out.audio) this._startScreenAudioRelay(peer, out);
-          if (out.mediaPc && (out.mediaPc.iceConnectionState === 'disconnected' || out.mediaPc.iceConnectionState === 'failed')) {
-            this._scheduleMediaIceRestart(peer, out);
+        if (payload.preferRelay) {
+          const vc = out.viewers && out.viewers.get(peer.id);
+          if (vc && vc.route !== 'relay') {
+            vc.route = 'relay';
+            this._sendSignal(peer.id, 'ktp-media-mode', { sessionId: out.sessionId, route: 'relay' });
+            this._startMediaRelayPump(peer, out);
+            if (out.audio) this._startScreenAudioRelay(peer, out);
+            if (vc.mediaPc && (vc.mediaPc.iceConnectionState === 'disconnected' || vc.mediaPc.iceConnectionState === 'failed')) {
+              this._scheduleMediaIceRestart(peer, out, false, vc);
+            }
+            this._syncSharePrimary(out);
+            this._emit('media-out-state', this._mediaOutSummary());
+          } else if (out.route !== 'relay') {
+            this._stopOutMediaStats(out);
+            this._sendSignal(peer.id, 'ktp-media-mode', { sessionId: out.sessionId, route: 'relay' });
+            this._startMediaRelayPump(peer, out);
+            if (out.audio) this._startScreenAudioRelay(peer, out);
           }
         }
         return;
@@ -2193,7 +2533,248 @@
       }
     }
 
-    /* KTP/1 Media API & Hybrid Transport */
+    /* KTP/1 Media API & Hybrid Transport (Multi-Viewer + Auto-Orient + Takeover) */
+    setViewerInPip(active) {
+      this._viewerInPip = !!active;
+    }
+
+    _getLocalOrientation(stream) {
+      let angle = 0;
+      try {
+        if (typeof screen !== 'undefined' && screen.orientation && typeof screen.orientation.angle === 'number') {
+          angle = screen.orientation.angle;
+        } else if (typeof window !== 'undefined' && typeof window.orientation === 'number') {
+          angle = window.orientation;
+        }
+      } catch (_) {}
+      angle = ((angle % 360) + 360) % 360;
+      const vTrack = stream && stream.getVideoTracks ? stream.getVideoTracks()[0] : null;
+      const st = vTrack && typeof vTrack.getSettings === 'function' ? vTrack.getSettings() : {};
+      return {
+        angle,
+        viewportLandscape: typeof window !== 'undefined' ? window.innerWidth > window.innerHeight : true,
+        os: this.opts.os || 'Web',
+        trackW: st.width || 0,
+        trackH: st.height || 0
+      };
+    }
+
+    _detachOrientationWatcher() {
+      if (this._orientCleanup) {
+        try { this._orientCleanup(); } catch (_) {}
+        this._orientCleanup = null;
+      }
+    }
+
+    _attachOrientationWatcher(share) {
+      this._detachOrientationWatcher();
+      if (typeof window === 'undefined') return;
+      let timer = 0;
+      const pushOrient = () => {
+        if (!this.outgoingShare || this.outgoingShare !== share || share.stopped) return;
+        const next = this._getLocalOrientation(share.stream);
+        const prev = share.orient;
+        if (prev && prev.angle === next.angle && prev.viewportLandscape === next.viewportLandscape && prev.trackW === next.trackW && prev.trackH === next.trackH) {
+          return;
+        }
+        share.orient = next;
+        for (const vid of share.viewers ? share.viewers.keys() : [share.peerId]) {
+          this._sendSignal(vid, 'ktp-media-orient', { sessionId: share.sessionId, orient: next });
+        }
+      };
+      const schedule = () => {
+        clearTimeout(timer);
+        timer = setTimeout(pushOrient, 180);
+      };
+      try { window.addEventListener('orientationchange', schedule); } catch (_) {}
+      try { window.addEventListener('resize', schedule); } catch (_) {}
+      try {
+        if (typeof screen !== 'undefined' && screen.orientation && typeof screen.orientation.addEventListener === 'function') {
+          screen.orientation.addEventListener('change', schedule);
+        }
+      } catch (_) {}
+      this._orientCleanup = () => {
+        clearTimeout(timer);
+        try { window.removeEventListener('orientationchange', schedule); } catch (_) {}
+        try { window.removeEventListener('resize', schedule); } catch (_) {}
+        try {
+          if (typeof screen !== 'undefined' && screen.orientation && typeof screen.orientation.removeEventListener === 'function') {
+            screen.orientation.removeEventListener('change', schedule);
+          }
+        } catch (_) {}
+      };
+    }
+
+    _ensureShareViewer(share, peer) {
+      if (!share.viewers) share.viewers = new Map();
+      let vc = share.viewers.get(peer.id);
+      if (vc) {
+        vc.peerName = peer.name || vc.peerName;
+        vc.peerDeviceId = peer.deviceId || vc.peerDeviceId;
+        return vc;
+      }
+      vc = {
+        peerId: peer.id,
+        peerDeviceId: peer.deviceId || '',
+        peerName: peer.name || 'Device',
+        route: this.opts.transportMode === 'relay' ? 'relay' : 'probing',
+        status: 'inviting',
+        mediaPc: null,
+        fallbackTimer: null,
+        disconnectTimer: null,
+        iceRestartTimer: null,
+        iceRestartAttempt: 0,
+        pendingIce: [],
+        abrFactor: 1.0,
+        _lastPktLost: 0,
+        _lastPktSent: 0
+      };
+      share.viewers.set(peer.id, vc);
+      return vc;
+    }
+
+    _syncSharePrimary(share) {
+      if (!share || !share.viewers) return;
+      const first = share.viewers.values().next().value;
+      if (first) {
+        share.peerId = first.peerId;
+        share.peerDeviceId = first.peerDeviceId;
+        share.peerName = share.viewers.size > 1 ? `${first.peerName} +${share.viewers.size - 1}` : first.peerName;
+        const anyWebrtc = Array.from(share.viewers.values()).some((v) => v.route === 'webrtc');
+        const anyRelay = Array.from(share.viewers.values()).some((v) => v.route === 'relay');
+        share.route = anyWebrtc ? 'webrtc' : (anyRelay ? 'relay' : 'probing');
+        const anyLive = Array.from(share.viewers.values()).some((v) => v.status === 'live');
+        if (anyLive) share.status = 'live';
+        share.mediaPc = first.mediaPc || null;
+      }
+    }
+
+    async _announceShareToPeer(peer, active) {
+      if (!peer || !peer.aesKey) return;
+      const s = this.outgoingShare;
+      try {
+        const cipher = await encryptJson(peer.aesKey, active && s ? {
+          active: true,
+          sessionId: s.sessionId,
+          source: s.source,
+          mode: s.mode,
+          peerName: this.opts.name || 'Device'
+        } : {
+          active: false,
+          sessionId: s ? s.sessionId : ''
+        });
+        this._sendSignal(peer.id, 'ktp-media-announce', { cipher });
+      } catch (_) {}
+    }
+
+    _broadcastShareAnnounce(share, active) {
+      for (const peer of this.peers.values()) {
+        if (peer.aesKey) this._announceShareToPeer(peer, active);
+      }
+    }
+
+    _removeShareViewer(share, peerId, reason, notify) {
+      if (!share || !share.viewers) return;
+      const vc = share.viewers.get(peerId);
+      if (!vc) return;
+      share.viewers.delete(peerId);
+      clearTimeout(vc.fallbackTimer); vc.fallbackTimer = null;
+      clearTimeout(vc.disconnectTimer); vc.disconnectTimer = null;
+      clearTimeout(vc.iceRestartTimer); vc.iceRestartTimer = null;
+      if (vc.mediaPc) { try { vc.mediaPc.close(); } catch (_) {} vc.mediaPc = null; }
+      if (notify && this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this._sendSignal(peerId, 'ktp-media-stop', { sessionId: share.sessionId, reason });
+      }
+      if (share.viewers.size === 0 && share.scope !== 'room') {
+        this._cleanupOutgoingShare(reason || 'viewer-left', false);
+      } else {
+        this._syncSharePrimary(share);
+        const anyRelay = Array.from(share.viewers.values()).some((v) => v.route === 'relay');
+        if (!anyRelay) {
+          this._stopMediaRelayPump(share);
+          this._stopScreenAudioRelay(share);
+        }
+        this._emit('media-out-state', this._mediaOutSummary());
+      }
+    }
+
+    async watchRoomShare() {
+      const rp = this.roomPresenter;
+      if (!rp || !rp.peerId || !rp.sessionId) return;
+      const peer = await this._requireReadyPeer(rp.peerId);
+      this._autoAcceptShareFrom = { peerId: peer.id, until: Date.now() + 10000 };
+      this._sendSignal(peer.id, 'ktp-media-watch-req', { sessionId: rp.sessionId });
+    }
+
+    async requestScreenTakeover(opts = {}) {
+      const rp = this.roomPresenter;
+      const targetId = (this.incomingShare && this.incomingShare.peerId) || (rp && rp.peerId);
+      const targetSessionId = (this.incomingShare && this.incomingShare.sessionId) || (rp && rp.sessionId);
+      if (!targetId || !targetSessionId) throw new Error('No active screen share to take over');
+      const peer = await this._requireReadyPeer(targetId);
+      if (!opts.stream) throw new Error('Screen stream must be captured before takeover request');
+      if (this.pendingTakeover) {
+        clearTimeout(this.pendingTakeover.timer);
+        if (this.pendingTakeover.stream) {
+          for (const tr of this.pendingTakeover.stream.getTracks()) { try { tr.stop(); } catch (_) {} }
+        }
+      }
+      const reqId = newTxId();
+      const timer = setTimeout(() => {
+        if (this.pendingTakeover && this.pendingTakeover.reqId === reqId) {
+          const st = this.pendingTakeover.stream;
+          this.pendingTakeover = null;
+          if (st) { for (const tr of st.getTracks()) { try { tr.stop(); } catch (_) {} } }
+          this._emit('media-takeover-denied', { peerId: targetId, reason: 'timeout' });
+        }
+      }, 20000);
+      this.pendingTakeover = {
+        reqId,
+        targetId,
+        stream: opts.stream,
+        source: opts.source === 'camera' ? 'camera' : 'screen',
+        mode: opts.mode === 'assist' ? 'assist' : 'cast',
+        audio: !!opts.audio,
+        quality: opts.quality || 'hd',
+        facingMode: opts.facingMode || 'environment',
+        timer
+      };
+      const cipher = await encryptJson(peer.aesKey, {
+        reqId,
+        sessionId: targetSessionId,
+        source: this.pendingTakeover.source,
+        mode: this.pendingTakeover.mode,
+        quality: this.pendingTakeover.quality
+      });
+      this._sendSignal(peer.id, 'ktp-media-takeover-req', { cipher });
+      return { reqId };
+    }
+
+    respondScreenTakeover(reqId, accepted, requesterPeerId = '') {
+      const share = this.outgoingShare;
+      if (!share || !reqId) return;
+      const viewerIds = share.viewers ? Array.from(share.viewers.keys()) : [share.peerId];
+      const targetId = requesterPeerId || (share.viewers ? Array.from(share.viewers.keys())[0] : share.peerId);
+      if (!accepted) {
+        this._sendSignal(targetId, 'ktp-media-takeover-res', { reqId, accepted: false });
+        return;
+      }
+      const reqPeer = this.peers.get(targetId);
+      const nextName = reqPeer ? reqPeer.name : '';
+      const otherViewers = viewerIds.filter((id) => id && id !== targetId);
+      this._sendSignal(targetId, 'ktp-media-takeover-res', { reqId, accepted: true, viewerPeerIds: otherViewers });
+      for (const vid of otherViewers) {
+        this._sendSignal(vid, 'ktp-media-stop', {
+          sessionId: share.sessionId,
+          reason: 'handover',
+          nextPresenterId: targetId,
+          nextPresenterName: nextName
+        });
+      }
+      this._autoAcceptShareFrom = { peerId: targetId, until: Date.now() + 12000 };
+      this._cleanupOutgoingShare('handover', false);
+    }
+
     _mediaOutSummary() {
       const s = this.outgoingShare;
       if (!s) return null;
@@ -2201,6 +2782,8 @@
         sessionId: s.sessionId,
         peerId: s.peerId,
         peerName: s.peerName,
+        scope: s.scope || 'single',
+        viewerCount: s.viewers ? s.viewers.size : 1,
         source: s.source,
         mode: s.mode || 'cast',
         audio: !!s.audio,
@@ -2226,6 +2809,7 @@
         mode: s.mode || 'cast',
         audio: !!s.audio,
         quality: s.qualityKey || 'hd',
+        orient: s.orient || null,
         status: s.status,
         route: s.route,
         stalled: !!s.stalled,
@@ -2268,8 +2852,19 @@
       }
     }
 
-    async startScreenShare(peerId, opts = {}) {
-      const peer = await this._requireReadyPeer(peerId);
+    async startScreenShare(targetPeerId, opts = {}) {
+      const isRoom = targetPeerId === 'all' || Array.isArray(opts.preferredPeerIds);
+      let targets = [];
+      if (Array.isArray(opts.preferredPeerIds) && opts.preferredPeerIds.length) {
+        targets = opts.preferredPeerIds.map((id) => this.peers.get(id)).filter((p) => p && p.aesKey);
+      } else if (targetPeerId === 'all') {
+        targets = Array.from(this.peers.values()).filter((p) => p && p.aesKey);
+      } else {
+        const peer = await this._requireReadyPeer(targetPeerId);
+        targets = [peer];
+      }
+      if (!targets.length) throw new Error('No ready devices available');
+      const primaryPeer = targets[0];
       const source = opts.source === 'camera' ? 'camera' : 'screen';
       const mode = opts.mode === 'assist' ? 'assist' : 'cast';
       const audio = !!opts.audio;
@@ -2313,16 +2908,20 @@
         }
       } catch (_) {}
       const settings = vTrack && typeof vTrack.getSettings === 'function' ? vTrack.getSettings() : {};
+      const orient = this._getLocalOrientation(stream);
       const share = {
         sessionId,
-        peerId: peer.id,
-        peerDeviceId: peer.deviceId || '',
-        peerName: peer.name,
+        peerId: primaryPeer.id,
+        peerDeviceId: primaryPeer.deviceId || '',
+        peerName: targets.length > 1 ? `${primaryPeer.name} +${targets.length - 1}` : primaryPeer.name,
+        scope: isRoom || targets.length > 1 ? 'room' : 'single',
+        viewers: new Map(),
         source,
         mode,
         audio,
         qualityKey,
         facingMode,
+        orient,
         stream,
         status: 'inviting',
         route: this.opts.transportMode === 'relay' ? 'relay' : 'probing',
@@ -2335,6 +2934,7 @@
         _statsBusy: false,
         _lastOutFrames: 0,
         _lastOutStatsAt: 0,
+        abrFactor: 1.0,
         graceTimer: null,
         relayTimer: null,
         relayVideo: null,
@@ -2363,6 +2963,7 @@
       };
       this.outgoingShare = share;
       this._syncWakeLock();
+      this._attachOrientationWatcher(share);
 
       if (vTrack) {
         vTrack.addEventListener('ended', () => {
@@ -2372,13 +2973,26 @@
         });
       }
 
-      const cipher = await encryptJson(peer.aesKey, { sessionId, source, mode, audio, quality: qualityKey });
-      this._sendSignal(peer.id, 'ktp-media-invite', { cipher });
+      for (const p of targets) {
+        this._ensureShareViewer(share, p);
+        const cipher = await encryptJson(p.aesKey, {
+          sessionId,
+          source,
+          mode,
+          audio,
+          quality: qualityKey,
+          orient,
+          takeover: !!opts.takeover
+        });
+        this._sendSignal(p.id, 'ktp-media-invite', { cipher });
+      }
+      this._syncSharePrimary(share);
+      this._broadcastShareAnnounce(share, true);
       this._emit('media-out-state', this._mediaOutSummary());
       return this._mediaOutSummary();
     }
 
-    _applyShareWebRtcQuality(share) {
+    _applyShareWebRtcQuality(share, viewerConn = null) {
       if (!share || !share.stream) return;
       const preset = SHARE_PRESETS[share.qualityKey] || SHARE_PRESETS.hd;
       const vTrack = share.stream.getVideoTracks()[0];
@@ -2395,31 +3009,39 @@
           frameRate: { ideal: preset.idealFps }
         }).catch(() => {});
       }
-      if (!share.mediaPc || typeof share.mediaPc.getSenders !== 'function') return;
-      const sender = share.mediaPc.getSenders().find((sd) => sd.track && sd.track.kind === 'video');
-      if (!sender || typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') return;
+      const pcList = viewerConn
+        ? (viewerConn.mediaPc ? [{ pc: viewerConn.mediaPc, factor: viewerConn.abrFactor || 1 }] : [])
+        : (share.viewers && share.viewers.size
+          ? Array.from(share.viewers.values()).filter((v) => v.mediaPc).map((v) => ({ pc: v.mediaPc, factor: v.abrFactor || 1 }))
+          : (share.mediaPc ? [{ pc: share.mediaPc, factor: share.abrFactor || 1 }] : []));
       const settings = vTrack && typeof vTrack.getSettings === 'function' ? vTrack.getSettings() : {};
       const nativeW = settings.width || share.width || 1920;
       const scaleDown = (preset.maxWidth > 0 && nativeW > preset.maxWidth)
         ? Math.max(1, nativeW / preset.maxWidth)
         : 1;
-      try {
-        const p = sender.getParameters();
-        p.degradationPreference = share.source === 'screen' ? 'maintain-resolution' : 'balanced';
-        p.encodings = (p.encodings && p.encodings.length) ? p.encodings : [{}];
-        p.encodings[0].maxBitrate = preset.maxBitrate;
-        p.encodings[0].scaleResolutionDownBy = scaleDown;
-        p.encodings[0].maxFramerate = preset.idealFps;
-        sender.setParameters(p).catch(() => {
-          try {
-            const p2 = sender.getParameters();
-            p2.encodings = (p2.encodings && p2.encodings.length) ? p2.encodings : [{}];
-            p2.encodings[0].maxBitrate = preset.maxBitrate;
-            p2.encodings[0].scaleResolutionDownBy = scaleDown;
-            sender.setParameters(p2).catch(() => {});
-          } catch (_) {}
-        });
-      } catch (_) {}
+      for (const item of pcList) {
+        if (typeof item.pc.getSenders !== 'function') continue;
+        const sender = item.pc.getSenders().find((sd) => sd.track && sd.track.kind === 'video');
+        if (!sender || typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') continue;
+        const effBitrate = Math.max(350000, Math.round(preset.maxBitrate * item.factor));
+        try {
+          const p = sender.getParameters();
+          p.degradationPreference = share.source === 'screen' ? 'maintain-resolution' : 'balanced';
+          p.encodings = (p.encodings && p.encodings.length) ? p.encodings : [{}];
+          p.encodings[0].maxBitrate = effBitrate;
+          p.encodings[0].scaleResolutionDownBy = scaleDown;
+          p.encodings[0].maxFramerate = preset.idealFps;
+          sender.setParameters(p).catch(() => {
+            try {
+              const p2 = sender.getParameters();
+              p2.encodings = (p2.encodings && p2.encodings.length) ? p2.encodings : [{}];
+              p2.encodings[0].maxBitrate = effBitrate;
+              p2.encodings[0].scaleResolutionDownBy = scaleDown;
+              sender.setParameters(p2).catch(() => {});
+            } catch (_) {}
+          });
+        } catch (_) {}
+      }
     }
 
     _stopOutMediaStats(share) {
@@ -2432,28 +3054,56 @@
     _startOutMediaStats(share) {
       this._stopOutMediaStats(share);
       share.statsTimer = createBgInterval(async () => {
-        if (share.stopped || this.outgoingShare !== share || share.route !== 'webrtc' || !share.mediaPc || share._statsBusy) return;
-        if (typeof share.mediaPc.getStats !== 'function') return;
+        if (share.stopped || this.outgoingShare !== share || share._statsBusy) return;
+        const activeViewers = share.viewers && share.viewers.size
+          ? Array.from(share.viewers.values()).filter((v) => v.route === 'webrtc' && v.mediaPc && typeof v.mediaPc.getStats === 'function')
+          : (share.route === 'webrtc' && share.mediaPc && typeof share.mediaPc.getStats === 'function' ? [{ mediaPc: share.mediaPc, abrFactor: share.abrFactor || 1 }] : []);
+        if (!activeViewers.length) return;
         share._statsBusy = true;
         try {
-          const stats = await share.mediaPc.getStats();
           let updated = false;
           const now = Date.now();
-          stats.forEach((r) => {
-            if (r.type === 'outbound-rtp' && (r.kind === 'video' || r.mediaType === 'video')) {
-              const frames = Number(r.framesSent || r.framesEncoded || 0);
-              const dt = share._lastOutStatsAt ? Math.max(0.2, (now - share._lastOutStatsAt) / 1000) : 0;
-              const fps = Number.isFinite(r.framesPerSecond)
-                ? r.framesPerSecond
-                : (dt > 0 ? Math.max(0, (frames - (share._lastOutFrames || 0)) / dt) : share.fps);
-              if (r.frameWidth) share.width = r.frameWidth;
-              if (r.frameHeight) share.height = r.frameHeight;
-              share.fps = Math.round(fps || 0);
-              share._lastOutFrames = frames;
-              share._lastOutStatsAt = now;
-              updated = true;
+          for (const vc of activeViewers) {
+            const stats = await vc.mediaPc.getStats();
+            let lost = 0;
+            let sent = 0;
+            let rttSec = 0;
+            stats.forEach((r) => {
+              if (r.type === 'outbound-rtp' && (r.kind === 'video' || r.mediaType === 'video')) {
+                const frames = Number(r.framesSent || r.framesEncoded || 0);
+                sent = Number(r.packetsSent || 0);
+                const dt = share._lastOutStatsAt ? Math.max(0.2, (now - share._lastOutStatsAt) / 1000) : 0;
+                const fps = Number.isFinite(r.framesPerSecond)
+                  ? r.framesPerSecond
+                  : (dt > 0 ? Math.max(0, (frames - (share._lastOutFrames || 0)) / dt) : share.fps);
+                if (r.frameWidth) share.width = r.frameWidth;
+                if (r.frameHeight) share.height = r.frameHeight;
+                if (vc === activeViewers[0]) {
+                  share.fps = Math.round(fps || 0);
+                  share._lastOutFrames = frames;
+                  share._lastOutStatsAt = now;
+                }
+                updated = true;
+              } else if (r.type === 'remote-inbound-rtp' && (r.kind === 'video' || r.mediaType === 'video')) {
+                lost = Number(r.packetsLost || 0);
+                rttSec = Number(r.roundTripTime || 0);
+              }
+            });
+            // WebRTC stats-driven ABR: smoothly adjust bitrate factor 0.45..1.0 on loss/high RTT
+            const dLost = Math.max(0, lost - (vc._lastPktLost || 0));
+            const dSent = Math.max(0, sent - (vc._lastPktSent || 0));
+            vc._lastPktLost = lost;
+            vc._lastPktSent = sent;
+            const lossRate = dSent > 10 ? dLost / dSent : 0;
+            const prevF = vc.abrFactor || 1.0;
+            let nextF = prevF;
+            if (lossRate > 0.04 || rttSec > 0.35) nextF = Math.max(0.45, +(prevF * 0.8).toFixed(2));
+            else if (lossRate < 0.01 && rttSec < 0.14 && prevF < 1.0) nextF = Math.min(1.0, +(prevF + 0.1).toFixed(2));
+            if (nextF !== prevF) {
+              vc.abrFactor = nextF;
+              this._applyShareWebRtcQuality(share, vc.peerId ? vc : null);
             }
-          });
+          }
           if (updated) this._emit('media-out-state', this._mediaOutSummary());
         } catch (_) {}
         finally {
@@ -2549,16 +3199,20 @@
       if (this.incomingShare) this._cleanupIncomingShare(reason, true);
     }
 
-    async sendPointer(peerId, x, y, phase = 'move') {
+    async sendPointerBatch(peerId, points) {
       const peer = this.peers.get(peerId);
-      if (!peer || !peer.aesKey) return;
-      const cipher = await encryptJson(peer.aesKey, {
-        x: Math.max(0, Math.min(1, Number(x) || 0)),
-        y: Math.max(0, Math.min(1, Number(y) || 0)),
-        phase: (phase === 'down' || phase === 'up') ? phase : 'move',
-        ts: Date.now()
-      });
-      this._sendSignal(peerId, 'ktp-pointer', { cipher });
+      if (!peer || !peer.aesKey || !Array.isArray(points) || !points.length) return;
+      const packed = encodePointerBatch(points);
+      const seq = this._ptrSeq = (this._ptrSeq + 1) >>> 0;
+      const sid = (this.incomingShare && this.incomingShare.peerId === peerId) ? this.incomingShare.sessionId : '0000000000000000';
+      try {
+        const frame = await encryptPointerFrame(peer.aesKey, sid, seq, packed);
+        this._sendFastBinary(peer, frame);
+      } catch (_) {}
+    }
+
+    async sendPointer(peerId, x, y, phase = 'move') {
+      return this.sendPointerBatch(peerId, [{ x, y, phase }]);
     }
 
     _cleanupOutgoingShare(reason, notify) {
@@ -2566,6 +3220,7 @@
       if (!s) return;
       s.stopped = true;
       this.outgoingShare = null;
+      this._detachOrientationWatcher();
       this._clearSessionGrace(s);
       clearTimeout(s.fallbackTimer); s.fallbackTimer = null;
       clearTimeout(s.disconnectTimer); s.disconnectTimer = null;
@@ -2573,6 +3228,16 @@
       this._stopOutMediaStats(s);
       this._stopMediaRelayPump(s);
       this._stopScreenAudioRelay(s);
+      const viewerIds = s.viewers ? Array.from(s.viewers.keys()) : [s.peerId];
+      if (s.viewers) {
+        for (const vc of s.viewers.values()) {
+          clearTimeout(vc.fallbackTimer);
+          clearTimeout(vc.disconnectTimer);
+          clearTimeout(vc.iceRestartTimer);
+          if (vc.mediaPc) { try { vc.mediaPc.close(); } catch (_) {} vc.mediaPc = null; }
+        }
+        s.viewers.clear();
+      }
       if (s.mediaPc) {
         try { s.mediaPc.close(); } catch (_) {}
         s.mediaPc = null;
@@ -2584,21 +3249,26 @@
         s.stream = null;
       }
       if (notify) {
-        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-          this._sendSignal(s.peerId, 'ktp-media-stop', { sessionId: s.sessionId, reason });
-        } else {
-          this._queueStop(s.peerDeviceId, 'ktp-media-stop', s.sessionId, reason);
+        for (const vid of viewerIds) {
+          if (!vid) continue;
+          if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+            this._sendSignal(vid, 'ktp-media-stop', { sessionId: s.sessionId, reason });
+          } else {
+            this._queueStop(s.peerDeviceId, 'ktp-media-stop', s.sessionId, reason);
+          }
         }
       }
+      this._broadcastShareAnnounce(s, false);
       this._syncWakeLock();
       this._emit('media-ended', { direction: 'out', sessionId: s.sessionId, peerId: s.peerId, reason });
     }
 
-    _cleanupIncomingShare(reason, notify) {
+    _cleanupIncomingShare(reason, notify, extra = {}) {
       const s = this.incomingShare;
       if (!s) return;
       if (this.pendingMediaInvite === s.sessionId) this.pendingMediaInvite = null;
       this.incomingShare = null;
+      this._viewerInPip = false;
       this._clearSessionGrace(s);
       clearTimeout(s.disconnectTimer); s.disconnectTimer = null;
       clearBgInterval(this._mediaWatchdog); this._mediaWatchdog = null;
@@ -2615,7 +3285,7 @@
         }
       }
       this._syncWakeLock();
-      this._emit('media-ended', { direction: 'in', sessionId: s.sessionId, peerId: s.peerId, reason });
+      this._emit('media-ended', { direction: 'in', sessionId: s.sessionId, peerId: s.peerId, reason, ...extra });
     }
 
     _startMediaWatchdog(inc) {
@@ -2655,6 +3325,13 @@
           }
           if (this.incomingShare !== inc || inc.status !== 'live' || inc.route !== 'webrtc') return;
           const iceSt = inc.mediaPc.iceConnectionState;
+          // CRITICAL for iOS/iPadOS/Android native PiP: never switch WebRTC -> Relay or timeout while PiP is active
+          if (this._viewerInPip) {
+            if (iceSt === 'closed' || iceSt === 'failed') {
+              this._cleanupIncomingShare('pip-connection-lost', true);
+            }
+            return;
+          }
           const elapsedSinceStart = Date.now() - (inc._webrtcStartedAt || inc.lastFrameAt || Date.now());
           const elapsedSinceFrame = Date.now() - (inc.lastFrameAt || 0);
           if (elapsedSinceFrame >= 18000 && elapsedSinceStart >= 18000) {
@@ -2695,34 +3372,45 @@
       }, 2000);
     }
 
-    _scheduleMediaIceRestart(peer, share, immediate = false) {
-      if (share.stopped || this.outgoingShare !== share || !share.mediaPc) return;
+    _scheduleMediaIceRestart(peer, share, immediate = false, viewerConn = null) {
+      const target = viewerConn || share;
+      const peerId = viewerConn ? viewerConn.peerId : share.peerId;
+      if (share.stopped || this.outgoingShare !== share || !target.mediaPc) return;
       if (this.opts.transportMode === 'relay') return;
-      if (share.iceRestartAttempt >= ICE_RESTART_BACKOFFS.length) return;
-      clearTimeout(share.iceRestartTimer);
-      const delay = immediate ? 0 : ICE_RESTART_BACKOFFS[share.iceRestartAttempt];
-      share.iceRestartAttempt++;
-      share.iceRestartTimer = setTimeout(async () => {
-        if (share.stopped || this.outgoingShare !== share || !share.mediaPc) return;
-        if (share.mediaPc.iceConnectionState === 'connected' || share.mediaPc.iceConnectionState === 'completed') return;
+      if ((target.iceRestartAttempt || 0) >= ICE_RESTART_BACKOFFS.length) return;
+      clearTimeout(target.iceRestartTimer);
+      const delay = immediate ? 0 : ICE_RESTART_BACKOFFS[target.iceRestartAttempt || 0];
+      target.iceRestartAttempt = (target.iceRestartAttempt || 0) + 1;
+      target.iceRestartTimer = setTimeout(async () => {
+        if (share.stopped || this.outgoingShare !== share || !target.mediaPc) return;
+        if (target.mediaPc.iceConnectionState === 'connected' || target.mediaPc.iceConnectionState === 'completed') return;
         try {
-          const offer = await share.mediaPc.createOffer({ iceRestart: true });
-          if (share.stopped || !share.mediaPc) return;
-          await share.mediaPc.setLocalDescription(offer);
-          this._sendSignal(share.peerId, 'ktp-media-sdp', {
+          const offer = await target.mediaPc.createOffer({ iceRestart: true });
+          if (share.stopped || !target.mediaPc) return;
+          await target.mediaPc.setLocalDescription(offer);
+          this._sendSignal(peerId, 'ktp-media-sdp', {
             sessionId: share.sessionId,
-            sdp: share.mediaPc.localDescription.toJSON()
+            sdp: target.mediaPc.localDescription.toJSON()
           });
         } catch (_) {}
       }, delay);
     }
 
     async _beginOutgoingMedia(peer, share) {
+      const vc = this._ensureShareViewer(share, peer);
+      return this._beginOutgoingMediaForViewer(peer, share, vc);
+    }
+
+    async _beginOutgoingMediaForViewer(peer, share, vc) {
       if (share.stopped) return;
       if (this.opts.transportMode === 'relay' || !this.diag.p2pSupported) {
+        vc.route = 'relay';
+        vc.status = 'live';
+        this._syncSharePrimary(share);
         this._sendSignal(peer.id, 'ktp-media-mode', { sessionId: share.sessionId, route: 'relay' });
         this._startMediaRelayPump(peer, share);
         if (share.audio) this._startScreenAudioRelay(peer, share);
+        this._emit('media-out-state', this._mediaOutSummary());
         return;
       }
 
@@ -2730,21 +3418,26 @@
       try {
         mediaPc = new RTCPeerConnection(this._getRtcConfig());
       } catch (_) {
+        vc.route = 'relay';
+        vc.status = 'live';
+        this._syncSharePrimary(share);
         this._sendSignal(peer.id, 'ktp-media-mode', { sessionId: share.sessionId, route: 'relay' });
         this._startMediaRelayPump(peer, share);
         if (share.audio) this._startScreenAudioRelay(peer, share);
+        this._emit('media-out-state', this._mediaOutSummary());
         return;
       }
-      share.mediaPc = mediaPc;
+      vc.mediaPc = mediaPc;
+      this._syncSharePrimary(share);
 
       for (const track of share.stream.getTracks()) {
         mediaPc.addTrack(track, share.stream);
       }
-      this._applyShareWebRtcQuality(share);
+      this._applyShareWebRtcQuality(share, vc);
 
       mediaPc.addEventListener('icecandidate', (ev) => {
         if (ev.candidate && !share.stopped) {
-          this._sendSignal(share.peerId, 'ktp-media-ice', {
+          this._sendSignal(peer.id, 'ktp-media-ice', {
             sessionId: share.sessionId,
             candidate: ev.candidate.toJSON()
           });
@@ -2752,42 +3445,52 @@
       });
 
       const handleMediaConnChange = () => {
-        if (share.stopped || share.mediaPc !== mediaPc) return;
+        if (share.stopped || vc.mediaPc !== mediaPc) return;
         const st = mediaPc.iceConnectionState;
         const cs = mediaPc.connectionState;
         if (st === 'connected' || st === 'completed' || cs === 'connected') {
-          clearTimeout(share.fallbackTimer); share.fallbackTimer = null;
-          clearTimeout(share.disconnectTimer); share.disconnectTimer = null;
-          clearTimeout(share.iceRestartTimer); share.iceRestartTimer = null;
-          share.iceRestartAttempt = 0;
-          this._stopMediaRelayPump(share);
-          this._stopScreenAudioRelay(share);
-          share.route = 'webrtc';
-          share.status = 'live';
-          this._applyShareWebRtcQuality(share);
+          clearTimeout(vc.fallbackTimer); vc.fallbackTimer = null;
+          clearTimeout(vc.disconnectTimer); vc.disconnectTimer = null;
+          clearTimeout(vc.iceRestartTimer); vc.iceRestartTimer = null;
+          vc.iceRestartAttempt = 0;
+          vc.route = 'webrtc';
+          vc.status = 'live';
+          this._syncSharePrimary(share);
+          const anyRelay = Array.from(share.viewers.values()).some((v) => v.route === 'relay');
+          if (!anyRelay) {
+            this._stopMediaRelayPump(share);
+            this._stopScreenAudioRelay(share);
+          }
+          this._applyShareWebRtcQuality(share, vc);
           this._startOutMediaStats(share);
-          this._sendSignal(share.peerId, 'ktp-media-mode', { sessionId: share.sessionId, route: 'webrtc' });
+          this._sendSignal(peer.id, 'ktp-media-mode', { sessionId: share.sessionId, route: 'webrtc' });
           this._emit('media-out-state', this._mediaOutSummary());
         } else if (st === 'failed' || cs === 'failed') {
-          clearTimeout(share.disconnectTimer); share.disconnectTimer = null;
-          this._stopOutMediaStats(share);
-          const activePeer = this.peers.get(share.peerId) || peer;
-          this._sendSignal(share.peerId, 'ktp-media-mode', { sessionId: share.sessionId, route: 'relay' });
+          clearTimeout(vc.disconnectTimer); vc.disconnectTimer = null;
+          vc.route = 'relay';
+          vc.status = 'live';
+          this._syncSharePrimary(share);
+          const activePeer = this.peers.get(peer.id) || peer;
+          this._sendSignal(peer.id, 'ktp-media-mode', { sessionId: share.sessionId, route: 'relay' });
           this._startMediaRelayPump(activePeer, share);
           if (share.audio) this._startScreenAudioRelay(activePeer, share);
-          this._scheduleMediaIceRestart(activePeer, share);
+          this._scheduleMediaIceRestart(activePeer, share, false, vc);
+          this._emit('media-out-state', this._mediaOutSummary());
         } else if (st === 'disconnected') {
-          if (!share.disconnectTimer) {
-            share.disconnectTimer = setTimeout(() => {
-              share.disconnectTimer = null;
-              if (share.stopped || share.mediaPc !== mediaPc) return;
+          if (!vc.disconnectTimer) {
+            vc.disconnectTimer = setTimeout(() => {
+              vc.disconnectTimer = null;
+              if (share.stopped || vc.mediaPc !== mediaPc) return;
               if (mediaPc.iceConnectionState === 'disconnected' || mediaPc.iceConnectionState === 'failed') {
-                this._stopOutMediaStats(share);
-                const activePeer = this.peers.get(share.peerId) || peer;
-                this._sendSignal(share.peerId, 'ktp-media-mode', { sessionId: share.sessionId, route: 'relay' });
+                vc.route = 'relay';
+                vc.status = 'live';
+                this._syncSharePrimary(share);
+                const activePeer = this.peers.get(peer.id) || peer;
+                this._sendSignal(peer.id, 'ktp-media-mode', { sessionId: share.sessionId, route: 'relay' });
                 this._startMediaRelayPump(activePeer, share);
                 if (share.audio) this._startScreenAudioRelay(activePeer, share);
-                this._scheduleMediaIceRestart(activePeer, share);
+                this._scheduleMediaIceRestart(activePeer, share, false, vc);
+                this._emit('media-out-state', this._mediaOutSummary());
               }
             }, ICE_DISCONNECT_GRACE_MS);
           }
@@ -2796,26 +3499,34 @@
       mediaPc.addEventListener('iceconnectionstatechange', handleMediaConnChange);
       mediaPc.addEventListener('connectionstatechange', handleMediaConnChange);
 
-      share.fallbackTimer = setTimeout(() => {
-        if (share.stopped || share.route === 'webrtc') return;
-        const activePeer = this.peers.get(share.peerId) || peer;
-        this._sendSignal(share.peerId, 'ktp-media-mode', { sessionId: share.sessionId, route: 'relay' });
+      vc.fallbackTimer = setTimeout(() => {
+        if (share.stopped || vc.route === 'webrtc') return;
+        vc.route = 'relay';
+        vc.status = 'live';
+        this._syncSharePrimary(share);
+        const activePeer = this.peers.get(peer.id) || peer;
+        this._sendSignal(peer.id, 'ktp-media-mode', { sessionId: share.sessionId, route: 'relay' });
         this._startMediaRelayPump(activePeer, share);
         if (share.audio) this._startScreenAudioRelay(activePeer, share);
+        this._emit('media-out-state', this._mediaOutSummary());
       }, MEDIA_P2P_TIMEOUT_MS);
 
       try {
         const offer = await mediaPc.createOffer();
         if (share.stopped) return;
         await mediaPc.setLocalDescription(offer);
-        this._sendSignal(share.peerId, 'ktp-media-sdp', {
+        this._sendSignal(peer.id, 'ktp-media-sdp', {
           sessionId: share.sessionId,
           sdp: mediaPc.localDescription.toJSON()
         });
       } catch (_) {
-        this._sendSignal(share.peerId, 'ktp-media-mode', { sessionId: share.sessionId, route: 'relay' });
+        vc.route = 'relay';
+        vc.status = 'live';
+        this._syncSharePrimary(share);
+        this._sendSignal(peer.id, 'ktp-media-mode', { sessionId: share.sessionId, route: 'relay' });
         this._startMediaRelayPump(peer, share);
         if (share.audio) this._startScreenAudioRelay(peer, share);
+        this._emit('media-out-state', this._mediaOutSummary());
       }
     }
 
@@ -2823,13 +3534,15 @@
       if (!payload || !payload.sdp || !payload.sessionId) return;
       if (payload.sdp.type === 'answer') {
         const out = this.outgoingShare;
-        if (!out || out.sessionId !== payload.sessionId || !out.mediaPc) return;
+        if (!out || out.sessionId !== payload.sessionId) return;
+        const target = (out.viewers && out.viewers.get(peer.id)) || out;
+        if (!target || !target.mediaPc) return;
         try {
-          await out.mediaPc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
-          for (const c of out.pendingIce || []) {
-            try { await out.mediaPc.addIceCandidate(new RTCIceCandidate(c)); } catch (_) {}
+          await target.mediaPc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+          for (const c of target.pendingIce || []) {
+            try { await target.mediaPc.addIceCandidate(new RTCIceCandidate(c)); } catch (_) {}
           }
-          out.pendingIce = [];
+          target.pendingIce = [];
         } catch (_) {}
         return;
       }
@@ -2944,11 +3657,12 @@
       if (!payload || !payload.sessionId || !payload.candidate) return;
       const out = this.outgoingShare;
       if (out && out.sessionId === payload.sessionId) {
-        if (out.mediaPc && out.mediaPc.remoteDescription) {
-          try { await out.mediaPc.addIceCandidate(new RTCIceCandidate(payload.candidate)); } catch (_) {}
+        const target = (out.viewers && out.viewers.get(peer.id)) || out;
+        if (target.mediaPc && target.mediaPc.remoteDescription) {
+          try { await target.mediaPc.addIceCandidate(new RTCIceCandidate(payload.candidate)); } catch (_) {}
         } else {
-          out.pendingIce = out.pendingIce || [];
-          out.pendingIce.push(payload.candidate);
+          target.pendingIce = target.pendingIce || [];
+          target.pendingIce.push(payload.candidate);
         }
         return;
       }
@@ -3016,9 +3730,14 @@
             const slice = merged.subarray(off, off + AUDIO_FRAME_SAMPLES);
             const raw = new Uint8Array(slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength));
             const seq = share.audioSeq = (share.audioSeq || 0) + 1;
-            encryptAudioFrame(activePeer.aesKey, share.sessionId, seq, 0x81, raw).then((frame) => {
-              if (!share.stopped) this._sendMediaBinary(activePeer, frame);
-            }).catch(() => {});
+            const relayViewers = share.viewers && share.viewers.size
+              ? Array.from(share.viewers.values()).filter((v) => v.route === 'relay').map((v) => this.peers.get(v.peerId)).filter((p) => p && p.aesKey)
+              : [activePeer];
+            for (const vp of relayViewers) {
+              encryptAudioFrame(vp.aesKey, share.sessionId, seq, 0x81, raw).then((frame) => {
+                if (!share.stopped) this._sendFastBinary(vp, frame);
+              }).catch(() => {});
+            }
             off += AUDIO_FRAME_SAMPLES;
           }
           carry = merged.subarray(off).slice();
@@ -3141,9 +3860,15 @@
 
           const bytes = new Uint8Array(await blob.arrayBuffer());
           const seq = share.seq++;
-          const frame = await encryptMediaFrame(activePeer.aesKey, share.sessionId, seq, isWebp ? 1 : 0, bytes);
-          if (share.stopped || !share.relayActive) return;
-          if (!this._sendMediaBinary(activePeer, frame)) return;
+          const relayViewers = share.viewers && share.viewers.size
+            ? Array.from(share.viewers.values()).filter((v) => v.route === 'relay').map((v) => this.peers.get(v.peerId)).filter((p) => p && p.aesKey)
+            : [activePeer];
+          if (!relayViewers.length) return;
+          for (const vp of relayViewers) {
+            const frame = await encryptMediaFrame(vp.aesKey, share.sessionId, seq, isWebp ? 1 : 0, bytes);
+            if (share.stopped || !share.relayActive) return;
+            this._sendMediaBinary(vp, frame);
+          }
 
           share.lastSentAt = now;
           share.width = tw;
@@ -3256,10 +3981,126 @@
       this._sendSignal(peerId, 'ktp-drive-fetch-req', { cipher });
     }
 
-    /* KTP/1 Encrypted Voice / Video Intercom */
+    /* KTP/1 Encrypted Multi-Party Voice / Video Call Mesh */
+    _createVoiceSessionObj(sessionId, opts = {}) {
+      return {
+        sessionId,
+        hostId: opts.hostId || this.selfId || '',
+        peerId: '',
+        peerDeviceId: '',
+        peerName: '',
+        peerSas: '----',
+        direction: opts.direction || 'out',
+        status: opts.status || 'inviting',
+        route: this.opts.transportMode === 'relay' ? 'relay' : 'probing',
+        ptt: !!opts.ptt,
+        muted: !!opts.muted,
+        videoEnabled: !!opts.videoEnabled,
+        remoteVideoEnabled: false,
+        remoteMuted: false,
+        remoteAllowControl: false,
+        allowRemoteControl: !!this.opts.allowRemoteAvControl,
+        facingMode: opts.facingMode || 'user',
+        isGroup: !!opts.isGroup,
+        memberIds: Array.isArray(opts.memberIds) ? opts.memberIds.slice() : [],
+        participants: new Map(), // peerId -> CallPeer
+        voicePc: null,
+        localStream: opts.localStream || null,
+        rawVideoStream: opts.rawVideoStream || null,
+        localVideoTrack: opts.localVideoTrack || null,
+        videoSender: null,
+        graceTimer: null,
+        relayCtx: null,
+        relaySource: null,
+        relayProc: null,
+        relayGain: null,
+        videoRelayTimer: null,
+        videoRelayVideo: null,
+        videoRelayCanvas: null,
+        videoRelayCtx: null,
+        videoRelayBusy: false,
+        videoSeq: 0,
+        seq: 0
+      };
+    }
+
+    _ensureCallParticipant(v, peer, direction = 'out') {
+      if (!v.participants) v.participants = new Map();
+      let cp = v.participants.get(peer.id);
+      if (cp) {
+        cp.peerName = peer.name || cp.peerName;
+        cp.peerDeviceId = peer.deviceId || cp.peerDeviceId;
+        cp.peerSas = peer.sas || cp.peerSas;
+        return cp;
+      }
+      cp = {
+        peerId: peer.id,
+        peerDeviceId: peer.deviceId || '',
+        peerName: peer.name || 'Device',
+        peerSas: peer.sas || '----',
+        direction,
+        status: 'inviting',
+        route: this.opts.transportMode === 'relay' ? 'relay' : 'probing',
+        remoteMuted: false,
+        remoteVideoEnabled: false,
+        remoteAllowControl: false,
+        voicePc: null,
+        audioSender: null,
+        videoSender: null,
+        remoteStream: null,
+        remoteVideoStream: null,
+        fallbackTimer: null,
+        disconnectTimer: null,
+        iceRestartTimer: null,
+        iceRestartAttempt: 0,
+        makingOffer: false,
+        ignoreOffer: false,
+        pendingIce: []
+      };
+      v.participants.set(peer.id, cp);
+      if (v.participants.size >= 2) v.isGroup = true;
+      return cp;
+    }
+
+    _syncVoicePrimary(v) {
+      if (!v || !v.participants) return;
+      const first = v.participants.values().next().value;
+      if (first) {
+        v.peerId = first.peerId;
+        v.peerDeviceId = first.peerDeviceId;
+        v.peerName = v.participants.size > 1
+          ? `${first.peerName} +${v.participants.size - 1}`
+          : first.peerName;
+        v.peerSas = first.peerSas || '----';
+        v.remoteMuted = !!first.remoteMuted;
+        v.remoteVideoEnabled = !!first.remoteVideoEnabled;
+        v.remoteAllowControl = !!first.remoteAllowControl;
+        const anyWebrtc = Array.from(v.participants.values()).some((cp) => cp.route === 'webrtc');
+        const anyRelay = Array.from(v.participants.values()).some((cp) => cp.route === 'relay');
+        v.route = anyWebrtc ? 'webrtc' : (anyRelay ? 'relay' : 'probing');
+        const anyLive = Array.from(v.participants.values()).some((cp) => cp.status === 'live');
+        if (anyLive && v.status !== 'reconnecting') v.status = 'live';
+        v.voicePc = first.voicePc || null;
+        v.videoSender = first.videoSender || null;
+      }
+      if (v.participants.size >= 2) v.isGroup = true;
+    }
+
     _voiceSummary() {
       const v = this.voiceSession;
       if (!v) return null;
+      const participants = v.participants
+        ? Array.from(v.participants.values()).map((cp) => ({
+            peerId: cp.peerId,
+            peerName: cp.peerName,
+            peerSas: cp.peerSas || '----',
+            route: cp.route,
+            status: cp.status,
+            remoteMuted: !!cp.remoteMuted,
+            remoteVideoEnabled: !!cp.remoteVideoEnabled,
+            remoteAllowControl: !!cp.remoteAllowControl
+          }))
+        : [];
       return {
         sessionId: v.sessionId,
         peerId: v.peerId,
@@ -3275,23 +4116,59 @@
         remoteMuted: !!v.remoteMuted,
         remoteAllowControl: !!v.remoteAllowControl,
         allowRemoteControl: !!v.allowRemoteControl,
-        facingMode: v.facingMode || 'user'
+        facingMode: v.facingMode || 'user',
+        isGroup: participants.length >= 2 || !!v.isGroup,
+        participantCount: participants.length + 1,
+        participants
       };
     }
 
-    async _sendVoiceAvState(v) {
-      if (!v || this.voiceSession !== v) return;
-      const peer = this.peers.get(v.peerId);
+    async _announceCallToPeer(peer, active) {
       if (!peer || !peer.aesKey) return;
+      const v = this.voiceSession;
       try {
-        const cipher = await encryptJson(peer.aesKey, {
+        const memberIds = v && v.participants ? [this.selfId, ...Array.from(v.participants.keys())].filter(Boolean) : [];
+        const hasVideo = !!(v && (v.videoEnabled || (v.participants && Array.from(v.participants.values()).some((cp) => cp.remoteVideoEnabled))));
+        const cipher = await encryptJson(peer.aesKey, active && v ? {
           sessionId: v.sessionId,
-          muted: !!v.muted,
-          videoEnabled: !!v.videoEnabled,
-          allowRemoteControl: !!v.allowRemoteControl
+          active: true,
+          hostId: v.hostId || this.selfId || '',
+          hostName: this.opts.name || 'Device',
+          count: v.participants ? v.participants.size + 1 : 1,
+          hasVideo,
+          memberIds
+        } : {
+          sessionId: v ? v.sessionId : '',
+          active: false
         });
-        this._sendSignal(peer.id, 'ktp-voice-av-state', { cipher });
+        this._sendSignal(peer.id, 'ktp-call-announce', { cipher });
       } catch (_) {}
+    }
+
+    _broadcastCallAnnounce(v, active) {
+      for (const peer of this.peers.values()) {
+        if (peer.aesKey) this._announceCallToPeer(peer, active);
+      }
+    }
+
+    async _sendVoiceAvState(v, targetPeerId = null) {
+      if (!v || this.voiceSession !== v) return;
+      const ids = targetPeerId
+        ? [targetPeerId]
+        : (v.participants ? Array.from(v.participants.keys()) : [v.peerId]);
+      for (const pid of ids) {
+        const peer = this.peers.get(pid);
+        if (!peer || !peer.aesKey) continue;
+        try {
+          const cipher = await encryptJson(peer.aesKey, {
+            sessionId: v.sessionId,
+            muted: !!v.muted,
+            videoEnabled: !!v.videoEnabled,
+            allowRemoteControl: !!v.allowRemoteControl
+          });
+          this._sendSignal(peer.id, 'ktp-voice-av-state', { cipher });
+        } catch (_) {}
+      }
     }
 
     setAllowRemoteAvControl(allow) {
@@ -3304,16 +4181,98 @@
       }
     }
 
-    async sendVoiceControl(action) {
+    async sendVoiceControl(action, targetPeerId = null) {
       const v = this.voiceSession;
       if (!v || !['mute', 'unmute', 'cam-off', 'cam-on'].includes(action)) return;
-      const peer = this.peers.get(v.peerId);
+      const pid = targetPeerId || v.peerId;
+      const peer = this.peers.get(pid);
       if (!peer || !peer.aesKey) return;
       const cipher = await encryptJson(peer.aesKey, { sessionId: v.sessionId, action });
       this._sendSignal(peer.id, 'ktp-voice-control', { cipher });
     }
 
+    async inviteToCall(peerId) {
+      const v = this.voiceSession;
+      if (!v) return this.startVoice(peerId);
+      const peer = await this._requireReadyPeer(peerId);
+      if (v.participants.has(peer.id)) return this._voiceSummary();
+      const cp = this._ensureCallParticipant(v, peer, 'out');
+      cp.status = 'inviting';
+      v.isGroup = v.participants.size >= 2;
+      this._syncVoicePrimary(v);
+      const memberIds = [this.selfId, ...Array.from(v.participants.keys())].filter(Boolean);
+      const cipher = await encryptJson(peer.aesKey, {
+        sessionId: v.sessionId,
+        hostId: v.hostId || this.selfId || '',
+        ptt: v.ptt,
+        video: v.videoEnabled,
+        allowRemoteControl: v.allowRemoteControl,
+        isGroup: true,
+        memberIds
+      });
+      this._sendSignal(peer.id, 'ktp-voice-invite', { cipher });
+      this._broadcastCallAnnounce(v, true);
+      this._emit('voice-state', this._voiceSummary());
+      return this._voiceSummary();
+    }
+
+    async joinRoomCall(callId, opts = {}) {
+      const info = this.roomCalls.get(callId);
+      if (!info) throw new Error('Active room call not found');
+      if (this.voiceSession && this.voiceSession.sessionId === callId) return this._voiceSummary();
+      if (this.voiceSession) this._cleanupVoice('switch-call', true);
+      let stream = opts.stream || null;
+      if (!stream) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            video: false
+          });
+        } catch (_) { stream = null; }
+      }
+      if (opts.audioTrack) stream = new MediaStream([opts.audioTrack]);
+      const v = this._createVoiceSessionObj(callId, {
+        hostId: info.hostId || '',
+        direction: 'in',
+        status: 'connecting',
+        isGroup: true,
+        localStream: stream,
+        rawVideoStream: opts.rawVideoStream || null,
+        localVideoTrack: opts.videoTrack || null,
+        videoEnabled: !!(opts.video && opts.videoTrack)
+      });
+      this.voiceSession = v;
+      this._syncWakeLock();
+      const targetIds = Array.from(new Set([...(info.memberIds || []), info.hostId]))
+        .filter((id) => id && id !== this.selfId && this.peers.has(id));
+      for (const pid of targetIds) {
+        const peer = this.peers.get(pid);
+        if (!peer || !peer.aesKey) continue;
+        const cp = this._ensureCallParticipant(v, peer, 'out');
+        cp.status = 'connecting';
+        const cipher = await encryptJson(peer.aesKey, {
+          sessionId: callId,
+          video: !!v.videoEnabled,
+          allowRemoteControl: !!v.allowRemoteControl
+        });
+        this._sendSignal(peer.id, 'ktp-call-join', { cipher });
+        if (this.selfId && this.selfId < peer.id) {
+          await this._beginCallPeerLeg(peer, v, cp);
+        }
+      }
+      this._syncVoicePrimary(v);
+      this._broadcastCallAnnounce(v, true);
+      this._emit('voice-state', this._voiceSummary());
+      if (v.videoEnabled && v.localVideoTrack) {
+        this._emit('voice-local-video', { stream: new MediaStream([v.localVideoTrack]) });
+      }
+      return this._voiceSummary();
+    }
+
     async startVoice(peerId, opts = {}) {
+      if (this.voiceSession && !opts.replace) {
+        return this.inviteToCall(peerId);
+      }
       const peer = await this._requireReadyPeer(peerId);
       let stream = opts.stream || null;
       if (!stream) {
@@ -3344,60 +4303,37 @@
       }
       if (this.voiceSession) this._cleanupVoice('replaced', true);
       const sessionId = newTxId();
-      const v = {
-        sessionId,
-        peerId: peer.id,
-        peerDeviceId: peer.deviceId || '',
-        peerName: peer.name,
-        peerSas: peer.sas,
+      const v = this._createVoiceSessionObj(sessionId, {
+        hostId: this.selfId || '',
         direction: 'out',
         status: 'inviting',
-        route: this.opts.transportMode === 'relay' ? 'relay' : 'probing',
         ptt: !!opts.ptt,
         muted: !!opts.ptt,
         videoEnabled,
-        remoteVideoEnabled: false,
-        remoteMuted: false,
-        remoteAllowControl: false,
-        allowRemoteControl: !!this.opts.allowRemoteAvControl,
         facingMode,
-        voicePc: null,
         localStream: stream,
         rawVideoStream,
-        localVideoTrack,
-        videoSender: null,
-        remoteStream: null,
-        remoteVideoStream: null,
-        fallbackTimer: null,
-        disconnectTimer: null,
-        iceRestartTimer: null,
-        iceRestartAttempt: 0,
-        graceTimer: null,
-        relayCtx: null,
-        relaySource: null,
-        relayProc: null,
-        relayGain: null,
-        videoRelayTimer: null,
-        videoRelayVideo: null,
-        videoRelayCanvas: null,
-        videoRelayCtx: null,
-        videoRelayBusy: false,
-        videoSeq: 0,
-        makingOffer: false,
-        ignoreOffer: false,
-        seq: 0,
-        pendingIce: []
-      };
-      for (const tr of stream.getAudioTracks()) tr.enabled = !v.muted;
+        localVideoTrack
+      });
+      const cp = this._ensureCallParticipant(v, peer, 'out');
+      cp.status = 'inviting';
+      if (stream) {
+        for (const tr of stream.getAudioTracks()) tr.enabled = !v.muted;
+      }
       this.voiceSession = v;
+      this._syncVoicePrimary(v);
       this._syncWakeLock();
       const cipher = await encryptJson(peer.aesKey, {
         sessionId,
+        hostId: v.hostId,
         ptt: v.ptt,
         video: v.videoEnabled,
-        allowRemoteControl: v.allowRemoteControl
+        allowRemoteControl: v.allowRemoteControl,
+        isGroup: false,
+        memberIds: [this.selfId, peer.id].filter(Boolean)
       });
       this._sendSignal(peer.id, 'ktp-voice-invite', { cipher });
+      this._broadcastCallAnnounce(v, true);
       this._emit('voice-state', this._voiceSummary());
       if (v.videoEnabled && v.localVideoTrack) {
         this._emit('voice-local-video', { stream: new MediaStream([v.localVideoTrack]) });
@@ -3407,7 +4343,10 @@
 
     async acceptVoice(peerId, opts = {}) {
       const v = this.voiceSession;
-      if (!v || (peerId && v.peerId !== peerId)) return;
+      if (!v) return;
+      const targetId = peerId || v.peerId;
+      const cp = v.participants.get(targetId);
+      if (!cp) return;
       let stream = opts.stream || null;
       if (!stream) {
         try {
@@ -3440,11 +4379,32 @@
         v.videoEnabled = !!localVideoTrack;
       }
       v.status = 'connecting';
-      this._sendSignal(v.peerId, 'ktp-voice-accept', {
+      cp.status = 'connecting';
+      this._syncVoicePrimary(v);
+      this._sendSignal(targetId, 'ktp-voice-accept', {
         sessionId: v.sessionId,
         video: !!v.videoEnabled,
         allowRemoteControl: !!v.allowRemoteControl
       });
+      // For group call invites, also mesh directly with any other existing members
+      for (const mid of v.memberIds || []) {
+        if (!mid || mid === this.selfId || mid === targetId || !this.peers.has(mid)) continue;
+        const mPeer = this.peers.get(mid);
+        if (!mPeer || !mPeer.aesKey) continue;
+        const mcp = this._ensureCallParticipant(v, mPeer, 'out');
+        mcp.status = 'connecting';
+        const cipher = await encryptJson(mPeer.aesKey, {
+          sessionId: v.sessionId,
+          video: !!v.videoEnabled,
+          allowRemoteControl: !!v.allowRemoteControl
+        });
+        this._sendSignal(mPeer.id, 'ktp-call-join', { cipher });
+        if (this.selfId && this.selfId < mPeer.id) {
+          await this._beginCallPeerLeg(mPeer, v, mcp);
+        }
+      }
+      this._syncVoicePrimary(v);
+      this._broadcastCallAnnounce(v, true);
       this._emit('voice-state', this._voiceSummary());
       if (v.videoEnabled && v.localVideoTrack) {
         this._emit('voice-local-video', { stream: new MediaStream([v.localVideoTrack]) });
@@ -3458,8 +4418,10 @@
       if (!want) {
         v.videoEnabled = false;
         this._stopVoiceVideoRelayPump(v);
-        if (v.videoSender) {
-          try { await v.videoSender.replaceTrack(null); } catch (_) {}
+        for (const cp of v.participants.values()) {
+          if (cp.videoSender) {
+            try { await cp.videoSender.replaceTrack(null); } catch (_) {}
+          }
         }
         if (v.rawVideoStream) {
           for (const tr of v.rawVideoStream.getTracks()) { try { tr.stop(); } catch (_) {} }
@@ -3471,6 +4433,7 @@
         v.localVideoTrack = null;
         this._emit('voice-local-video', { stream: null });
         this._sendVoiceAvState(v);
+        this._broadcastCallAnnounce(v, true);
         this._emit('voice-state', this._voiceSummary());
         return;
       }
@@ -3487,39 +4450,47 @@
       if (rawStream) v.rawVideoStream = rawStream;
       v.localVideoTrack = nextTrack;
       v.videoEnabled = true;
-      if (v.voicePc) {
-        if (v.videoSender) {
-          try { await v.videoSender.replaceTrack(nextTrack); } catch (_) {}
-        } else {
-          const vs = v.voicePc.getSenders().find((sd) => sd.track && sd.track.kind === 'video');
-          if (vs) {
-            v.videoSender = vs;
-            try { await vs.replaceTrack(nextTrack); } catch (_) {}
+      const totalCount = v.participants.size + 1;
+      for (const cp of v.participants.values()) {
+        if (cp.voicePc) {
+          if (cp.videoSender) {
+            try { await cp.videoSender.replaceTrack(nextTrack); } catch (_) {}
+            this._tuneVoiceVideoSender(cp.videoSender, totalCount);
           } else {
-            try {
-              v.videoSender = v.voicePc.addTrack(nextTrack, new MediaStream([nextTrack]));
-              this._tuneVoiceVideoSender(v.videoSender);
-              await this._renegotiateVoice(v);
-            } catch (_) {}
+            const vs = cp.voicePc.getSenders().find((sd) => sd.track && sd.track.kind === 'video');
+            if (vs) {
+              cp.videoSender = vs;
+              try { await vs.replaceTrack(nextTrack); } catch (_) {}
+              this._tuneVoiceVideoSender(cp.videoSender, totalCount);
+            } else {
+              try {
+                cp.videoSender = cp.voicePc.addTrack(nextTrack, new MediaStream([nextTrack]));
+                this._tuneVoiceVideoSender(cp.videoSender, totalCount);
+                await this._renegotiateCallPeer(v, cp);
+              } catch (_) {}
+            }
           }
         }
-      }
-      if (v.route === 'relay') {
-        const peer = this.peers.get(v.peerId);
-        if (peer) this._startVoiceVideoRelayPump(peer, v);
+        if (cp.route === 'relay') {
+          const peer = this.peers.get(cp.peerId);
+          if (peer) this._startVoiceVideoRelayPump(peer, v);
+        }
       }
       this._emit('voice-local-video', { stream: new MediaStream([nextTrack]) });
       this._sendVoiceAvState(v);
+      this._broadcastCallAnnounce(v, true);
       this._emit('voice-state', this._voiceSummary());
     }
 
-    _tuneVoiceVideoSender(sender) {
+    _tuneVoiceVideoSender(sender, participantCount = 2) {
       if (!sender || typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') return;
       try {
         const p = sender.getParameters();
         p.encodings = (p.encodings && p.encodings.length) ? p.encodings : [{}];
-        p.encodings[0].maxBitrate = this.outgoingShare ? 900000 : 1500000;
-        p.encodings[0].maxFramerate = this.outgoingShare ? 18 : 24;
+        let br = participantCount >= 4 ? 520000 : (participantCount === 3 ? 800000 : 1500000);
+        if (this.outgoingShare) br = Math.round(br * 0.6);
+        p.encodings[0].maxBitrate = br;
+        p.encodings[0].maxFramerate = participantCount >= 4 ? 18 : 24;
         sender.setParameters(p).catch(() => {});
       } catch (_) {}
     }
@@ -3528,16 +4499,16 @@
       const v = this.voiceSession;
       if (!v || !newTrack) return;
       v.localStream = new MediaStream([newTrack]);
-      if (v.voicePc) {
-        const sender = v.voicePc.getSenders().find((sd) => sd.track && sd.track.kind === 'audio');
-        if (sender) {
-          try { await sender.replaceTrack(newTrack); } catch (_) {}
+      for (const cp of v.participants.values()) {
+        if (cp.voicePc) {
+          const sender = cp.voicePc.getSenders().find((sd) => sd.track && sd.track.kind === 'audio');
+          if (sender) { try { await sender.replaceTrack(newTrack); } catch (_) {} }
         }
       }
       if (v.relayCtx) {
         this._stopVoiceRelayPump(v);
-        const peer = this.peers.get(v.peerId);
-        if (peer) this._startVoiceRelayPump(peer, v);
+        const firstPeer = this.peers.get(v.peerId);
+        if (firstPeer) this._startVoiceRelayPump(firstPeer, v);
       }
     }
 
@@ -3549,8 +4520,10 @@
       if (!keepRaw && oldTrack && oldTrack !== newTrack) {
         try { oldTrack.stop(); } catch (_) {}
       }
-      if (v.voicePc && v.videoSender) {
-        try { await v.videoSender.replaceTrack(newTrack); } catch (_) {}
+      for (const cp of v.participants.values()) {
+        if (cp.voicePc && cp.videoSender) {
+          try { await cp.videoSender.replaceTrack(newTrack); } catch (_) {}
+        }
       }
       if (v.videoRelayVideo) {
         v.videoRelayVideo.srcObject = new MediaStream([newTrack]);
@@ -3579,26 +4552,27 @@
       this._emit('voice-state', this._voiceSummary());
     }
 
-    async _renegotiateVoice(v) {
-      if (!v || this.voiceSession !== v || !v.voicePc || this.opts.transportMode === 'relay') return;
-      if (v.voicePc.signalingState !== 'stable') return;
+    async _renegotiateCallPeer(v, cp) {
+      if (!v || this.voiceSession !== v || !cp || !cp.voicePc || this.opts.transportMode === 'relay') return;
+      if (cp.voicePc.signalingState !== 'stable') return;
       try {
-        v.makingOffer = true;
-        const offer = await v.voicePc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
-        if (this.voiceSession !== v || !v.voicePc) return;
-        await v.voicePc.setLocalDescription(offer);
-        this._sendSignal(v.peerId, 'ktp-voice-sdp', { sessionId: v.sessionId, sdp: v.voicePc.localDescription.toJSON() });
+        cp.makingOffer = true;
+        const offer = await cp.voicePc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
+        if (this.voiceSession !== v || !cp.voicePc) return;
+        await cp.voicePc.setLocalDescription(offer);
+        this._sendSignal(cp.peerId, 'ktp-voice-sdp', { sessionId: v.sessionId, sdp: cp.voicePc.localDescription.toJSON() });
       } catch (_) {}
       finally {
-        v.makingOffer = false;
+        cp.makingOffer = false;
       }
     }
 
-    rejectVoice() {
+    rejectVoice(peerId = null) {
       const v = this.voiceSession;
       if (!v) return;
-      this._sendSignal(v.peerId, 'ktp-voice-reject', { sessionId: v.sessionId });
-      this._cleanupVoice('rejected', false);
+      const pid = peerId || v.peerId;
+      this._sendSignal(pid, 'ktp-voice-reject', { sessionId: v.sessionId });
+      this._removeCallParticipant(pid, 'rejected', false);
     }
 
     stopVoice(reason = 'user') {
@@ -3616,19 +4590,51 @@
       this._emit('voice-state', this._voiceSummary());
     }
 
+    _removeCallParticipant(peerId, reason, notify) {
+      const v = this.voiceSession;
+      if (!v || !v.participants) return;
+      const cp = v.participants.get(peerId);
+      if (!cp) return;
+      v.participants.delete(peerId);
+      clearTimeout(cp.fallbackTimer); cp.fallbackTimer = null;
+      clearTimeout(cp.disconnectTimer); cp.disconnectTimer = null;
+      clearTimeout(cp.iceRestartTimer); cp.iceRestartTimer = null;
+      if (cp.voicePc) { try { cp.voicePc.close(); } catch (_) {} cp.voicePc = null; }
+      if (notify && this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this._sendSignal(peerId, 'ktp-voice-stop', { sessionId: v.sessionId, reason });
+      }
+      this._emit('voice-peer-left', { sessionId: v.sessionId, peerId, peerName: cp.peerName, reason });
+      if (v.participants.size === 0) {
+        this._cleanupVoice(reason || 'all-left', false);
+        return;
+      }
+      // Stop relay pumps only if NO remaining participant needs relay
+      const anyRelay = Array.from(v.participants.values()).some((p) => p.route === 'relay');
+      if (!anyRelay) {
+        this._stopVoiceRelayPump(v);
+        this._stopVoiceVideoRelayPump(v);
+      }
+      this._syncVoicePrimary(v);
+      this._broadcastCallAnnounce(v, true);
+      this._emit('voice-state', this._voiceSummary());
+    }
+
     _cleanupVoice(reason, notify) {
       const v = this.voiceSession;
       if (!v) return;
       this.voiceSession = null;
       this._clearSessionGrace(v);
-      clearTimeout(v.fallbackTimer); v.fallbackTimer = null;
-      clearTimeout(v.disconnectTimer); v.disconnectTimer = null;
-      clearTimeout(v.iceRestartTimer); v.iceRestartTimer = null;
       this._stopVoiceRelayPump(v);
       this._stopVoiceVideoRelayPump(v);
-      if (v.voicePc) {
-        try { v.voicePc.close(); } catch (_) {}
-        v.voicePc = null;
+      const pids = v.participants ? Array.from(v.participants.keys()) : [v.peerId];
+      if (v.participants) {
+        for (const cp of v.participants.values()) {
+          clearTimeout(cp.fallbackTimer);
+          clearTimeout(cp.disconnectTimer);
+          clearTimeout(cp.iceRestartTimer);
+          if (cp.voicePc) { try { cp.voicePc.close(); } catch (_) {} cp.voicePc = null; }
+        }
+        v.participants.clear();
       }
       if (v.localStream) {
         for (const tr of v.localStream.getTracks()) { try { tr.stop(); } catch (_) {} }
@@ -3640,225 +4646,270 @@
         try { v.localVideoTrack.stop(); } catch (_) {}
       }
       if (notify) {
-        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-          this._sendSignal(v.peerId, 'ktp-voice-stop', { sessionId: v.sessionId, reason });
-        } else {
-          this._queueStop(v.peerDeviceId, 'ktp-voice-stop', v.sessionId, reason);
+        for (const pid of pids) {
+          if (!pid) continue;
+          if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+            this._sendSignal(pid, 'ktp-voice-stop', { sessionId: v.sessionId, reason });
+          } else {
+            this._queueStop(v.peerDeviceId, 'ktp-voice-stop', v.sessionId, reason);
+          }
         }
       }
+      this._broadcastCallAnnounce(v, false);
+      this.roomCalls.delete(v.sessionId);
+      this._emit('room-calls', Array.from(this.roomCalls.values()));
       this._syncWakeLock();
       this._emit('voice-ended', { sessionId: v.sessionId, peerId: v.peerId, reason });
     }
 
-    _scheduleVoiceIceRestart(peer, v, immediate = false) {
-      if (this.voiceSession !== v || !v.voicePc) return;
+    _scheduleVoiceIceRestart(peer, v, immediate = false, cp = null) {
+      const target = cp || (v.participants && v.participants.get(peer.id));
+      if (this.voiceSession !== v || !target || !target.voicePc) return;
       if (this.opts.transportMode === 'relay') return;
-      if (v.iceRestartAttempt >= ICE_RESTART_BACKOFFS.length) return;
-      clearTimeout(v.iceRestartTimer);
-      const delay = immediate ? 0 : ICE_RESTART_BACKOFFS[v.iceRestartAttempt];
-      v.iceRestartAttempt++;
-      v.iceRestartTimer = setTimeout(async () => {
-        if (this.voiceSession !== v || !v.voicePc) return;
-        if (v.voicePc.iceConnectionState === 'connected' || v.voicePc.iceConnectionState === 'completed') return;
+      if ((target.iceRestartAttempt || 0) >= ICE_RESTART_BACKOFFS.length) return;
+      clearTimeout(target.iceRestartTimer);
+      const delay = immediate ? 0 : ICE_RESTART_BACKOFFS[target.iceRestartAttempt || 0];
+      target.iceRestartAttempt = (target.iceRestartAttempt || 0) + 1;
+      target.iceRestartTimer = setTimeout(async () => {
+        if (this.voiceSession !== v || !target.voicePc) return;
+        if (target.voicePc.iceConnectionState === 'connected' || target.voicePc.iceConnectionState === 'completed') return;
         try {
-          const offer = await v.voicePc.createOffer({ iceRestart: true, offerToReceiveAudio: true });
-          if (this.voiceSession !== v || !v.voicePc) return;
-          await v.voicePc.setLocalDescription(offer);
-          this._sendSignal(v.peerId, 'ktp-voice-sdp', { sessionId: v.sessionId, sdp: v.voicePc.localDescription.toJSON() });
+          const offer = await target.voicePc.createOffer({ iceRestart: true, offerToReceiveAudio: true });
+          if (this.voiceSession !== v || !target.voicePc) return;
+          await target.voicePc.setLocalDescription(offer);
+          this._sendSignal(target.peerId, 'ktp-voice-sdp', { sessionId: v.sessionId, sdp: target.voicePc.localDescription.toJSON() });
         } catch (_) {}
       }, delay);
     }
 
     async _beginOutgoingVoice(peer, v) {
-      if (this.voiceSession !== v) return;
+      const cp = this._ensureCallParticipant(v, peer, 'out');
+      return this._beginCallPeerLeg(peer, v, cp);
+    }
+
+    async _beginCallPeerLeg(peer, v, cp) {
+      if (this.voiceSession !== v || !cp) return;
       if (this.opts.transportMode === 'relay' || !this.diag.p2pSupported) {
+        cp.route = 'relay';
+        cp.status = 'live';
+        this._syncVoicePrimary(v);
         this._sendSignal(peer.id, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
         this._startVoiceRelayPump(peer, v);
         if (v.videoEnabled) this._startVoiceVideoRelayPump(peer, v);
+        this._emit('voice-state', this._voiceSummary());
         return;
       }
       let pc;
       try {
         pc = new RTCPeerConnection(this._getRtcConfig());
       } catch (_) {
+        cp.route = 'relay';
+        cp.status = 'live';
+        this._syncVoicePrimary(v);
         this._sendSignal(peer.id, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
         this._startVoiceRelayPump(peer, v);
         if (v.videoEnabled) this._startVoiceVideoRelayPump(peer, v);
+        this._emit('voice-state', this._voiceSummary());
         return;
       }
-      v.voicePc = pc;
+      cp.voicePc = pc;
       if (v.localStream) {
         for (const tr of v.localStream.getTracks()) {
-          const sd = pc.addTrack(tr, v.localStream);
-          if (typeof sd.getParameters === 'function' && typeof sd.setParameters === 'function') {
-            try {
-              const p = sd.getParameters();
-              p.encodings = (p.encodings && p.encodings.length) ? p.encodings : [{}];
-              p.encodings[0].maxBitrate = 48000;
-              sd.setParameters(p).catch(() => {});
-            } catch (_) {}
-          }
+          cp.audioSender = pc.addTrack(tr, v.localStream);
         }
       }
       if (v.videoEnabled && v.localVideoTrack) {
-        v.videoSender = pc.addTrack(v.localVideoTrack, new MediaStream([v.localVideoTrack]));
-        this._tuneVoiceVideoSender(v.videoSender);
+        cp.videoSender = pc.addTrack(v.localVideoTrack, new MediaStream([v.localVideoTrack]));
+        this._tuneVoiceVideoSender(cp.videoSender, v.participants.size + 1);
       }
       pc.addEventListener('icecandidate', (ev) => {
         if (ev.candidate && this.voiceSession === v) {
-          this._sendSignal(v.peerId, 'ktp-voice-ice', { sessionId: v.sessionId, candidate: ev.candidate.toJSON() });
+          this._sendSignal(peer.id, 'ktp-voice-ice', { sessionId: v.sessionId, candidate: ev.candidate.toJSON() });
         }
       });
       pc.addEventListener('track', (ev) => {
         if (this.voiceSession !== v) return;
         const st = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
         if (ev.track.kind === 'video') {
-          v.remoteVideoStream = st;
-          v.remoteVideoEnabled = true;
-          v.route = 'webrtc';
-          v.status = 'live';
-          this._stopVoiceVideoRelayPump(v);
-          this._emit('voice-video-stream', { ...this._voiceSummary(), stream: st });
+          cp.remoteVideoStream = st;
+          cp.remoteVideoEnabled = true;
+          cp.route = 'webrtc';
+          cp.status = 'live';
+          this._syncVoicePrimary(v);
+          this._emit('voice-video-stream', { ...this._voiceSummary(), peerId: peer.id, peerName: peer.name, stream: st });
           this._emit('voice-state', this._voiceSummary());
         } else {
-          v.remoteStream = st;
-          v.route = 'webrtc';
-          v.status = 'live';
-          this._stopVoiceRelayPump(v);
-          this._emit('voice-stream', { ...this._voiceSummary(), stream: st });
+          cp.remoteStream = st;
+          cp.route = 'webrtc';
+          cp.status = 'live';
+          this._syncVoicePrimary(v);
+          this._emit('voice-stream', { ...this._voiceSummary(), peerId: peer.id, peerName: peer.name, stream: st });
         }
       });
       const onVoiceConn = () => {
-        if (this.voiceSession !== v || v.voicePc !== pc) return;
+        if (this.voiceSession !== v || cp.voicePc !== pc) return;
         const st = pc.iceConnectionState;
         const cs = pc.connectionState;
         if (st === 'connected' || st === 'completed' || cs === 'connected') {
-          clearTimeout(v.fallbackTimer); v.fallbackTimer = null;
-          clearTimeout(v.disconnectTimer); v.disconnectTimer = null;
-          clearTimeout(v.iceRestartTimer); v.iceRestartTimer = null;
-          v.iceRestartAttempt = 0;
-          this._stopVoiceRelayPump(v);
-          this._stopVoiceVideoRelayPump(v);
-          v.route = 'webrtc';
-          v.status = 'live';
-          this._sendSignal(v.peerId, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'webrtc' });
-          this._sendVoiceAvState(v);
+          clearTimeout(cp.fallbackTimer); cp.fallbackTimer = null;
+          clearTimeout(cp.disconnectTimer); cp.disconnectTimer = null;
+          clearTimeout(cp.iceRestartTimer); cp.iceRestartTimer = null;
+          cp.iceRestartAttempt = 0;
+          cp.route = 'webrtc';
+          cp.status = 'live';
+          this._syncVoicePrimary(v);
+          const anyRelay = Array.from(v.participants.values()).some((p) => p.route === 'relay');
+          if (!anyRelay) {
+            this._stopVoiceRelayPump(v);
+            this._stopVoiceVideoRelayPump(v);
+          }
+          this._sendSignal(peer.id, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'webrtc' });
+          this._sendVoiceAvState(v, peer.id);
           this._emit('voice-state', this._voiceSummary());
         } else if (st === 'failed' || cs === 'failed') {
-          clearTimeout(v.disconnectTimer); v.disconnectTimer = null;
-          const activePeer = this.peers.get(v.peerId) || peer;
-          this._sendSignal(v.peerId, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
+          clearTimeout(cp.disconnectTimer); cp.disconnectTimer = null;
+          cp.route = 'relay';
+          cp.status = 'live';
+          this._syncVoicePrimary(v);
+          const activePeer = this.peers.get(peer.id) || peer;
+          this._sendSignal(peer.id, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
           this._startVoiceRelayPump(activePeer, v);
           if (v.videoEnabled) this._startVoiceVideoRelayPump(activePeer, v);
-          this._scheduleVoiceIceRestart(activePeer, v);
-        } else if (st === 'disconnected' && !v.disconnectTimer) {
-          v.disconnectTimer = setTimeout(() => {
-            v.disconnectTimer = null;
-            if (this.voiceSession !== v || v.voicePc !== pc) return;
+          this._scheduleVoiceIceRestart(activePeer, v, false, cp);
+          this._emit('voice-state', this._voiceSummary());
+        } else if (st === 'disconnected' && !cp.disconnectTimer) {
+          cp.disconnectTimer = setTimeout(() => {
+            cp.disconnectTimer = null;
+            if (this.voiceSession !== v || cp.voicePc !== pc) return;
             if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed') {
-              const activePeer = this.peers.get(v.peerId) || peer;
-              this._sendSignal(v.peerId, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
+              cp.route = 'relay';
+              cp.status = 'live';
+              this._syncVoicePrimary(v);
+              const activePeer = this.peers.get(peer.id) || peer;
+              this._sendSignal(peer.id, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
               this._startVoiceRelayPump(activePeer, v);
               if (v.videoEnabled) this._startVoiceVideoRelayPump(activePeer, v);
-              this._scheduleVoiceIceRestart(activePeer, v);
+              this._scheduleVoiceIceRestart(activePeer, v, false, cp);
+              this._emit('voice-state', this._voiceSummary());
             }
           }, ICE_DISCONNECT_GRACE_MS);
         }
       };
       pc.addEventListener('iceconnectionstatechange', onVoiceConn);
       pc.addEventListener('connectionstatechange', onVoiceConn);
-      v.fallbackTimer = setTimeout(() => {
-        if (this.voiceSession === v && v.route !== 'webrtc') {
-          const activePeer = this.peers.get(v.peerId) || peer;
-          this._sendSignal(v.peerId, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
+      cp.fallbackTimer = setTimeout(() => {
+        if (this.voiceSession === v && cp.route !== 'webrtc') {
+          cp.route = 'relay';
+          cp.status = 'live';
+          this._syncVoicePrimary(v);
+          const activePeer = this.peers.get(peer.id) || peer;
+          this._sendSignal(peer.id, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
           this._startVoiceRelayPump(activePeer, v);
           if (v.videoEnabled) this._startVoiceVideoRelayPump(activePeer, v);
+          this._emit('voice-state', this._voiceSummary());
         }
       }, VOICE_P2P_TIMEOUT_MS);
       try {
-        v.makingOffer = true;
+        cp.makingOffer = true;
         const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
         await pc.setLocalDescription(offer);
-        this._sendSignal(v.peerId, 'ktp-voice-sdp', { sessionId: v.sessionId, sdp: pc.localDescription.toJSON() });
+        this._sendSignal(peer.id, 'ktp-voice-sdp', { sessionId: v.sessionId, sdp: pc.localDescription.toJSON() });
       } catch (_) {
-        this._sendSignal(v.peerId, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
+        cp.route = 'relay';
+        cp.status = 'live';
+        this._syncVoicePrimary(v);
+        this._sendSignal(peer.id, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
         this._startVoiceRelayPump(peer, v);
         if (v.videoEnabled) this._startVoiceVideoRelayPump(peer, v);
+        this._emit('voice-state', this._voiceSummary());
       } finally {
-        v.makingOffer = false;
+        cp.makingOffer = false;
       }
     }
 
     async _handleVoiceSdp(peer, payload) {
       const v = this.voiceSession;
       if (!v || v.sessionId !== payload?.sessionId || !payload.sdp) return;
-      if (payload.sdp.type === 'answer' && v.voicePc) {
+      const cp = this._ensureCallParticipant(v, peer, 'in');
+      if (payload.sdp.type === 'answer' && cp.voicePc) {
         try {
-          await v.voicePc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
-          for (const c of v.pendingIce || []) { try { await v.voicePc.addIceCandidate(new RTCIceCandidate(c)); } catch (_) {} }
-          v.pendingIce = [];
+          await cp.voicePc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+          for (const c of cp.pendingIce || []) { try { await cp.voicePc.addIceCandidate(new RTCIceCandidate(c)); } catch (_) {} }
+          cp.pendingIce = [];
         } catch (_) {}
         return;
       }
       if (payload.sdp.type === 'offer') {
-        if (!v.voicePc) {
+        if (!cp.voicePc) {
           const pc = new RTCPeerConnection(this._getRtcConfig());
-          v.voicePc = pc;
+          cp.voicePc = pc;
           if (v.localStream) {
-            for (const tr of v.localStream.getTracks()) pc.addTrack(tr, v.localStream);
+            for (const tr of v.localStream.getTracks()) cp.audioSender = pc.addTrack(tr, v.localStream);
           }
           if (v.videoEnabled && v.localVideoTrack) {
-            v.videoSender = pc.addTrack(v.localVideoTrack, new MediaStream([v.localVideoTrack]));
-            this._tuneVoiceVideoSender(v.videoSender);
+            cp.videoSender = pc.addTrack(v.localVideoTrack, new MediaStream([v.localVideoTrack]));
+            this._tuneVoiceVideoSender(cp.videoSender, v.participants.size + 1);
           }
           pc.addEventListener('icecandidate', (ev) => {
             if (ev.candidate && this.voiceSession === v) {
-              this._sendSignal(v.peerId, 'ktp-voice-ice', { sessionId: v.sessionId, candidate: ev.candidate.toJSON() });
+              this._sendSignal(peer.id, 'ktp-voice-ice', { sessionId: v.sessionId, candidate: ev.candidate.toJSON() });
             }
           });
           pc.addEventListener('track', (ev) => {
             if (this.voiceSession !== v) return;
             const st = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
             if (ev.track.kind === 'video') {
-              v.remoteVideoStream = st;
-              v.remoteVideoEnabled = true;
-              v.route = 'webrtc';
-              v.status = 'live';
-              this._stopVoiceVideoRelayPump(v);
-              this._emit('voice-video-stream', { ...this._voiceSummary(), stream: st });
+              cp.remoteVideoStream = st;
+              cp.remoteVideoEnabled = true;
+              cp.route = 'webrtc';
+              cp.status = 'live';
+              this._syncVoicePrimary(v);
+              this._emit('voice-video-stream', { ...this._voiceSummary(), peerId: peer.id, peerName: peer.name, stream: st });
               this._emit('voice-state', this._voiceSummary());
             } else {
-              v.remoteStream = st;
-              v.route = 'webrtc';
-              v.status = 'live';
-              this._stopVoiceRelayPump(v);
-              this._emit('voice-stream', { ...this._voiceSummary(), stream: st });
+              cp.remoteStream = st;
+              cp.route = 'webrtc';
+              cp.status = 'live';
+              this._syncVoicePrimary(v);
+              this._emit('voice-stream', { ...this._voiceSummary(), peerId: peer.id, peerName: peer.name, stream: st });
             }
           });
           const onInVoiceConn = () => {
-            if (this.voiceSession !== v || v.voicePc !== pc) return;
+            if (this.voiceSession !== v || cp.voicePc !== pc) return;
             const st = pc.iceConnectionState;
             if (st === 'connected' || st === 'completed') {
-              clearTimeout(v.disconnectTimer); v.disconnectTimer = null;
-              this._stopVoiceRelayPump(v);
-              this._stopVoiceVideoRelayPump(v);
-              v.route = 'webrtc';
-              v.status = 'live';
-              this._sendVoiceAvState(v);
+              clearTimeout(cp.disconnectTimer); cp.disconnectTimer = null;
+              cp.route = 'webrtc';
+              cp.status = 'live';
+              this._syncVoicePrimary(v);
+              const anyRelay = Array.from(v.participants.values()).some((p) => p.route === 'relay');
+              if (!anyRelay) {
+                this._stopVoiceRelayPump(v);
+                this._stopVoiceVideoRelayPump(v);
+              }
+              this._sendVoiceAvState(v, peer.id);
               this._emit('voice-state', this._voiceSummary());
             } else if (st === 'failed') {
-              const activePeer = this.peers.get(v.peerId) || peer;
-              this._sendSignal(v.peerId, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
+              cp.route = 'relay';
+              cp.status = 'live';
+              this._syncVoicePrimary(v);
+              const activePeer = this.peers.get(peer.id) || peer;
+              this._sendSignal(peer.id, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
               this._startVoiceRelayPump(activePeer, v);
               if (v.videoEnabled) this._startVoiceVideoRelayPump(activePeer, v);
-            } else if (st === 'disconnected' && !v.disconnectTimer) {
-              v.disconnectTimer = setTimeout(() => {
-                v.disconnectTimer = null;
+              this._emit('voice-state', this._voiceSummary());
+            } else if (st === 'disconnected' && !cp.disconnectTimer) {
+              cp.disconnectTimer = setTimeout(() => {
+                cp.disconnectTimer = null;
                 if (this.voiceSession === v && pc.iceConnectionState === 'disconnected') {
-                  const activePeer = this.peers.get(v.peerId) || peer;
-                  this._sendSignal(v.peerId, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
+                  cp.route = 'relay';
+                  cp.status = 'live';
+                  this._syncVoicePrimary(v);
+                  const activePeer = this.peers.get(peer.id) || peer;
+                  this._sendSignal(peer.id, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
                   this._startVoiceRelayPump(activePeer, v);
                   if (v.videoEnabled) this._startVoiceVideoRelayPump(activePeer, v);
+                  this._emit('voice-state', this._voiceSummary());
                 }
               }, ICE_DISCONNECT_GRACE_MS);
             }
@@ -3868,19 +4919,19 @@
         }
         try {
           const polite = !!(this.selfId && this.selfId > peer.id);
-          const readyForOffer = !v.makingOffer && (v.voicePc.signalingState === 'stable');
+          const readyForOffer = !cp.makingOffer && (cp.voicePc.signalingState === 'stable');
           const collision = !readyForOffer;
-          v.ignoreOffer = !polite && collision;
-          if (v.ignoreOffer) return;
+          cp.ignoreOffer = !polite && collision;
+          if (cp.ignoreOffer) return;
           if (collision) {
-            try { await v.voicePc.setLocalDescription({ type: 'rollback' }); } catch (_) {}
+            try { await cp.voicePc.setLocalDescription({ type: 'rollback' }); } catch (_) {}
           }
-          await v.voicePc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
-          for (const c of v.pendingIce || []) { try { await v.voicePc.addIceCandidate(new RTCIceCandidate(c)); } catch (_) {} }
-          v.pendingIce = [];
-          const ans = await v.voicePc.createAnswer();
-          await v.voicePc.setLocalDescription(ans);
-          this._sendSignal(v.peerId, 'ktp-voice-sdp', { sessionId: v.sessionId, sdp: v.voicePc.localDescription.toJSON() });
+          await cp.voicePc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+          for (const c of cp.pendingIce || []) { try { await cp.voicePc.addIceCandidate(new RTCIceCandidate(c)); } catch (_) {} }
+          cp.pendingIce = [];
+          const ans = await cp.voicePc.createAnswer();
+          await cp.voicePc.setLocalDescription(ans);
+          this._sendSignal(peer.id, 'ktp-voice-sdp', { sessionId: v.sessionId, sdp: cp.voicePc.localDescription.toJSON() });
         } catch (_) {}
       }
     }
@@ -3888,11 +4939,12 @@
     async _handleVoiceIce(peer, payload) {
       const v = this.voiceSession;
       if (!v || v.sessionId !== payload?.sessionId || !payload.candidate) return;
-      if (v.voicePc && v.voicePc.remoteDescription) {
-        try { await v.voicePc.addIceCandidate(new RTCIceCandidate(payload.candidate)); } catch (_) {}
+      const cp = this._ensureCallParticipant(v, peer, 'in');
+      if (cp.voicePc && cp.voicePc.remoteDescription) {
+        try { await cp.voicePc.addIceCandidate(new RTCIceCandidate(payload.candidate)); } catch (_) {}
       } else {
-        v.pendingIce = v.pendingIce || [];
-        v.pendingIce.push(payload.candidate);
+        cp.pendingIce = cp.pendingIce || [];
+        cp.pendingIce.push(payload.candidate);
       }
     }
 
@@ -3934,45 +4986,46 @@
       });
       v.videoRelayTimer = createBgInterval(async () => {
         if (this.voiceSession !== v || !v.videoEnabled || v.videoRelayBusy) return;
-        const activePeer = this.peers.get(v.peerId);
-        if (!activePeer || !activePeer.aesKey || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-        // Strict voice-over-video QoS: skip video frames when socket buffer climbs
-        const concurrent = !!(this.outgoingShare || this.incomingShare);
+        const relayPeers = Array.from(v.participants.values())
+          .filter((cp) => cp.route === 'relay')
+          .map((cp) => this.peers.get(cp.peerId))
+          .filter((p) => p && p.aesKey);
+        if (!relayPeers.length || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+        const concurrent = !!(this.outgoingShare || this.incomingShare) || v.participants.size >= 2;
         if ((this.ws.bufferedAmount || 0) > (concurrent ? 96 * 1024 : 160 * 1024)) return;
         const vw = video.videoWidth;
         const vh = video.videoHeight;
         if (!vw || !vh) return;
         v.videoRelayBusy = true;
         try {
-          const maxW = concurrent ? 480 : 640;
+          const maxW = v.participants.size >= 3 ? 360 : (concurrent ? 480 : 640);
           const scale = vw > maxW ? maxW / vw : 1;
           const tw = Math.max(2, Math.round(vw * scale));
           const th = Math.max(2, Math.round(vh * scale));
           if (canvas.width !== tw || canvas.height !== th) { canvas.width = tw; canvas.height = th; }
           ctx.drawImage(video, 0, 0, tw, th);
-          let blob = await toBlob('image/webp', concurrent ? 0.56 : 0.65);
+          let blob = await toBlob('image/webp', concurrent ? 0.54 : 0.65);
           let isWebp = !!(blob && blob.type === 'image/webp');
           if (!blob || !blob.size) {
-            blob = await toBlob('image/jpeg', concurrent ? 0.60 : 0.68);
+            blob = await toBlob('image/jpeg', concurrent ? 0.58 : 0.68);
             isWebp = false;
           }
           if (!blob || !blob.size || this.voiceSession !== v) return;
           const bytes = new Uint8Array(await blob.arrayBuffer());
           const seq = v.videoSeq = (v.videoSeq || 0) + 1;
-          const frame = await encryptMediaFrame(activePeer.aesKey, v.sessionId, seq, isWebp ? 1 : 0, bytes);
-          if (this.voiceSession === v) this._sendMediaBinary(activePeer, frame);
+          for (const rp of relayPeers) {
+            const frame = await encryptMediaFrame(rp.aesKey, v.sessionId, seq, isWebp ? 1 : 0, bytes);
+            if (this.voiceSession === v) this._sendMediaBinary(rp, frame);
+          }
         } catch (_) {}
         finally {
           v.videoRelayBusy = false;
         }
-      }, this.outgoingShare ? 150 : 100);
+      }, this.outgoingShare || v.participants.size >= 2 ? 150 : 100);
     }
 
     _startVoiceRelayPump(peer, v) {
       if (this.voiceSession !== v || v.relayCtx) return;
-      v.route = 'relay';
-      v.status = 'live';
-      this._emit('voice-state', this._voiceSummary());
       if (!v.localStream || !v.localStream.getAudioTracks().length) return;
       const AC = typeof AudioContext !== 'undefined' ? AudioContext : (typeof webkitAudioContext !== 'undefined' ? webkitAudioContext : null);
       if (!AC) return;
@@ -3986,8 +5039,11 @@
         let carry = new Int16Array(0);
         proc.onaudioprocess = (ev) => {
           if (this.voiceSession !== v || v.muted) return;
-          const activePeer = this.peers.get(v.peerId);
-          if (!activePeer || !activePeer.aesKey || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+          const relayPeers = Array.from(v.participants.values())
+            .filter((cp) => cp.route === 'relay')
+            .map((cp) => this.peers.get(cp.peerId))
+            .filter((p) => p && p.aesKey);
+          if (!relayPeers.length || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
           if (this.ws.bufferedAmount > 512 * 1024) return;
           const chunk = floatToInt16Resampled(ev.inputBuffer.getChannelData(0), ctx.sampleRate, AUDIO_SAMPLE_RATE);
           const merged = new Int16Array(carry.length + chunk.length);
@@ -3998,9 +5054,11 @@
             const slice = merged.subarray(off, off + AUDIO_FRAME_SAMPLES);
             const raw = new Uint8Array(slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength));
             const seq = v.seq = (v.seq || 0) + 1;
-            encryptAudioFrame(activePeer.aesKey, v.sessionId, seq, 0x01, raw).then((frame) => {
-              if (this.voiceSession === v) this._sendMediaBinary(activePeer, frame);
-            }).catch(() => {});
+            for (const rp of relayPeers) {
+              encryptAudioFrame(rp.aesKey, v.sessionId, seq, 0x01, raw).then((frame) => {
+                if (this.voiceSession === v) this._sendFastBinary(rp, frame);
+              }).catch(() => {});
+            }
             off += AUDIO_FRAME_SAMPLES;
           }
           carry = merged.subarray(off).slice();
@@ -4019,17 +5077,18 @@
       try {
         const hasher = new Sha256();
         const total = tx.totalChunks;
+        const chunkSize = tx.chunkSize || SAFE_CHUNK_SIZE;
         const startIdx = tx.resumedFrom || 0;
         let lastUiAt = 0;
         const readChunk = (i) => {
           if (i >= total) return null;
-          const start = i * CHUNK_SIZE;
-          const end = Math.min(tx.size, start + CHUNK_SIZE);
+          const start = i * chunkSize;
+          const end = Math.min(tx.size, start + chunkSize);
           return end > start
             ? tx.file.slice(start, end).arrayBuffer().then((b) => new Uint8Array(b))
             : Promise.resolve(new Uint8Array(0));
         };
-        // Pipelined parallel AES-GCM batch encryption (TX_BATCH=4) + sequential SHA-256 & ordered send
+        // Pipelined parallel AES-GCM batch encryption (TX_BATCH=6) + sequential SHA-256 & ordered send
         const prepQueue = [];
         let prepCursor = 0;
         const fillBatch = () => {
@@ -4057,10 +5116,10 @@
             continue;
           }
 
-          while (idx - tx.acked >= WINDOW_SIZE && !tx.cancelled) {
+          while (idx - tx.acked >= (tx.cwnd || WINDOW_SIZE) && !tx.cancelled) {
             await new Promise((resolve) => {
               tx._ackWait = resolve;
-              setTimeout(() => { if (tx._ackWait === resolve) { tx._ackWait = null; resolve(); } }, 280);
+              setTimeout(() => { if (tx._ackWait === resolve) { tx._ackWait = null; resolve(); } }, 240);
             });
           }
           if (tx.cancelled) return;
@@ -4086,14 +5145,28 @@
       const peer = this.peers.get(fromId);
       if (!peer || !peer.aesKey) return;
       const fType = (frameU8 && frameU8.byteLength >= HEADER_LEN && frameU8[0] === KTP_MAGIC) ? frameU8[2] : 0;
-      // Independent lanes: real-time audio & video NEVER block behind file transfers
-      if (fType === FRAME_AUDIO || fType === FRAME_VIDEO) {
+      // Tier 0/1 Independent lanes: audio, video, laser pointer, and RTT probes NEVER block behind file transfers
+      if (fType === FRAME_AUDIO || fType === FRAME_VIDEO || fType === FRAME_POINTER || fType === FRAME_CTRL) {
         this._processBinaryFrameOrdered(peer, frameU8, route).catch(() => {});
         return;
       }
-      peer.decryptChain = (peer.decryptChain || Promise.resolve()).then(() =>
-        this._processBinaryFrameOrdered(peer, frameU8, route)
-      ).catch(() => {});
+      // Tier 2: 6-way parallel AES-GCM RX decryption + reorder buffer inside _processBinaryFrameOrdered
+      peer.rxInFlight = peer.rxInFlight || 0;
+      peer.rxQueue = peer.rxQueue || [];
+      const pumpRx = () => {
+        while (peer.rxInFlight < RX_PARALLEL_MAX && peer.rxQueue.length > 0) {
+          const item = peer.rxQueue.shift();
+          peer.rxInFlight++;
+          this._processBinaryFrameOrdered(peer, item.frameU8, item.route)
+            .catch(() => {})
+            .finally(() => {
+              peer.rxInFlight--;
+              pumpRx();
+            });
+        }
+      };
+      peer.rxQueue.push({ frameU8, route });
+      pumpRx();
     }
 
     async _processBinaryFrameOrdered(peer, frameU8, route) {
@@ -4104,12 +5177,53 @@
         console.warn('[kwikr] chunk decrypt failed', e);
         return;
       }
+      if (decoded.type === FRAME_CTRL) {
+        const p = decoded.plain;
+        if (p && p.byteLength >= 9) {
+          const kind = p[0];
+          const dv = new DataView(p.buffer, p.byteOffset, p.byteLength);
+          const ts = dv.getFloat64(1, false);
+          if (kind === 0x01) {
+            const pong = new Uint8Array(9);
+            pong[0] = 0x02;
+            new DataView(pong.buffer).setFloat64(1, ts, false);
+            encryptCtrlFrame(peer.aesKey, '0000000000000000', this._ctrlSeq = (this._ctrlSeq + 1) >>> 0, pong)
+              .then((f) => this._sendFastBinary(peer, f))
+              .catch(() => {});
+          } else if (kind === 0x02) {
+            peer.p2pRttMs = Math.max(1, Math.round(performance.now() - ts));
+            this._emit('peer-update', this._peerPublic(peer));
+          }
+        }
+        return;
+      }
+
+      if (decoded.type === FRAME_POINTER) {
+        const pts = decodePointerBatch(decoded.plain);
+        if (!pts.length) return;
+        const ts = Date.now();
+        const mapped = pts.map((pt) => ({
+          peerId: peer.id,
+          peerName: peer.name,
+          x: pt.x,
+          y: pt.y,
+          phase: pt.phase,
+          ts
+        }));
+        this._emit('media-pointer-batch', { peerId: peer.id, peerName: peer.name, points: mapped });
+        for (const item of mapped) this._emit('media-pointer', item);
+        return;
+      }
+
       if (decoded.type === FRAME_VIDEO) {
         const v = this.voiceSession;
-        if (v && v.sessionId === decoded.txId && v.peerId === peer.id && v.route !== 'webrtc') {
-          const mime = decoded.flags === 1 ? 'image/webp' : 'image/jpeg';
-          const blob = new Blob([decoded.plain], { type: mime });
-          this._emit('voice-video-frame', { sessionId: v.sessionId, blob, seq: decoded.chunkIndex });
+        if (v && v.sessionId === decoded.txId && v.participants && v.participants.has(peer.id)) {
+          const cp = v.participants.get(peer.id);
+          if (cp.route !== 'webrtc') {
+            const mime = decoded.flags === 1 ? 'image/webp' : 'image/jpeg';
+            const blob = new Blob([decoded.plain], { type: mime });
+            this._emit('voice-video-frame', { sessionId: v.sessionId, peerId: peer.id, peerName: peer.name, blob, seq: decoded.chunkIndex });
+          }
           return;
         }
         const inc = this.incomingShare;
@@ -4153,8 +5267,8 @@
         const inc = this.incomingShare;
         if (isScreenAudio && inc && inc.sessionId === decoded.txId && inc.peerId === peer.id) {
           this._emit('media-audio-chunk', { sessionId: inc.sessionId, bytes: decoded.plain, seq: decoded.chunkIndex, sampleRate: AUDIO_SAMPLE_RATE });
-        } else if (v && v.sessionId === decoded.txId && v.peerId === peer.id) {
-          this._emit('voice-audio-chunk', { sessionId: v.sessionId, bytes: decoded.plain, seq: decoded.chunkIndex, sampleRate: AUDIO_SAMPLE_RATE });
+        } else if (v && v.sessionId === decoded.txId && v.participants && v.participants.has(peer.id)) {
+          this._emit('voice-audio-chunk', { sessionId: v.sessionId, peerId: peer.id, peerName: peer.name, bytes: decoded.plain, seq: decoded.chunkIndex, sampleRate: AUDIO_SAMPLE_RATE });
         } else {
           this._sendThrottledNack(peer.id, isScreenAudio ? 'ktp-media-stop' : 'ktp-voice-stop', decoded.txId);
         }
@@ -4166,16 +5280,28 @@
       if (!tx || tx.cancelled) return;
 
       tx.route = route;
-      if (decoded.chunkIndex !== tx.expectedIdx) return;
-      tx.parts.push(decoded.plain);
-      tx.hasher.update(decoded.plain);
-      tx.recvBytes += decoded.plain.byteLength;
-      tx.expectedIdx++;
+      if (decoded.chunkIndex < tx.expectedIdx) return;
+      if (!tx.reorderBuf) tx.reorderBuf = new Map();
+      tx.reorderBuf.set(decoded.chunkIndex, decoded.plain);
 
-      if (tx.expectedIdx % ACK_EVERY === 0 || (decoded.flags & FLAG_LAST)) {
+      let drainedAny = false;
+      let sawLast = false;
+      while (tx.reorderBuf.has(tx.expectedIdx)) {
+        const part = tx.reorderBuf.get(tx.expectedIdx);
+        tx.reorderBuf.delete(tx.expectedIdx);
+        tx.parts.push(part);
+        tx.hasher.update(part);
+        tx.recvBytes += part.byteLength;
+        tx.expectedIdx++;
+        drainedAny = true;
+        if (tx.expectedIdx >= tx.totalChunks) sawLast = true;
+      }
+      if (!drainedAny) return;
+
+      if (sawLast || tx.expectedIdx % ACK_EVERY === 0 || (decoded.flags & FLAG_LAST)) {
         this._sendSignal(peer.id, 'ktp-ack', { txId: tx.txId, nextIdx: tx.expectedIdx });
       }
-      if ((decoded.flags & FLAG_LAST) || tx.expectedIdx === 1 || (tx.expectedIdx & 1) === 0) {
+      if (sawLast || tx.expectedIdx === 1 || (tx.expectedIdx & 1) === 0) {
         this._emit('tx-update', this._txSummary(tx));
       }
       this._tryFinalizeIncoming(peer, tx);
@@ -4204,7 +5330,24 @@
     }
   }
 
-  const api = { KwikrClient, Sha256, CHUNK_SIZE, WINDOW_SIZE, FRAME_CHUNK, FRAME_VIDEO, FRAME_AUDIO, SHARE_PRESETS };
+  const api = {
+    KwikrClient,
+    Sha256,
+    CHUNK_SIZE,
+    SAFE_CHUNK_SIZE,
+    FAST_CHUNK_SIZE,
+    WINDOW_SIZE,
+    FRAME_CHUNK,
+    FRAME_VIDEO,
+    FRAME_AUDIO,
+    FRAME_POINTER,
+    FRAME_CTRL,
+    SHARE_PRESETS,
+    encodePointerBatch,
+    decodePointerBatch,
+    encryptKtpFrame,
+    decryptChunkFrame
+  };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.KwikrProtocol = api;
 })(typeof window !== 'undefined' ? window : globalThis);

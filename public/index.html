@@ -487,6 +487,37 @@
     .viewer-stage.mode-relay canvas { display: block; }
     .viewer-stage.fit-cover video,
     .viewer-stage.fit-cover canvas { object-fit: cover; }
+    .viewer-stage.pip-active #viewer-video,
+    .viewer-stage.pip-active #viewer-canvas { opacity: 0 !important; pointer-events: none; }
+    .viewer-pip-placeholder {
+      position: absolute;
+      inset: 0;
+      z-index: 5;
+      background: #05070B;
+      color: #CBD5E1;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      text-align: center;
+      padding: 20px;
+    }
+    .viewer-stage.pip-active .viewer-pip-placeholder { display: flex; }
+    .viewer-pip-placeholder svg { width: 42px; height: 42px; color: #38BDF8; opacity: 0.9; }
+    .room-alert-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 10px 14px;
+      border-radius: 14px;
+      background: var(--card);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      box-shadow: var(--shadow-card);
+    }
+    .room-alert-banner.active { display: flex; }
     .viewer-waiting {
       position: absolute;
       inset: 0;
@@ -1024,6 +1055,173 @@
     }
     #call-local-video.show { display: block; }
     #call-local-video.mirror { transform: scaleX(-1); }
+
+    /* Multi-User Group Call Grid & Spotlight */
+    #call-group-grid {
+      display: none;
+      width: 100%;
+      height: 100%;
+      gap: 6px;
+      padding: 6px;
+      box-sizing: border-box;
+    }
+    .call-video-wrap.group-mode {
+      aspect-ratio: auto;
+      height: min(62dvh, 560px);
+      max-height: calc(100dvh - 180px);
+    }
+    .call-video-wrap.group-mode > #call-remote-video,
+    .call-video-wrap.group-mode > #call-remote-canvas,
+    .call-video-wrap.group-mode > #call-local-video,
+    .call-video-wrap.group-mode > #call-remote-empty,
+    .call-video-wrap.group-mode > .call-remote-badges { display: none !important; }
+    .call-video-wrap.group-mode > #call-group-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-auto-rows: minmax(0, 1fr);
+    }
+    .call-video-wrap.group-mode > #call-group-grid[data-count="3"] .call-tile:first-child {
+      grid-column: span 2;
+    }
+    .call-video-wrap.group-mode > #call-group-grid[data-count="5"],
+    .call-video-wrap.group-mode > #call-group-grid[data-count="6"] {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    @media (max-width: 640px) {
+      .call-video-wrap.group-mode > #call-group-grid[data-count="5"],
+      .call-video-wrap.group-mode > #call-group-grid[data-count="6"] {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+    .call-video-wrap.group-mode.group-spotlight > #call-group-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .call-spotlight-main {
+      flex: 1 1 0;
+      min-height: 0;
+      display: flex;
+    }
+    .call-spotlight-main .call-tile { flex: 1; height: 100%; }
+    .call-filmstrip {
+      display: flex;
+      gap: 6px;
+      height: 110px;
+      flex-shrink: 0;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .call-filmstrip .call-tile {
+      width: 150px;
+      min-width: 132px;
+      height: 100%;
+      flex-shrink: 0;
+    }
+    .call-tile {
+      position: relative;
+      border-radius: 10px;
+      overflow: hidden;
+      background: #0B111B;
+      border: 1.5px solid rgba(255, 255, 255, 0.14);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 0;
+      min-height: 0;
+      cursor: grab;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .call-tile.speaking {
+      border-color: #10B981;
+      box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.35);
+    }
+    .call-tile.tile-dragging {
+      cursor: grabbing !important;
+      z-index: 20 !important;
+      opacity: 0.92;
+      box-shadow: 0 14px 34px rgba(0, 0, 0, 0.65);
+      border-color: #38BDF8;
+      will-change: transform;
+      transition: none !important;
+    }
+    .call-tile.tile-drop-target {
+      border: 2px dashed #38BDF8 !important;
+      box-shadow: inset 0 0 0 2px rgba(56, 189, 248, 0.28);
+    }
+    .call-tile video,
+    .call-tile canvas {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: none;
+      position: relative;
+      z-index: 1;
+    }
+    .call-video-wrap.fit-cover .call-tile video,
+    .call-video-wrap.fit-cover .call-tile canvas { object-fit: cover !important; }
+    .call-tile.has-video video.tile-vid { display: block; }
+    .call-tile.has-canvas canvas.tile-cvs { display: block; }
+    .call-tile.mirror video.tile-vid { transform: scaleX(-1); }
+    .call-tile-empty {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      color: #CBD5E1;
+      font-size: 12px;
+      pointer-events: none;
+    }
+    .call-tile.has-video .call-tile-empty,
+    .call-tile.has-canvas .call-tile-empty { display: none; }
+    .call-tile-bar {
+      position: absolute;
+      left: 6px;
+      right: 6px;
+      bottom: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      z-index: 3;
+      pointer-events: none;
+    }
+    .call-tile-tag {
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.78);
+      color: #F1F5F9;
+      font-size: 10.5px;
+      font-weight: 600;
+      max-width: 70%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      backdrop-filter: blur(6px);
+    }
+    .call-tile-acts {
+      display: flex;
+      gap: 3px;
+      pointer-events: auto;
+    }
+    .call-tile-btn {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(15, 23, 42, 0.8);
+      color: #E2E8F0;
+      height: 21px;
+      padding: 0 5px;
+      border-radius: 6px;
+      font-size: 10px;
+      font-weight: 600;
+      cursor: pointer;
+    }
     .call-controls {
       display: flex;
       flex-wrap: wrap;
@@ -1349,6 +1547,30 @@
       </div>
     </section>
 
+    <!-- Active Room Call & Active Room Screen Share Banners (for late joiners / non-participants) -->
+    <section class="room-alert-banner" id="room-call-banner">
+      <div class="row-wrap">
+        <span class="conn-dot ok"></span>
+        <strong style="font-size:13px;" id="room-call-title">房间通话中</strong>
+        <span class="tag p2p" id="room-call-count">2人</span>
+      </div>
+      <div class="row-wrap">
+        <button type="button" class="btn primary" id="btn-room-call-join" style="height:30px;font-size:12px;"><span data-zh>语音加入</span><span data-en>Join Audio</span></button>
+        <button type="button" class="btn" id="btn-room-call-join-video" style="height:30px;font-size:12px;"><span data-zh>视频加入</span><span data-en>Join Video</span></button>
+      </div>
+    </section>
+
+    <section class="room-alert-banner" id="room-share-banner">
+      <div class="row-wrap">
+        <span class="share-live-dot"></span>
+        <strong style="font-size:13px;" id="room-share-title">正在共享屏幕</strong>
+      </div>
+      <div class="row-wrap">
+        <button type="button" class="btn primary" id="btn-room-share-watch" style="height:30px;font-size:12px;"><span data-zh>观看</span><span data-en>Watch</span></button>
+        <button type="button" class="btn" id="btn-room-share-takeover" style="height:30px;font-size:12px;"><span data-zh>申请接替投屏</span><span data-en>Take Over</span></button>
+      </div>
+    </section>
+
     <!-- Active Voice / Video Intercom Banner -->
     <section class="voice-banner" id="voice-banner">
       <div class="row-wrap">
@@ -1387,12 +1609,15 @@
         </div>
         <div class="call-snap-hint" id="call-snap-hint"></div>
         <video id="call-local-video" playsinline autoplay muted class="mirror" title="轻点切换大小画面，拖拽可自由移动或吸附边缘分屏"></video>
+        <div id="call-group-grid" data-count="0"></div>
       </div>
       <div class="call-controls">
         <div class="call-ctrl-group">
           <button type="button" class="call-btn" id="btn-call-cam"><span data-zh>开摄像头</span><span data-en>Camera On</span></button>
           <button type="button" class="call-btn" id="btn-call-flip" style="display:none;"><span data-zh>翻转</span><span data-en>Flip</span></button>
           <button type="button" class="call-btn" id="btn-call-fit"><span data-zh>适应</span><span data-en>Fit</span></button>
+          <button type="button" class="call-btn" id="btn-call-layout-mode" style="display:none;"><span data-zh>聚焦</span><span data-en>Spotlight</span></button>
+          <button type="button" class="call-btn" id="btn-call-invite-more"><span data-zh>+ 邀请</span><span data-en>+ Invite</span></button>
           <button type="button" class="call-btn" id="btn-call-float"><span data-zh>悬浮</span><span data-en>Float</span></button>
           <button type="button" class="call-btn" id="btn-call-audio-dn"><span data-zh>音频降噪</span><span data-en>Audio DN</span></button>
           <button type="button" class="call-btn" id="btn-call-video-dn"><span data-zh>视频降噪</span><span data-en>Video DN</span></button>
@@ -1923,6 +2148,14 @@
           </div>
         </div>
 
+        <div class="row-wrap" id="share-scope-row" style="display:none;justify-content:space-between;padding:0 4px;">
+          <span style="font-size:12px;color:var(--muted);"><span data-zh>投屏范围</span><span data-en>Target</span></span>
+          <div class="seg-inline" id="share-scope-seg">
+            <button type="button" class="active" data-scope="single"><span data-zh>仅当前设备</span><span data-en>Single</span></button>
+            <button type="button" data-scope="room"><span data-zh>全房间投屏</span><span data-en>Whole Room</span></button>
+          </div>
+        </div>
+
         <button type="button" class="share-opt" id="btn-share-camera">
           <div class="share-opt-ico">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
@@ -1959,6 +2192,35 @@
     </div>
   </div>
 
+  <!-- Screen Share Takeover Request Modal -->
+  <div class="modal-backdrop" id="modal-takeover-req">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <span data-zh>接替投屏请求</span><span data-en>Screen Share Takeover</span>
+      </div>
+      <div class="modal-body">
+        <p style="margin:0;line-height:1.6;" id="takeover-req-msg">-</p>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn danger" id="btn-takeover-deny" style="flex:1;"><span data-zh>拒绝</span><span data-en>Decline</span></button>
+          <button type="button" class="btn primary" id="btn-takeover-allow" style="flex:1;"><span data-zh>同意交接</span><span data-en>Allow Takeover</span></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Invite More Participants to Active Call Modal -->
+  <div class="modal-backdrop" id="modal-call-invite-more">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <span data-zh>邀请设备加入通话</span><span data-en>Invite to Call</span>
+        <button type="button" class="pill-btn sq" data-close="modal-call-invite-more">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="call-invite-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- Remote Screen Viewer Modal -->
   <div class="modal-backdrop viewer-backdrop" id="modal-viewer">
     <div class="modal-card viewer-card" role="dialog" aria-modal="true">
@@ -1977,6 +2239,8 @@
             <option value="eco">省流</option>
           </select>
           <button type="button" class="viewer-btn" id="btn-viewer-voice"><span data-zh>语音</span><span data-en>Voice</span></button>
+          <button type="button" class="viewer-btn" id="btn-viewer-call-float" style="display:none;"><span data-zh>视频小窗</span><span data-en>Call PiP</span></button>
+          <button type="button" class="viewer-btn" id="btn-viewer-takeover"><span data-zh>接替投屏</span><span data-en>Take Over</span></button>
           <button type="button" class="viewer-btn" id="btn-viewer-fit"><span data-zh>适应</span><span data-en>Fit</span></button>
           <button type="button" class="viewer-btn" id="btn-viewer-zoom-out" title="缩小">−</button>
           <button type="button" class="viewer-btn" id="btn-viewer-zoom-in" title="放大">+</button>
@@ -1994,6 +2258,14 @@
         <div class="viewer-waiting" id="viewer-waiting">
           <span data-zh>正在建立加密画面通道…</span>
           <span data-en>Establishing encrypted video channel…</span>
+        </div>
+        <div class="viewer-pip-placeholder" id="viewer-pip-placeholder">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="11" width="7" height="6" rx="1" fill="currentColor" fill-opacity="0.3"/></svg>
+          <div style="font-size:14.5px;font-weight:700;" data-zh>正在画中画播放中</div>
+          <div style="font-size:14.5px;font-weight:700;" data-en>Playing in Picture-in-Picture</div>
+          <div style="font-size:12px;color:#94A3B8;" data-zh>屏幕画面已弹出为独立悬浮小窗，可切回桌面或其它应用观看</div>
+          <div style="font-size:12px;color:#94A3B8;" data-en>Video is playing in a floating PiP window</div>
+          <button type="button" class="viewer-btn" id="btn-viewer-pip-return" style="margin-top:4px;height:32px;padding:0 14px;"><span data-zh>返回画面</span><span data-en>Return to Viewer</span></button>
         </div>
         <div class="viewer-pointer" id="viewer-pointer"></div>
       </div>
@@ -2380,6 +2652,8 @@
         fileTargetPeerId: null,
         textTargetPeerId: null,
         shareTargetPeerId: null,
+        shareScope: 'single',
+        shareTakeoverMode: false,
         generatedCode: '',
         scanStream: null,
         scanTimer: null,
@@ -2673,11 +2947,14 @@
           };
           card.querySelector('[data-act="voice"]').onclick = () => {
             if (client.voiceSession) {
-              if (client.voiceSession.peerId === p.id) {
+              const inCall = client.voiceSession.participants && client.voiceSession.participants.has(p.id);
+              if (inCall || client.voiceSession.peerId === p.id) {
                 toast(t('当前已在与该设备通话中', 'Already on a call with this device'));
                 if (window.kwikrWorkspace?.focusCallPanel) window.kwikrWorkspace.focusCallPanel();
               } else {
-                toast(t(`当前正在与 ${client.voiceSession.peerName} 通话，请先挂断`, `Busy on a call with ${client.voiceSession.peerName}`));
+                client.inviteToCall(p.id)
+                  .then(() => toast(`${t('已邀请加入当前通话', 'Invited to current call')}: ${p.name}`))
+                  .catch((err) => toast(fmtErr(err)));
               }
               return;
             }
@@ -3249,9 +3526,24 @@
 
       /* Screen Sharing & Remote Viewer (KTP/1 Media) */
       const displayMediaSupported = Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
-      function openShareModal(peer) {
-        state.shareTargetPeerId = peer.id;
-        $('modal-share-title').textContent = `${t('共享给', 'Share to')} ${peer.name}`;
+      document.querySelectorAll('#share-scope-seg button').forEach((b) => {
+        b.onclick = () => {
+          state.shareScope = b.dataset.scope === 'room' ? 'room' : 'single';
+          document.querySelectorAll('#share-scope-seg button').forEach((x) => x.classList.toggle('active', x.dataset.scope === state.shareScope));
+        };
+      });
+      function openShareModal(peer, opts = {}) {
+        state.shareTakeoverMode = !!opts.takeover;
+        state.shareTargetPeerId = peer ? peer.id : null;
+        if (state.shareTakeoverMode) {
+          $('modal-share-title').textContent = t('选择要接替共享的画面', 'Choose Screen to Take Over');
+        } else {
+          $('modal-share-title').textContent = `${t('共享给', 'Share to')} ${peer ? peer.name : ''}`;
+        }
+        const scopeRow = $('share-scope-row');
+        if (scopeRow) {
+          scopeRow.style.display = (!state.shareTakeoverMode && state.peers.size > 1) ? 'flex' : 'none';
+        }
         const screenBtn = $('btn-share-screen');
         const noteEl = $('share-screen-note');
         const audioWrap = $('wrap-share-audio');
@@ -3274,31 +3566,75 @@
       }
 
       $('btn-share-screen').onclick = async () => {
-        const pid = state.shareTargetPeerId;
-        if (!pid) return;
+        const isTakeover = state.shareTakeoverMode;
+        const pid = state.shareScope === 'room' ? 'all' : state.shareTargetPeerId;
+        state.shareTakeoverMode = false;
+        if (!isTakeover && !pid) return;
         $('modal-share').classList.remove('open');
-        if (client.outgoingShare) {
+        if (!isTakeover && client.outgoingShare) {
           toast(t(`当前正在向 ${client.outgoingShare.peerName} 共享，请先停止`, `Already sharing with ${client.outgoingShare.peerName}`));
           return;
         }
         try {
-          await client.startScreenShare(pid, { source: 'screen', mode: 'cast', audio: $('chk-share-audio').checked, quality: state.shareQuality });
-          toast(t('已发送投屏邀请…', 'Screen cast invite sent…'));
+          if (isTakeover) {
+            const preset = KwikrProtocol.SHARE_PRESETS[state.shareQuality] || KwikrProtocol.SHARE_PRESETS.hd;
+            const stream = await navigator.mediaDevices.getDisplayMedia({
+              video: { frameRate: { ideal: preset.idealFps, max: 60 } },
+              audio: $('chk-share-audio').checked
+            });
+            await client.requestScreenTakeover({
+              stream,
+              source: 'screen',
+              mode: (client.incomingShare && client.incomingShare.mode) || 'cast',
+              audio: $('chk-share-audio').checked,
+              quality: state.shareQuality
+            });
+            toast(t('已发送接替投屏请求，等待对方同意…', 'Takeover request sent, waiting for approval…'));
+          } else {
+            await client.startScreenShare(pid, { source: 'screen', mode: 'cast', audio: $('chk-share-audio').checked, quality: state.shareQuality });
+            toast(t('已发送投屏邀请…', 'Screen cast invite sent…'));
+          }
         } catch (err) {
           toast(err && err.name === 'NotAllowedError' ? t('已取消屏幕选择', 'Screen selection cancelled') : fmtErr(err));
         }
       };
       $('btn-share-camera').onclick = async () => {
-        const pid = state.shareTargetPeerId;
-        if (!pid) return;
+        const isTakeover = state.shareTakeoverMode;
+        const pid = state.shareScope === 'room' ? 'all' : state.shareTargetPeerId;
+        state.shareTakeoverMode = false;
+        if (!isTakeover && !pid) return;
         $('modal-share').classList.remove('open');
-        if (client.outgoingShare) {
+        if (!isTakeover && client.outgoingShare) {
           toast(t(`当前正在向 ${client.outgoingShare.peerName} 共享，请先停止`, `Already sharing with ${client.outgoingShare.peerName}`));
           return;
         }
         try {
-          await client.startScreenShare(pid, { source: 'camera', mode: 'cast', audio: false, facingMode: 'environment', quality: state.shareQuality });
-          toast(t('已发送摄像头投屏邀请…', 'Camera cast invite sent…'));
+          if (isTakeover) {
+            const preset = KwikrProtocol.SHARE_PRESETS[state.shareQuality] || KwikrProtocol.SHARE_PRESETS.hd;
+            const camW = preset.maxWidth || 1920;
+            const isPortrait = window.innerHeight > window.innerWidth;
+            const stream = await navigator.mediaDevices.getUserMedia({
+              video: {
+                facingMode: { ideal: 'environment' },
+                width: { ideal: isPortrait ? Math.round(camW * 9 / 16) : camW },
+                height: { ideal: isPortrait ? camW : Math.round(camW * 9 / 16) },
+                frameRate: { ideal: preset.idealFps }
+              },
+              audio: false
+            });
+            await client.requestScreenTakeover({
+              stream,
+              source: 'camera',
+              mode: (client.incomingShare && client.incomingShare.mode) || 'cast',
+              audio: false,
+              facingMode: 'environment',
+              quality: state.shareQuality
+            });
+            toast(t('已发送接替投屏请求，等待对方同意…', 'Takeover request sent, waiting for approval…'));
+          } else {
+            await client.startScreenShare(pid, { source: 'camera', mode: 'cast', audio: false, facingMode: 'environment', quality: state.shareQuality });
+            toast(t('已发送摄像头投屏邀请…', 'Camera cast invite sent…'));
+          }
         } catch (err) {
           toast(err && err.name === 'NotAllowedError' ? t('已取消摄像头授权', 'Camera permission denied') : fmtErr(err));
         }
@@ -3354,14 +3690,21 @@
         if (inc) client.rejectScreenShare(inc.sessionId);
       };
 
+      let handoverCloseTimer = 0;
       function openViewerModal(inc) {
+        clearTimeout(handoverCloseTimer);
+        handoverCloseTimer = 0;
         const stage = $('viewer-stage');
         const card = $('modal-viewer').querySelector('.viewer-card');
         const isAssist = inc && inc.mode === 'assist';
-        stage.classList.remove('mode-webrtc', 'mode-relay');
+        stage.classList.remove('mode-webrtc', 'mode-relay', 'pip-active');
         stage.classList.toggle('assist-mode', isAssist);
         if (card) card.classList.toggle('assist-mode', isAssist);
-        $('viewer-waiting').style.display = 'flex';
+        const wEl = $('viewer-waiting');
+        if (wEl) {
+          wEl.style.display = 'flex';
+          wEl.innerHTML = `<span data-zh>正在建立加密画面通道…</span><span data-en>Establishing encrypted video channel…</span>`;
+        }
         $('viewer-title').textContent = inc.peerName;
         const sasEl = $('viewer-sas');
         if (sasEl) {
@@ -3371,10 +3714,15 @@
         }
         updateViewerMeta(inc);
         $('modal-viewer').classList.add('open');
+        if (window.kwikrWorkspace?.syncCallFloatBtn) window.kwikrWorkspace.syncCallFloatBtn();
         if (client.voiceSession && window.kwikrWorkspace?.setCallFloating) {
           window.kwikrWorkspace.setCallFloating(true);
         }
-        if (window.kwikrWorkspace?.applyViewerTransform) window.kwikrWorkspace.applyViewerTransform();
+        if (window.kwikrWorkspace?.syncViewerOrientation) {
+          window.kwikrWorkspace.syncViewerOrientation(inc.orient, inc.width || 0, inc.height || 0);
+        } else if (window.kwikrWorkspace?.applyViewerTransform) {
+          window.kwikrWorkspace.applyViewerTransform();
+        }
       }
 
       function updateViewerMeta(s) {
@@ -3404,6 +3752,9 @@
       }
 
       function closeViewerModal() {
+        clearTimeout(handoverCloseTimer);
+        handoverCloseTimer = 0;
+        if (window.kwikrWorkspace?.exitViewerPipIfActive) window.kwikrWorkspace.exitViewerPipIfActive();
         $('modal-viewer').classList.remove('open');
         const v = $('viewer-video');
         if (v) { try { v.pause(); } catch (_) {} v.srcObject = null; v.style.transform = ''; v.style.width = ''; v.style.height = ''; }
@@ -3413,12 +3764,13 @@
           URL.revokeObjectURL(state.viewerLastBlobUrl);
           state.viewerLastBlobUrl = '';
         }
-        $('viewer-stage').classList.remove('mode-webrtc', 'mode-relay', 'assist-mode');
+        $('viewer-stage').classList.remove('mode-webrtc', 'mode-relay', 'assist-mode', 'pip-active');
         const card = $('modal-viewer').querySelector('.viewer-card');
         if (card) card.classList.remove('assist-mode');
         $('viewer-waiting').style.display = 'flex';
         if (window.kwikrWorkspace?.resetViewerTransform) window.kwikrWorkspace.resetViewerTransform();
         if (window.kwikrWorkspace?.setCallFloating) window.kwikrWorkspace.setCallFloating(false);
+        if (window.kwikrWorkspace?.syncCallFloatBtn) window.kwikrWorkspace.syncCallFloatBtn();
       }
 
       $('btn-viewer-stop').onclick = () => {
@@ -3443,14 +3795,25 @@
 
       let laserDragging = false;
       let activeLaserPointerId = null;
-      let lastLaserSent = 0;
-      const emitLaserAt = (e, force, phase = 'move') => {
+      let laserBatch = [];
+      let laserFlushTimer = 0;
+      const flushLaserBatch = () => {
+        laserFlushTimer = 0;
         const inc = client.incomingShare;
-        if (!inc || inc.mode !== 'assist') return;
+        if (!inc || !laserBatch.length) { laserBatch.length = 0; return; }
+        const toSend = laserBatch.splice(0, 12);
+        if (typeof client.sendPointerBatch === 'function') {
+          client.sendPointerBatch(inc.peerId, toSend);
+        } else {
+          const last = toSend[toSend.length - 1];
+          client.sendPointer(inc.peerId, last.x, last.y, last.phase);
+        }
+        if (laserBatch.length && !laserFlushTimer) laserFlushTimer = setTimeout(flushLaserBatch, 16);
+      };
+      const mapLaserPoint = (clientX, clientY) => {
         const stage = $('viewer-stage');
         const rect = stage.getBoundingClientRect();
-        if (!rect.width || !rect.height) return;
-        // Map accurately inside actual drawn content box (object-fit: contain & rotation)
+        if (!rect.width || !rect.height) return null;
         const target = stage.classList.contains('mode-webrtc') ? $('viewer-video') : $('viewer-canvas');
         const natW = target.tagName === 'VIDEO' ? (target.videoWidth || rect.width) : (target.width || rect.width);
         const natH = target.tagName === 'VIDEO' ? (target.videoHeight || rect.height) : (target.height || rect.height);
@@ -3463,22 +3826,41 @@
         if (isFinite(scale) && scale > 0) { boxW = effW * scale; boxH = effH * scale; }
         const ox = rect.left + (rect.width - boxW) / 2;
         const oy = rect.top + (rect.height - boxH) / 2;
-        let u = Math.max(0, Math.min(1, (e.clientX - ox) / Math.max(1, boxW)));
-        let v = Math.max(0, Math.min(1, (e.clientY - oy) / Math.max(1, boxH)));
-        // Local viewer visual coordinates (relative to stage)
-        const vx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-        const vy = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-        // Un-rotate into presenter screen coordinates
+        let u = Math.max(0, Math.min(1, (clientX - ox) / Math.max(1, boxW)));
+        let v = Math.max(0, Math.min(1, (clientY - oy) / Math.max(1, boxH)));
+        const vx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        const vy = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
         if (rot === 90) { const t = u; u = v; v = 1 - t; }
         else if (rot === 180) { u = 1 - u; v = 1 - v; }
         else if (rot === 270) { const t = u; u = 1 - v; v = t; }
-        const now = performance.now();
-        if (force || now - lastLaserSent >= 25) {
-          lastLaserSent = now;
-          client.sendPointer(inc.peerId, u, v, phase);
+        return { u, v, vx, vy };
+      };
+      const emitLaserAt = (e, force, phase = 'move') => {
+        const inc = client.incomingShare;
+        if (!inc || inc.mode !== 'assist') return;
+        const evs = (phase === 'move' && typeof e.getCoalescedEvents === 'function')
+          ? e.getCoalescedEvents()
+          : [e];
+        const list = evs && evs.length ? evs : [e];
+        const localPts = [];
+        for (const ev of list) {
+          const mp = mapLaserPoint(ev.clientX, ev.clientY);
+          if (!mp) continue;
+          laserBatch.push({ x: mp.u, y: mp.v, phase });
+          localPts.push({ x: mp.vx, y: mp.vy, phase, label: t('我', 'Me') });
         }
-        if (window.kwikrWorkspace && window.kwikrWorkspace.drawViewerLaser) {
-          window.kwikrWorkspace.drawViewerLaser(vx, vy, phase, t('我', 'Me'));
+        if (localPts.length) {
+          if (window.kwikrWorkspace && window.kwikrWorkspace.drawViewerLaserBatch) {
+            window.kwikrWorkspace.drawViewerLaserBatch(localPts);
+          } else if (window.kwikrWorkspace && window.kwikrWorkspace.drawViewerLaser) {
+            for (const p of localPts) window.kwikrWorkspace.drawViewerLaser(p.x, p.y, p.phase, p.label);
+          }
+        }
+        if (force) {
+          clearTimeout(laserFlushTimer);
+          flushLaserBatch();
+        } else if (!laserFlushTimer) {
+          laserFlushTimer = setTimeout(flushLaserBatch, 16);
         }
       };
       $('viewer-stage').addEventListener('pointerdown', (e) => {
@@ -3646,10 +4028,19 @@
             client.incomingShare.height = video.videoHeight;
             updateViewerMeta(client.incomingShare);
           }
-          if (window.kwikrWorkspace?.applyViewerTransform) window.kwikrWorkspace.applyViewerTransform();
+          if (window.kwikrWorkspace?.syncViewerOrientation) {
+            window.kwikrWorkspace.syncViewerOrientation(client.incomingShare?.orient, video.videoWidth, video.videoHeight);
+          } else if (window.kwikrWorkspace?.applyViewerTransform) {
+            window.kwikrWorkspace.applyViewerTransform();
+          }
         };
         video.ontimeupdate = pingFrame;
-        video.onresize = pingFrame;
+        video.onresize = () => {
+          pingFrame();
+          if (window.kwikrWorkspace?.syncViewerOrientation) {
+            window.kwikrWorkspace.syncViewerOrientation(client.incomingShare?.orient, video.videoWidth, video.videoHeight);
+          }
+        };
         if (typeof video.requestVideoFrameCallback === 'function') {
           const streamRef = payload.stream;
           rvfcActiveStream = streamRef;
@@ -3703,7 +4094,12 @@
           client.incomingShare.width = w;
           client.incomingShare.height = h;
           updateViewerMeta(client.incomingShare);
-          if (window.kwikrWorkspace && typeof window.kwikrWorkspace.warmRelayPip === 'function') {
+          if (window.kwikrWorkspace?.syncViewerOrientation) {
+            window.kwikrWorkspace.syncViewerOrientation(client.incomingShare?.orient, w, h);
+          }
+          if (window.kwikrWorkspace && typeof window.kwikrWorkspace.pushRelayPipFrame === 'function') {
+            window.kwikrWorkspace.pushRelayPipFrame();
+          } else if (window.kwikrWorkspace && typeof window.kwikrWorkspace.warmRelayPip === 'function') {
             window.kwikrWorkspace.warmRelayPip();
           }
         } catch (_) {}
@@ -3722,22 +4118,43 @@
       };
       client.on('media-in-frame', drawRelayFrame);
 
+      client.on('media-orient', ({ orient }) => {
+        const inc = client.incomingShare;
+        if (inc && window.kwikrWorkspace?.syncViewerOrientation) {
+          window.kwikrWorkspace.syncViewerOrientation(orient, inc.width || 0, inc.height || 0);
+        }
+      });
+
       client.on('media-ended', (ev) => {
         if (ev.direction === 'out') {
           updateShareBanner(null);
-          toast(ev.reason === 'rejected' ? t('对方已拒绝共享', 'Share declined') : t('屏幕共享已结束', 'Screen share ended'));
+          if (ev.reason === 'handover') {
+            toast(t('已将投屏交接给对方', 'Handed over screen share'));
+          } else {
+            toast(ev.reason === 'rejected' ? t('对方已拒绝共享', 'Share declined') : t('屏幕共享已结束', 'Screen share ended'));
+          }
         } else {
           $('modal-media-invite').classList.remove('open');
-          closeViewerModal();
-          toast(t('远程画面已断开', 'Remote screen closed'));
+          if (ev.reason === 'handover') {
+            const wEl = $('viewer-waiting');
+            if (wEl) {
+              wEl.style.display = 'flex';
+              wEl.textContent = t(`正在切换至 ${ev.nextPresenterName || '对方'} 的投屏…`, `Switching to ${ev.nextPresenterName || 'peer'}'s screen…`);
+            }
+            $('viewer-stage').classList.remove('mode-webrtc', 'mode-relay');
+            clearTimeout(handoverCloseTimer);
+            handoverCloseTimer = setTimeout(() => {
+              if (!client.incomingShare) closeViewerModal();
+            }, 8000);
+          } else {
+            closeViewerModal();
+            toast(t('远程画面已断开', 'Remote screen closed'));
+          }
         }
       });
 
       client.on('media-pointer', (pt) => {
         state.lastPointer = pt;
-        if (window.kwikrWorkspace && window.kwikrWorkspace.handlePresenterPointer) {
-          window.kwikrWorkspace.handlePresenterPointer(pt);
-        }
       });
 
       /* Expose clean test & debug hook */

@@ -185,6 +185,56 @@
     $('btn-share-flip').style.display = s && s.source === 'camera' ? 'inline-flex' : 'none';
   });
   let viewerZoom = 1;
+  let autoRotation = 0;
+  let manualRotOffset = 0;
+  let lastShareOrient = null;
+  let lastShareNatW = 0;
+  let lastShareNatH = 0;
+
+  function computeAutoRotation(orient, natW, natH) {
+    if (!orient || !natW || !natH) return 0;
+    const angle = (((Number(orient.angle) || 0) % 360) + 360) % 360;
+    const wantLandscape = typeof orient.viewportLandscape === 'boolean'
+      ? orient.viewportLandscape
+      : (angle === 90 || angle === 270);
+    const isPortraitBuf = natH > natW;
+    const isLandscapeBuf = natW > natH;
+    // Sender is landscape (e.g., iPadOS / iPhone rotated) but browser delivered an unrotated portrait buffer
+    if (wantLandscape && isPortraitBuf) {
+      if (angle === 90) return 270;
+      if (angle === 270) return 90;
+      return 270;
+    }
+    // Sender is portrait but browser delivered a rotated landscape buffer
+    if (!wantLandscape && isLandscapeBuf) {
+      if (angle === 90) return 90;
+      if (angle === 270) return 270;
+      return 90;
+    }
+    return 0;
+  }
+
+  function updateRotBtnLabel() {
+    const btnRot = $('btn-viewer-rot');
+    if (!btnRot) return;
+    if (manualRotOffset === 0 && autoRotation !== 0) {
+      btnRot.textContent = `${t('自动', 'Auto')} ${viewerRotation}°`;
+    } else {
+      btnRot.textContent = `${t('旋转', 'Rotate')} ${viewerRotation}°`;
+    }
+  }
+
+  function syncViewerOrientation(orient, natW, natH) {
+    if (orient) lastShareOrient = orient;
+    if (natW > 0 && natH > 0) { lastShareNatW = natW; lastShareNatH = natH; }
+    autoRotation = computeAutoRotation(lastShareOrient, lastShareNatW, lastShareNatH);
+    const nextRot = (autoRotation + manualRotOffset) % 360;
+    const changed = nextRot !== viewerRotation;
+    viewerRotation = nextRot;
+    updateRotBtnLabel();
+    if (changed) applyViewerTransform();
+  }
+
   function applyViewerTransform() {
     const stage = $('viewer-stage');
     const v = $('viewer-video');
@@ -213,18 +263,23 @@
     });
   }
   function resetViewerTransform() {
+    autoRotation = 0;
+    manualRotOffset = 0;
     viewerRotation = 0;
     viewerZoom = 1;
-    const btnRot = $('btn-viewer-rot');
-    if (btnRot) btnRot.textContent = `${t('旋转', 'Rotate')} 0°`;
+    lastShareOrient = null;
+    lastShareNatW = 0;
+    lastShareNatH = 0;
+    updateRotBtnLabel();
     applyViewerTransform();
   }
   window.addEventListener('resize', () => {
     if ($('modal-viewer')?.classList.contains('open')) applyViewerTransform();
   });
   $('btn-viewer-rot').onclick = () => {
-    viewerRotation = (viewerRotation + 90) % 360;
-    $('btn-viewer-rot').textContent = `${t('旋转', 'Rotate')} ${viewerRotation}°`;
+    manualRotOffset = (manualRotOffset + 90) % 360;
+    viewerRotation = (autoRotation + manualRotOffset) % 360;
+    updateRotBtnLabel();
     applyViewerTransform();
   };
   const btnZoomIn = $('btn-viewer-zoom-in');
@@ -237,10 +292,89 @@
     viewerZoom = Math.max(1, +(viewerZoom - 0.25).toFixed(2));
     applyViewerTransform();
   };
+
+  /* Zero-Freeze Mobile PiP Controller (WebRTC + Relay locked canvas) */
   let relayPipVideo = null;
+  let relayPipCanvas = null;
+  let relayPipCtx = null;
+  let relayPipTrack = null;
   let relayPipReady = false;
+  let pipKeepaliveTimer = 0;
+  let pipActiveEl = null;
+
+  function setViewerPipUi(active, el = null) {
+    const stage = $('viewer-stage');
+    if (stage) stage.classList.toggle('pip-active', !!active);
+    if (typeof client.setViewerInPip === 'function') client.setViewerInPip(!!active);
+    pipActiveEl = active ? el : null;
+    clearInterval(pipKeepaliveTimer);
+    pipKeepaliveTimer = 0;
+    if (active && el) {
+      const nudgePlay = () => {
+        if (!pipActiveEl) return;
+        try {
+          if (pipActiveEl.paused) pipActiveEl.play().catch(() => {});
+          if (pipActiveEl === relayPipVideo) pushRelayPipFrame(true);
+        } catch (_) {}
+      };
+      nudgePlay();
+      setTimeout(nudgePlay, 150);
+      setTimeout(nudgePlay, 450);
+      pipKeepaliveTimer = setInterval(nudgePlay, 400);
+    }
+  }
+
+  function bindPipLifecycleEvents(el) {
+    if (!el || el._kwikrPipBound) return;
+    el._kwikrPipBound = true;
+    el.addEventListener('enterpictureinpicture', () => setViewerPipUi(true, el));
+    el.addEventListener('leavepictureinpicture', () => setViewerPipUi(false, null));
+    el.addEventListener('webkitpresentationmodechanged', () => {
+      const active = el.webkitPresentationMode === 'picture-in-picture';
+      setViewerPipUi(active, active ? el : null);
+    });
+  }
+  bindPipLifecycleEvents($('viewer-video'));
+
+  function pushRelayPipFrame(keepaliveOnly = false) {
+    const src = $('viewer-canvas');
+    if (!src || !src.width || !src.height) return;
+    if (!relayPipCanvas) {
+      relayPipCanvas = document.createElement('canvas');
+      relayPipCtx = relayPipCanvas.getContext('2d', { alpha: false });
+    }
+    // Lock canvas resolution while PiP is active so iOS/Android never resets the PiP decoder track!
+    const swapped = (viewerRotation % 180) === 90;
+    const tw = swapped ? src.height : src.width;
+    const th = swapped ? src.width : src.height;
+    if (!pipActiveEl || !relayPipCanvas.width || !relayPipCanvas.height) {
+      if (relayPipCanvas.width !== tw || relayPipCanvas.height !== th) {
+        relayPipCanvas.width = Math.max(2, tw);
+        relayPipCanvas.height = Math.max(2, th);
+      }
+    }
+    if (!keepaliveOnly && relayPipCtx) {
+      const cw = relayPipCanvas.width;
+      const ch = relayPipCanvas.height;
+      relayPipCtx.save();
+      relayPipCtx.fillStyle = '#05070B';
+      relayPipCtx.fillRect(0, 0, cw, ch);
+      relayPipCtx.translate(cw / 2, ch / 2);
+      if (viewerRotation) relayPipCtx.rotate((viewerRotation * Math.PI) / 180);
+      const drawW = swapped ? ch : cw;
+      const drawH = swapped ? cw : ch;
+      relayPipCtx.drawImage(src, -drawW / 2, -drawH / 2, drawW, drawH);
+      relayPipCtx.restore();
+    }
+    if (relayPipTrack && typeof relayPipTrack.requestFrame === 'function') {
+      try { relayPipTrack.requestFrame(); } catch (_) {}
+    }
+    if (!relayPipReady) warmRelayPip();
+  }
+
   function warmRelayPip() {
-    const c = $('viewer-canvas');
+    if (!relayPipCanvas) pushRelayPipFrame();
+    const c = relayPipCanvas || $('viewer-canvas');
     if (!c || !c.width || !c.height || typeof c.captureStream !== 'function') return;
     if (!relayPipVideo) {
       relayPipVideo = document.createElement('video');
@@ -249,25 +383,44 @@
       relayPipVideo.setAttribute('playsinline', '');
       relayPipVideo.setAttribute('webkit-playsinline', '');
       relayPipVideo.autoplay = true;
-      // Keep inside viewport with near-zero opacity (iPadOS Safari ignores off-screen left:-9999px videos)
       relayPipVideo.style.cssText = 'position:fixed;right:0;bottom:0;width:2px;height:2px;opacity:0.002;pointer-events:none;z-index:-1;';
       document.body.appendChild(relayPipVideo);
+      bindPipLifecycleEvents(relayPipVideo);
     }
     if (!relayPipVideo.srcObject) {
       try {
-        relayPipVideo.srcObject = c.captureStream(15);
+        const st = c.captureStream(0); // manual requestFrame() prevents frozen/duplicated buffer races on mobile
+        relayPipTrack = st.getVideoTracks()[0] || null;
+        relayPipVideo.srcObject = st;
         const pr = relayPipVideo.play();
         if (pr && typeof pr.catch === 'function') pr.catch(() => {});
         relayPipReady = true;
+        if (relayPipTrack && typeof relayPipTrack.requestFrame === 'function') {
+          try { relayPipTrack.requestFrame(); } catch (_) {}
+        }
       } catch (_) {}
     }
   }
   function isWebkitPipActive(el) {
     return !!(el && el.webkitPresentationMode === 'picture-in-picture');
   }
+  function exitViewerPipIfActive() {
+    const v = $('viewer-video');
+    if (document.pictureInPictureElement) {
+      try { document.exitPictureInPicture().catch(() => {}); } catch (_) {}
+    }
+    if (isWebkitPipActive(v)) {
+      try { v.webkitSetPresentationMode('inline'); } catch (_) {}
+    }
+    if (isWebkitPipActive(relayPipVideo)) {
+      try { relayPipVideo.webkitSetPresentationMode('inline'); } catch (_) {}
+    }
+    setViewerPipUi(false, null);
+  }
   function tryEnterPipSync(el, isRelay) {
     if (!el) return false;
-    // CRITICAL for iPadOS/iOS Safari: call webkitSetPresentationMode SYNCHRONOUSLY inside user gesture (no await before it!)
+    bindPipLifecycleEvents(el);
+    // CRITICAL for iPadOS/iOS Safari: call webkitSetPresentationMode SYNCHRONOUSLY inside user gesture
     if (typeof el.webkitSetPresentationMode === 'function') {
       try {
         if (typeof el.webkitSupportsPresentationMode !== 'function' || el.webkitSupportsPresentationMode('picture-in-picture')) {
@@ -289,25 +442,20 @@
     }
     return false;
   }
+  const btnPipReturn = $('btn-viewer-pip-return');
+  if (btnPipReturn) btnPipReturn.onclick = exitViewerPipIfActive;
   $('btn-viewer-pip').onclick = () => {
     const v = $('viewer-video');
     const stage = $('viewer-stage');
-    if (document.pictureInPictureElement) {
-      document.exitPictureInPicture().catch(() => {});
-      return;
-    }
-    if (isWebkitPipActive(v)) {
-      try { v.webkitSetPresentationMode('inline'); } catch (_) {}
-      return;
-    }
-    if (isWebkitPipActive(relayPipVideo)) {
-      try { relayPipVideo.webkitSetPresentationMode('inline'); } catch (_) {}
+    if (document.pictureInPictureElement || isWebkitPipActive(v) || isWebkitPipActive(relayPipVideo)) {
+      exitViewerPipIfActive();
       return;
     }
     if (stage?.classList.contains('mode-webrtc') && v && v.srcObject) {
       if (tryEnterPipSync(v, false)) return;
     } else if (stage?.classList.contains('mode-relay')) {
       warmRelayPip();
+      pushRelayPipFrame();
       if (relayPipReady && relayPipVideo && tryEnterPipSync(relayPipVideo, true)) return;
       toast(t('当前为中继画布模式，iPadOS Safari 暂不支持对中继画布启用原生画中画', 'In relay canvas mode, iPadOS Safari does not support native PiP on canvas streams'));
       return;
@@ -389,10 +537,32 @@
   }
   const voicePcmPlayer = new PcmJitterPlayer(16000);
   const screenPcmPlayer = new PcmJitterPlayer(16000);
-  window.kwikrAudioStats = () => ({
-    voiceChunksPlayed: voicePcmPlayer.chunksPlayed,
-    screenChunksPlayed: screenPcmPlayer.chunksPlayed
-  });
+  const remoteAudioMap = new Map(); // peerId -> { audioEl, pcmPlayer }
+  const getRemoteAudioEntry = (peerId) => {
+    const key = peerId || '__default__';
+    let entry = remoteAudioMap.get(key);
+    if (!entry) {
+      const el = new Audio();
+      el.autoplay = true;
+      el.playsInline = true;
+      el.setAttribute('playsinline', '');
+      entry = { audioEl: el, pcmPlayer: new PcmJitterPlayer(16000) };
+      remoteAudioMap.set(key, entry);
+    }
+    return entry;
+  };
+  const cleanupAllRemoteAudio = () => {
+    for (const entry of remoteAudioMap.values()) {
+      try { entry.audioEl.pause(); entry.audioEl.srcObject = null; } catch (_) {}
+      try { entry.pcmPlayer.reset(); } catch (_) {}
+    }
+    remoteAudioMap.clear();
+  };
+  window.kwikrAudioStats = () => {
+    let total = voicePcmPlayer.chunksPlayed;
+    for (const e of remoteAudioMap.values()) total += e.pcmPlayer.chunksPlayed;
+    return { voiceChunksPlayed: total, screenChunksPlayed: screenPcmPlayer.chunksPlayed };
+  };
 
   const voiceAudio = new Audio();
   voiceAudio.autoplay = true;
@@ -403,6 +573,10 @@
       voicePcmPlayer.unlock();
       screenPcmPlayer.unlock();
       if (voiceAudio.srcObject && voiceAudio.paused) voiceAudio.play().catch(() => {});
+      for (const e of remoteAudioMap.values()) {
+        e.pcmPlayer.unlock();
+        if (e.audioEl.srcObject && e.audioEl.paused) e.audioEl.play().catch(() => {});
+      }
     }
   };
   document.addEventListener('pointerdown', unlockActiveAudio, { passive: true });
@@ -499,16 +673,40 @@
   syncFxUi();
   window.addEventListener('resize', () => { if (callLayout === 'pip' && callPipPos) applyCallPipPos(); });
 
+  let callTileOrder = []; // ordered list of 'local' | peerId for group grid drag-to-reorder
+  let callGroupLayoutMode = 'grid'; // 'grid' | 'spotlight'
+  let callSpotlightId = '';
+  const groupRemoteStreams = new Map(); // peerId -> MediaStream
+  const btnViewerCallFloat = $('btn-viewer-call-float');
+  const btnCallLayoutMode = $('btn-call-layout-mode');
+  const btnCallInviteMore = $('btn-call-invite-more');
+
+  function syncCallFloatBtn() {
+    if (!btnViewerCallFloat) return;
+    const hasCall = !!client.voiceSession;
+    btnViewerCallFloat.style.display = hasCall ? 'inline-flex' : 'none';
+    btnViewerCallFloat.textContent = callFloating ? t('收起小窗', 'Hide PiP') : t('视频小窗', 'Call PiP');
+  }
+
   function setCallFloating(flag) {
     callFloating = !!flag;
-    if (callFloating && callPanelMode === 'collapsed') callPanelMode = 'open';
+    if (callFloating) {
+      callPanelMode = 'open';
+    } else if ($('modal-viewer')?.classList.contains('open')) {
+      // Docked while viewer is open means hide the floating PiP (user can restore anytime via toolbar button!)
+      callPanelMode = 'collapsed';
+    }
     syncFxUi();
+    syncCallFloatBtn();
     syncVoiceBanner(client.voiceSession);
   }
   function focusCallPanel() {
     callPanelMode = 'open';
     syncVoiceBanner(client.voiceSession);
     $('call-stage')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+  if (btnViewerCallFloat) {
+    btnViewerCallFloat.onclick = () => setCallFloating(!callFloating);
   }
   if (btnCallFit) btnCallFit.onclick = () => {
     callFitCover = !callFitCover;
@@ -518,6 +716,39 @@
   if (btnCallFloat) btnCallFloat.onclick = () => setCallFloating(!callFloating);
   if (btnCallUnfloat) btnCallUnfloat.onclick = () => setCallFloating(false);
   if (btnCallFloatHangup) btnCallFloatHangup.onclick = () => client.stopVoice('user');
+  if (btnCallLayoutMode) {
+    btnCallLayoutMode.onclick = () => {
+      callGroupLayoutMode = callGroupLayoutMode === 'grid' ? 'spotlight' : 'grid';
+      syncGroupCallGrid(client.voiceSession);
+    };
+  }
+  if (btnCallInviteMore) {
+    btnCallInviteMore.onclick = () => {
+      const listEl = $('call-invite-list');
+      if (!listEl) return;
+      listEl.innerHTML = '';
+      const v = client.voiceSession;
+      const peers = client.getPeers().filter((p) => !v || !v.participants || !v.participants.has(p.id));
+      if (!peers.length) {
+        listEl.innerHTML = `<div style="font-size:12.5px;color:var(--muted);text-align:center;padding:12px;">${t('房间内其他设备均已在通话中或暂无可邀请设备', 'All online devices are already in the call')}</div>`;
+      } else {
+        for (const p of peers) {
+          const row = document.createElement('div');
+          row.className = 'row-wrap';
+          row.style.cssText = 'justify-content:space-between;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);';
+          row.innerHTML = `<span style="font-size:13px;font-weight:600;">${p.name} <small style="color:var(--muted);">(${p.os})</small></span><button type="button" class="btn primary" style="height:28px;font-size:11.5px;">${t('邀请', 'Invite')}</button>`;
+          row.querySelector('button').onclick = () => {
+            client.inviteToCall(p.id).then(() => {
+              toast(`${t('已邀请加入通话', 'Invited')}: ${p.name}`);
+              $('modal-call-invite-more')?.classList.remove('open');
+            }).catch((err) => toast(fmtErr(err)));
+          };
+          listEl.appendChild(row);
+        }
+      }
+      $('modal-call-invite-more')?.classList.add('open');
+    };
+  }
 
   // WeChat-style PiP tap-to-swap, free drag anywhere, and edge drag-to-snap (left/right -> side-by-side, top/bottom -> top-bottom)
   const localVidEl = $('call-local-video');
@@ -992,17 +1223,234 @@
       toast(next === 'relay' ? t('已切至加密中继模式', 'Switched to E2EE Relay') : t('正在重试直连 P2P…', 'Retrying direct P2P…'));
     };
   }
+  function syncGroupCallGrid(v) {
+    const wrap = $('call-video-wrap');
+    const grid = $('call-group-grid');
+    if (!wrap || !grid) return;
+    const parts = (v && Array.isArray(v.participants))
+      ? v.participants
+      : (v && v.participants instanceof Map ? Array.from(v.participants.values()) : []);
+    const isGroup = !!(v && parts.length >= 2);
+    wrap.classList.toggle('group-mode', isGroup);
+    if (btnCallLayoutMode) {
+      btnCallLayoutMode.style.display = isGroup ? 'inline-flex' : 'none';
+      btnCallLayoutMode.textContent = callGroupLayoutMode === 'spotlight' ? t('网格', 'Grid') : t('聚焦', 'Spotlight');
+    }
+    if (!isGroup) {
+      wrap.classList.remove('group-spotlight');
+      return;
+    }
+    const desiredIds = ['local', ...parts.map((p) => p.peerId)];
+    const desiredSet = new Set(desiredIds);
+    callTileOrder = callTileOrder.filter((id) => desiredSet.has(id));
+    for (const id of desiredIds) {
+      if (!callTileOrder.includes(id)) callTileOrder.push(id);
+    }
+    if (callGroupLayoutMode === 'spotlight' && !desiredSet.has(callSpotlightId)) {
+      callSpotlightId = callTileOrder[0] || 'local';
+    }
+    const partMap = new Map(parts.map((p) => [p.peerId, p]));
+    const ensureTile = (id) => {
+      let tile = grid.querySelector(`.call-tile[data-tile-id="${id}"]`);
+      if (!tile) {
+        tile = document.createElement('div');
+        tile.className = 'call-tile';
+        tile.dataset.tileId = id;
+        const isLocal = id === 'local';
+        if (isLocal) tile.classList.add('mirror');
+        tile.innerHTML = `
+          <video class="tile-vid" playsinline autoplay ${isLocal ? 'muted' : ''}></video>
+          <canvas class="tile-cvs"></canvas>
+          <div class="call-tile-empty"><strong class="tile-ename"></strong><span class="tile-esub" style="font-size:10.5px;color:#94A3B8;"></span></div>
+          <div class="call-tile-bar">
+            <span class="call-tile-tag"></span>
+            <div class="call-tile-acts">
+              ${isLocal ? '' : '<button type="button" class="call-tile-btn" data-act="mute" title="Mute">M</button><button type="button" class="call-tile-btn" data-act="cam" title="Cam">C</button>'}
+              <button type="button" class="call-tile-btn" data-act="pin" title="Spotlight">★</button>
+            </div>
+          </div>`;
+        const pinBtn = tile.querySelector('[data-act="pin"]');
+        if (pinBtn) {
+          pinBtn.onclick = (e) => {
+            e.stopPropagation();
+            if (callGroupLayoutMode === 'spotlight' && callSpotlightId === id) {
+              callGroupLayoutMode = 'grid';
+            } else {
+              callGroupLayoutMode = 'spotlight';
+              callSpotlightId = id;
+            }
+            syncGroupCallGrid(client.voiceSession);
+          };
+        }
+        if (!isLocal) {
+          const mBtn = tile.querySelector('[data-act="mute"]');
+          const cBtn = tile.querySelector('[data-act="cam"]');
+          if (mBtn) mBtn.onclick = (e) => {
+            e.stopPropagation();
+            const cur = (client.voiceSession?.participants?.get(id));
+            client.sendVoiceControl(cur?.remoteMuted ? 'unmute' : 'mute', id);
+          };
+          if (cBtn) cBtn.onclick = (e) => {
+            e.stopPropagation();
+            const cur = (client.voiceSession?.participants?.get(id));
+            client.sendVoiceControl(cur?.remoteVideoEnabled ? 'cam-off' : 'cam-on', id);
+          };
+        }
+        // 60fps GPU-composited drag-to-reorder across group call tiles
+        let dState = null;
+        let dRaf = 0;
+        let dropTargetId = '';
+        const applyTileDrag = () => {
+          dRaf = 0;
+          if (!dState || !dState.moved) return;
+          tile.style.transform = `translate3d(${dState.dx}px, ${dState.dy}px, 0) scale(0.95)`;
+        };
+        tile.addEventListener('pointerdown', (e) => {
+          if (e.target.closest('button') || (e.pointerType === 'mouse' && e.button !== 0)) return;
+          dState = { pid: e.pointerId, sx: e.clientX, sy: e.clientY, dx: 0, dy: 0, moved: false };
+          try { tile.setPointerCapture(e.pointerId); } catch (_) {}
+        });
+        tile.addEventListener('pointermove', (e) => {
+          if (!dState || e.pointerId !== dState.pid) return;
+          const dx = e.clientX - dState.sx;
+          const dy = e.clientY - dState.sy;
+          if (!dState.moved && Math.hypot(dx, dy) < 8) return;
+          dState.moved = true;
+          dState.dx = dx;
+          dState.dy = dy;
+          tile.classList.add('tile-dragging');
+          if (!dRaf) dRaf = requestAnimationFrame(applyTileDrag);
+          grid.querySelectorAll('.call-tile').forEach((other) => {
+            if (other === tile) return;
+            const r = other.getBoundingClientRect();
+            const hit = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+            other.classList.toggle('tile-drop-target', hit);
+            if (hit) dropTargetId = other.dataset.tileId;
+          });
+        });
+        const endTileDrag = (e) => {
+          if (!dState || (e && e.pointerId !== dState.pid)) return;
+          if (dRaf) { cancelAnimationFrame(dRaf); dRaf = 0; }
+          try { if (e && tile.hasPointerCapture?.(e.pointerId)) tile.releasePointerCapture(e.pointerId); } catch (_) {}
+          tile.classList.remove('tile-dragging');
+          tile.style.transform = '';
+          grid.querySelectorAll('.tile-drop-target').forEach((el) => el.classList.remove('tile-drop-target'));
+          const wasMoved = dState.moved;
+          const target = dropTargetId;
+          dState = null;
+          dropTargetId = '';
+          if (wasMoved && target && target !== id) {
+            const i1 = callTileOrder.indexOf(id);
+            const i2 = callTileOrder.indexOf(target);
+            if (i1 >= 0 && i2 >= 0) {
+              const tmp = callTileOrder[i1];
+              callTileOrder[i1] = callTileOrder[i2];
+              callTileOrder[i2] = tmp;
+              syncGroupCallGrid(client.voiceSession);
+            }
+          }
+        };
+        tile.addEventListener('pointerup', endTileDrag);
+        tile.addEventListener('pointercancel', endTileDrag);
+        tile.addEventListener('lostpointercapture', endTileDrag);
+        tile.addEventListener('dblclick', () => {
+          if (callGroupLayoutMode === 'spotlight' && callSpotlightId === id) {
+            callGroupLayoutMode = 'grid';
+          } else {
+            callGroupLayoutMode = 'spotlight';
+            callSpotlightId = id;
+          }
+          syncGroupCallGrid(client.voiceSession);
+        });
+      }
+      const isLocal = id === 'local';
+      const p = isLocal ? null : partMap.get(id);
+      const displayName = isLocal ? t('我', 'Me') : (p?.peerName || id);
+      const muted = isLocal ? !!v.muted : !!p?.remoteMuted;
+      const vid = tile.querySelector('video.tile-vid');
+      const eName = tile.querySelector('.tile-ename');
+      const eSub = tile.querySelector('.tile-esub');
+      const tag = tile.querySelector('.call-tile-tag');
+      if (eName) eName.textContent = displayName;
+      if (eSub) eSub.textContent = (isLocal ? v.videoEnabled : p?.remoteVideoEnabled) ? t('视频连接中…', 'Connecting video…') : t('摄像头关闭', 'Cam off');
+      if (tag) tag.textContent = `${displayName}${muted ? ' · 🔇' : ''}${!isLocal && p?.route ? ' · ' + (p.route === 'webrtc' ? 'P2P' : 'Relay') : ''}`;
+      if (isLocal) {
+        tile.classList.toggle('mirror', !v.facingMode || v.facingMode !== 'environment');
+        if (v.videoEnabled && v.localVideoTrack && vid) {
+          if (!vid.srcObject || vid.srcObject.getVideoTracks()[0] !== v.localVideoTrack) {
+            vid.srcObject = new MediaStream([v.localVideoTrack]);
+            vid.play().catch(() => {});
+          }
+          tile.classList.add('has-video');
+          tile.classList.remove('has-canvas');
+        } else {
+          if (vid && vid.srcObject) { try { vid.pause(); } catch (_) {} vid.srcObject = null; }
+          tile.classList.remove('has-video', 'has-canvas');
+        }
+      } else {
+        const rs = groupRemoteStreams.get(id);
+        if (rs && vid && p?.remoteVideoEnabled) {
+          if (vid.srcObject !== rs) { vid.srcObject = rs; vid.play().catch(() => {}); }
+          tile.classList.add('has-video');
+          tile.classList.remove('has-canvas');
+        } else if (!p?.remoteVideoEnabled) {
+          if (vid && vid.srcObject) { try { vid.pause(); } catch (_) {} vid.srcObject = null; }
+          tile.classList.remove('has-video', 'has-canvas');
+        }
+      }
+      return tile;
+    };
+
+    const existingTiles = new Map();
+    grid.querySelectorAll('.call-tile').forEach((el) => {
+      if (!desiredSet.has(el.dataset.tileId)) el.remove();
+      else existingTiles.set(el.dataset.tileId, el);
+    });
+    const tiles = callTileOrder.map((id) => ensureTile(id));
+    grid.dataset.count = String(tiles.length);
+    wrap.classList.toggle('group-spotlight', callGroupLayoutMode === 'spotlight');
+    if (callGroupLayoutMode === 'spotlight') {
+      let mainBox = grid.querySelector('.call-spotlight-main');
+      let strip = grid.querySelector('.call-filmstrip');
+      if (!mainBox) {
+        mainBox = document.createElement('div');
+        mainBox.className = 'call-spotlight-main';
+        strip = document.createElement('div');
+        strip.className = 'call-filmstrip';
+        grid.appendChild(mainBox);
+        grid.appendChild(strip);
+      }
+      for (const tl of tiles) {
+        const target = tl.dataset.tileId === callSpotlightId ? mainBox : strip;
+        if (tl.parentNode !== target) target.appendChild(tl);
+      }
+    } else {
+      grid.querySelectorAll('.call-spotlight-main, .call-filmstrip').forEach((c) => {
+        while (c.firstChild) grid.appendChild(c.firstChild);
+        c.remove();
+      });
+      for (let i = 0; i < tiles.length; i++) {
+        if (grid.children[i] !== tiles[i]) grid.insertBefore(tiles[i], grid.children[i] || null);
+      }
+    }
+  }
+
   function syncVoiceBanner(v) {
     const b = $('voice-banner');
     const stage = $('call-stage');
     if (!v) {
       b.classList.remove('active');
       if (stage) stage.classList.remove('open');
+      syncCallFloatBtn();
+      syncGroupCallGrid(null);
       return;
     }
     b.classList.add('active');
     const rttTxt = client.rttMs ? ` · ${client.rttMs}ms` : '';
-    const kind = (v.videoEnabled || v.remoteVideoEnabled) ? t('视频通话中 ·', 'Video call ·') : t('通话中 ·', 'On call ·');
+    const count = v.participantCount || ((v.participants ? v.participants.length : 0) + 1);
+    const kind = (v.videoEnabled || v.remoteVideoEnabled)
+      ? (count >= 3 ? t(`多人视频通话 (${count}人) ·`, `Group Video (${count}) ·`) : t('视频通话中 ·', 'Video call ·'))
+      : (count >= 3 ? t(`多人语音通话 (${count}人) ·`, `Group Voice (${count}) ·`) : t('通话中 ·', 'On call ·'));
     if (v.status === 'reconnecting') {
       $('voice-banner-title').textContent = `${t('正在重连 ·', 'Reconnecting ·')} ${v.peerName}`;
     } else if (v.status === 'inviting') {
@@ -1047,56 +1495,83 @@
     const emptyBox = $('call-remote-empty');
     const wrap = $('call-video-wrap');
     if (wrap) {
-      wrap.classList.toggle('local-only', !!(v.videoEnabled && !v.remoteVideoEnabled));
-      if (!v.remoteVideoEnabled) {
+      wrap.classList.toggle('local-only', !!(v.videoEnabled && !v.remoteVideoEnabled && count < 3));
+      if (!v.remoteVideoEnabled && count < 3) {
         wrap.classList.remove('mode-webrtc', 'mode-relay', 'swapped');
         if (emptyBox) emptyBox.style.display = v.videoEnabled ? 'none' : 'flex';
       }
     }
     const floatTitle = $('call-float-title');
     if (floatTitle) floatTitle.textContent = `${kind} ${v.peerName}`;
+    if (btnCallUnfloat) {
+      btnCallUnfloat.textContent = $('modal-viewer')?.classList.contains('open') ? t('收起', 'Hide') : t('还原', 'Dock');
+    }
     const showStage = callPanelMode === 'collapsed'
       ? false
-      : (callPanelMode === 'open' || !!(v.videoEnabled || v.remoteVideoEnabled));
+      : (callPanelMode === 'open' || !!(v.videoEnabled || v.remoteVideoEnabled || count >= 3));
     if (stage) stage.classList.toggle('open', !!showStage);
     if (btnVoicePanel) btnVoicePanel.textContent = showStage ? t('收起面板', 'Hide Video') : t('视频面板', 'Video Panel');
+    syncCallFloatBtn();
+    syncGroupCallGrid(v);
   }
   client.on('voice-state', syncVoiceBanner);
   client.on('voice-stream', (payload) => {
-    voicePcmPlayer.reset();
+    const entry = getRemoteAudioEntry(payload.peerId);
+    entry.pcmPlayer.reset();
     syncVoiceBanner(payload);
-    voiceAudio.srcObject = payload.stream;
-    voiceAudio.play().catch(() => {});
+    entry.audioEl.srcObject = payload.stream;
+    entry.audioEl.play().catch(() => {});
   });
   client.on('voice-local-video', ({ stream }) => {
     const lv = $('call-local-video');
-    if (!lv) return;
-    if (stream) {
-      lv.srcObject = stream;
-      lv.classList.add('show');
-      lv.classList.toggle('mirror', !client.voiceSession || client.voiceSession.facingMode !== 'environment');
-      lv.play().catch(() => {});
-    } else {
-      try { lv.pause(); } catch (_) {}
-      lv.srcObject = null;
-      lv.classList.remove('show');
+    if (lv) {
+      if (stream) {
+        lv.srcObject = stream;
+        lv.classList.add('show');
+        lv.classList.toggle('mirror', !client.voiceSession || client.voiceSession.facingMode !== 'environment');
+        lv.play().catch(() => {});
+      } else {
+        try { lv.pause(); } catch (_) {}
+        lv.srcObject = null;
+        lv.classList.remove('show');
+      }
     }
+    if (client.voiceSession) syncGroupCallGrid(client._voiceSummary ? client._voiceSummary() : client.voiceSession);
   });
   client.on('voice-video-stream', (payload) => {
+    if (payload.peerId && payload.stream) groupRemoteStreams.set(payload.peerId, payload.stream);
     const wrap = $('call-video-wrap');
     const rv = $('call-remote-video');
     const empty = $('call-remote-empty');
-    if (!rv || !wrap) return;
-    rv.srcObject = payload.stream;
-    rv.play().catch(() => {});
-    wrap.classList.remove('mode-relay');
-    wrap.classList.add('mode-webrtc');
-    if (empty) empty.style.display = 'none';
+    if (rv && wrap && (payload.participantCount || 2) < 3) {
+      rv.srcObject = payload.stream;
+      rv.play().catch(() => {});
+      wrap.classList.remove('mode-relay');
+      wrap.classList.add('mode-webrtc');
+      if (empty) empty.style.display = 'none';
+    }
     syncVoiceBanner(payload);
   });
   let callFrameBusy = false;
-  client.on('voice-video-frame', async ({ blob }) => {
-    if (callFrameBusy || !blob || !client.voiceSession) return;
+  client.on('voice-video-frame', async ({ peerId, blob }) => {
+    if (!blob || !client.voiceSession) return;
+    const isGroup = client.voiceSession.participants && client.voiceSession.participants.size >= 2;
+    if (isGroup && peerId) {
+      const tile = $('call-group-grid')?.querySelector(`.call-tile[data-tile-id="${peerId}"]`);
+      const c = tile?.querySelector('canvas.tile-cvs');
+      if (!c) return;
+      let bmp = null;
+      try {
+        bmp = await createImageBitmap(blob);
+        if (c.width !== bmp.width || c.height !== bmp.height) { c.width = bmp.width; c.height = bmp.height; }
+        c.getContext('2d', { alpha: false }).drawImage(bmp, 0, 0);
+        tile.classList.add('has-canvas');
+        tile.classList.remove('has-video');
+      } catch (_) {}
+      finally { if (bmp && typeof bmp.close === 'function') try { bmp.close(); } catch (_) {} }
+      return;
+    }
+    if (callFrameBusy) return;
     callFrameBusy = true;
     let bmp = null;
     try {
@@ -1119,31 +1594,128 @@
     }
   });
   client.on('voice-audio-chunk', (payload) => {
-    voicePcmPlayer.enqueue(payload.bytes, payload.sampleRate);
+    const entry = getRemoteAudioEntry(payload.peerId);
+    entry.pcmPlayer.enqueue(payload.bytes, payload.sampleRate);
   });
-  client.on('media-audio-chunk', (payload) => {
-    const appState = window.kwikrApp?.state;
-    screenPcmPlayer.setMuted(!!appState?.viewerMuted);
-    screenPcmPlayer.enqueue(payload.bytes, payload.sampleRate);
+  client.on('voice-peer-left', ({ peerId, peerName }) => {
+    groupRemoteStreams.delete(peerId);
+    const e = remoteAudioMap.get(peerId);
+    if (e) {
+      try { e.audioEl.pause(); e.audioEl.srcObject = null; } catch (_) {}
+      try { e.pcmPlayer.reset(); } catch (_) {}
+      remoteAudioMap.delete(peerId);
+    }
+    if (client.voiceSession) toast(`${peerName || peerId} ${t('已离开通话', 'left the call')}`);
   });
   client.on('voice-ended', (ev) => {
     $('modal-voice-invite').classList.remove('open');
     $('modal-av-ctrl')?.classList.remove('open');
+    $('modal-call-invite-more')?.classList.remove('open');
     callPanelMode = 'auto';
     callSwapped = false;
     callFloating = false;
+    callTileOrder = [];
+    callSpotlightId = '';
+    groupRemoteStreams.clear();
     pendingCtrlReq = null;
     voiceAudio.srcObject = null;
     voicePcmPlayer.reset();
+    cleanupAllRemoteAudio();
     cleanupAvProcs();
     const lv = $('call-local-video');
     if (lv) { try { lv.pause(); } catch (_) {} lv.srcObject = null; lv.classList.remove('show'); }
     const rv = $('call-remote-video');
     if (rv) { try { rv.pause(); } catch (_) {} rv.srcObject = null; }
-    $('call-video-wrap')?.classList.remove('mode-webrtc', 'mode-relay', 'local-only', 'swapped');
+    $('call-video-wrap')?.classList.remove('mode-webrtc', 'mode-relay', 'local-only', 'swapped', 'group-mode', 'group-spotlight');
     syncVoiceBanner(null);
     if (ev && ev.reason === 'busy') toast(t('对方正在通话中', 'Peer is busy on another call'));
     else if (ev && ev.reason === 'rejected') toast(t('对方已拒绝通话', 'Call declined'));
+  });
+
+  /* Room Active Call & Room Screen Share + Takeover Banners */
+  client.on('room-calls', (calls) => {
+    const banner = $('room-call-banner');
+    if (!banner) return;
+    const active = Array.isArray(calls) && calls.find((c) => !client.voiceSession || client.voiceSession.sessionId !== c.sessionId);
+    if (!active || client.voiceSession) {
+      banner.classList.remove('active');
+      return;
+    }
+    $('room-call-title').textContent = `${active.hostName} ${t('正在通话中', 'is on a call')}`;
+    $('room-call-count').textContent = `${active.count || 1}${t('人', '')}`;
+    banner.dataset.callId = active.sessionId;
+    banner.classList.add('active');
+  });
+  const btnRoomCallJoin = $('btn-room-call-join');
+  const btnRoomCallJoinVid = $('btn-room-call-join-video');
+  const doJoinRoomCall = async (withVideo) => {
+    const cid = $('room-call-banner')?.dataset.callId;
+    if (!cid) return;
+    voicePcmPlayer.unlock();
+    let audioTrack = null;
+    let rawVideoStream = null;
+    let videoTrack = null;
+    try {
+      rawMicStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+      audioTrack = rawMicStream.getAudioTracks()[0] || null;
+    } catch (_) {}
+    if (withVideo && navigator.mediaDevices?.getUserMedia) {
+      try {
+        rawVideoStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'user' }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24 } }, audio: false });
+        videoTrack = rawVideoStream.getVideoTracks()[0] || null;
+      } catch (_) {}
+    }
+    await client.joinRoomCall(cid, { video: !!videoTrack, audioTrack, rawVideoStream, videoTrack }).catch((err) => toast(fmtErr(err)));
+    $('room-call-banner')?.classList.remove('active');
+  };
+  if (btnRoomCallJoin) btnRoomCallJoin.onclick = () => doJoinRoomCall(false);
+  if (btnRoomCallJoinVid) btnRoomCallJoinVid.onclick = () => doJoinRoomCall(true);
+
+  client.on('room-presenter', (rp) => {
+    const banner = $('room-share-banner');
+    if (!banner) return;
+    if (!rp || client.outgoingShare || (client.incomingShare && client.incomingShare.sessionId === rp.sessionId)) {
+      banner.classList.remove('active');
+      return;
+    }
+    $('room-share-title').textContent = `${rp.peerName} ${t('正在共享屏幕', 'is sharing screen')}`;
+    banner.classList.add('active');
+  });
+  const btnRoomWatch = $('btn-room-share-watch');
+  const btnRoomTakeover = $('btn-room-share-takeover');
+  const btnViewerTakeover = $('btn-viewer-takeover');
+  if (btnRoomWatch) btnRoomWatch.onclick = () => client.watchRoomShare().catch((err) => toast(fmtErr(err)));
+  const startTakeoverUi = () => {
+    if (window.kwikrApp?.openShareModal) {
+      window.kwikrApp.openShareModal(null, { takeover: true });
+    }
+  };
+  if (btnRoomTakeover) btnRoomTakeover.onclick = startTakeoverUi;
+  if (btnViewerTakeover) btnViewerTakeover.onclick = startTakeoverUi;
+
+  let pendingTakeoverReq = null;
+  client.on('media-takeover-request', (req) => {
+    pendingTakeoverReq = req;
+    const msg = $('takeover-req-msg');
+    if (msg) msg.textContent = t(`${req.peerName} 申请接替当前的屏幕共享，同意后将把全部观看者平滑切换给对方。`, `${req.peerName} wants to take over screen sharing. Approve to hand over all viewers seamlessly?`);
+    $('modal-takeover-req')?.classList.add('open');
+  });
+  const btnToDeny = $('btn-takeover-deny');
+  const btnToAllow = $('btn-takeover-allow');
+  if (btnToDeny) btnToDeny.onclick = () => {
+    const req = pendingTakeoverReq;
+    pendingTakeoverReq = null;
+    $('modal-takeover-req')?.classList.remove('open');
+    if (req) client.respondScreenTakeover(req.reqId, false, req.peerId);
+  };
+  if (btnToAllow) btnToAllow.onclick = () => {
+    const req = pendingTakeoverReq;
+    pendingTakeoverReq = null;
+    $('modal-takeover-req')?.classList.remove('open');
+    if (req) client.respondScreenTakeover(req.reqId, true, req.peerId);
+  };
+  client.on('media-takeover-denied', ({ reason }) => {
+    toast(reason === 'timeout' ? t('接替投屏请求超时未响应', 'Takeover request timed out') : t('对方暂未同意接替投屏', 'Takeover request declined'));
   });
   client.on('media-ended', (ev) => {
     if (ev && ev.direction === 'in') screenPcmPlayer.reset();
@@ -1164,14 +1736,15 @@
     }
   });
 
-  /* ---------------- 4c. Real-Time Laser Trail Overlays + Floating PiP HUD + OS Desktop Laser Bridge ---------------- */
+  /* ---------------- 4c. Silky Catmull-Rom Tapered Ribbon Laser Overlays + Floating PiP HUD + OS Desktop Laser Bridge ---------------- */
   function createLaserOverlay(canvas, color = '56, 189, 248') {
-    if (!canvas) return { push() {}, clear() {} };
+    if (!canvas) return { push() {}, pushBatch() {}, clear() {} };
     const ctx = canvas.getContext('2d');
     const points = [];
     const ripples = [];
     let rafId = 0;
     let cw = 1, ch = 1, cdpr = 1;
+    const TRAIL_MS = 920;
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
@@ -1182,6 +1755,7 @@
         canvas.width = cw;
         canvas.height = ch;
       }
+      return { w: cw, h: ch };
     };
     resize();
     if (typeof ResizeObserver === 'function') {
@@ -1190,51 +1764,98 @@
       window.addEventListener('resize', resize);
     }
 
+    // Centripetal-like Catmull-Rom spline sampling for silky continuous curve
+    const sampleStroke = (stroke, w, h) => {
+      const n = stroke.length;
+      if (n < 2) return [];
+      const out = [];
+      const STEPS = 5;
+      for (let i = 0; i < n - 1; i++) {
+        const p0 = stroke[Math.max(0, i - 1)];
+        const p1 = stroke[i];
+        const p2 = stroke[i + 1];
+        const p3 = stroke[Math.min(n - 1, i + 2)];
+        for (let s = 0; s < STEPS; s++) {
+          const t = s / STEPS;
+          const t2 = t * t;
+          const t3 = t2 * t;
+          const x = 0.5 * (
+            (2 * p1.x) +
+            (-p0.x + p2.x) * t +
+            (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 +
+            (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3
+          );
+          const y = 0.5 * (
+            (2 * p1.y) +
+            (-p0.y + p2.y) * t +
+            (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 +
+            (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3
+          );
+          out.push({ x: x * w, y: y * h, t: p1.t + (p2.t - p1.t) * t });
+        }
+      }
+      const last = stroke[n - 1];
+      out.push({ x: last.x * w, y: last.y * h, t: last.t });
+      return out;
+    };
+
+    const drawRibbon = (samples, now, dpr, maxHalfW, fillStyleFn) => {
+      const m = samples.length;
+      if (m < 2) return;
+      const left = [];
+      const right = [];
+      for (let i = 0; i < m; i++) {
+        const prev = samples[Math.max(0, i - 1)];
+        const next = samples[Math.min(m - 1, i + 1)];
+        let tx = next.x - prev.x;
+        let ty = next.y - prev.y;
+        const len = Math.hypot(tx, ty) || 1;
+        const nx = -ty / len;
+        const ny = tx / len;
+        const age = Math.max(0, Math.min(1, (now - samples[i].t) / TRAIL_MS));
+        const taper = Math.pow(1 - age, 0.85);
+        const hw = maxHalfW * dpr * taper;
+        left.push({ x: samples[i].x + nx * hw, y: samples[i].y + ny * hw });
+        right.push({ x: samples[i].x - nx * hw, y: samples[i].y - ny * hw });
+      }
+      ctx.beginPath();
+      ctx.moveTo(left[0].x, left[0].y);
+      for (let i = 1; i < m; i++) ctx.lineTo(left[i].x, left[i].y);
+      for (let i = m - 1; i >= 0; i--) ctx.lineTo(right[i].x, right[i].y);
+      ctx.closePath();
+      ctx.fillStyle = fillStyleFn(samples[0], samples[m - 1]);
+      ctx.fill();
+    };
+
     const draw = () => {
       rafId = 0;
       const now = performance.now();
       if (cw <= 1 || ch <= 1) resize();
       const w = cw, h = ch, dpr = cdpr;
       ctx.clearRect(0, 0, w, h);
-      while (points.length && now - points[0].t > 950) points.shift();
+      while (points.length && now - points[0].t > TRAIL_MS) points.shift();
       while (ripples.length && now - ripples[0].t > 650) ripples.shift();
 
-      // Draw smooth quadratic Bezier laser trail grouped by continuous strokes
       if (points.length >= 2) {
         ctx.save();
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
         let startIdx = 0;
         for (let i = 1; i <= points.length; i++) {
           const isBreak = i === points.length || points[i].phase === 'down' || (points[i].t - points[i - 1].t > 450);
           if (!isBreak) continue;
-          const count = i - startIdx;
-          if (count >= 2) {
-            for (let j = startIdx + 1; j < i; j++) {
-              const pPrev = points[j - 1];
-              const pCurr = points[j];
-              const pNext = j + 1 < i ? points[j + 1] : pCurr;
-              const age = (now - pCurr.t) / 950;
-              const alpha = Math.max(0, 1 - age);
-              const mx0 = j === startIdx + 1 ? pPrev.x * w : ((pPrev.x + pCurr.x) * 0.5) * w;
-              const my0 = j === startIdx + 1 ? pPrev.y * h : ((pPrev.y + pCurr.y) * 0.5) * h;
-              const mx1 = ((pCurr.x + pNext.x) * 0.5) * w;
-              const my1 = ((pCurr.y + pNext.y) * 0.5) * h;
-
-              ctx.beginPath();
-              ctx.moveTo(mx0, my0);
-              ctx.quadraticCurveTo(pCurr.x * w, pCurr.y * h, mx1, my1);
-              ctx.strokeStyle = `rgba(${color}, ${alpha * 0.44})`;
-              ctx.lineWidth = (5 + alpha * 5) * dpr;
-              ctx.stroke();
-
-              ctx.beginPath();
-              ctx.moveTo(mx0, my0);
-              ctx.quadraticCurveTo(pCurr.x * w, pCurr.y * h, mx1, my1);
-              ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 0.92})`;
-              ctx.lineWidth = (1.6 + alpha * 1.4) * dpr;
-              ctx.stroke();
-            }
+          const stroke = points.slice(startIdx, i);
+          if (stroke.length >= 2) {
+            const samples = sampleStroke(stroke, w, h);
+            const makeGrad = (alphaMax, rgb) => (pStart, pEnd) => {
+              const g = ctx.createLinearGradient(pStart.x, pStart.y, pEnd.x, pEnd.y);
+              const aTail = Math.max(0, 1 - (now - pStart.t) / TRAIL_MS);
+              const aHead = Math.max(0, 1 - (now - pEnd.t) / TRAIL_MS);
+              g.addColorStop(0, `rgba(${rgb}, ${aTail * alphaMax * 0.12})`);
+              g.addColorStop(1, `rgba(${rgb}, ${aHead * alphaMax})`);
+              return g;
+            };
+            // Seamless outer neon glow ribbon + inner bright white core ribbon (zero segment joints!)
+            drawRibbon(samples, now, dpr, 5.2, makeGrad(0.55, color));
+            drawRibbon(samples, now, dpr, 2.0, makeGrad(0.95, '255, 255, 255'));
           }
           startIdx = i;
         }
@@ -1298,8 +1919,20 @@
       push(x, y, phase = 'move', label = '') {
         const now = performance.now();
         points.push({ x, y, t: now, phase, label });
-        if (points.length > 90) points.shift();
+        if (points.length > 180) points.shift();
         if (phase === 'down') ripples.push({ x, y, t: now });
+        schedule();
+      },
+      pushBatch(batch) {
+        if (!Array.isArray(batch) || !batch.length) return;
+        const now = performance.now();
+        for (let i = 0; i < batch.length; i++) {
+          const p = batch[i];
+          const ts = now - (batch.length - 1 - i) * 4;
+          points.push({ x: p.x, y: p.y, t: ts, phase: p.phase || 'move', label: p.label || '' });
+          if (p.phase === 'down') ripples.push({ x: p.x, y: p.y, t: ts });
+        }
+        if (points.length > 180) points.splice(0, points.length - 180);
         schedule();
       },
       clear() {
@@ -1407,6 +2040,21 @@
   function drawViewerLaser(x, y, phase, label) {
     viewerLaser.push(x, y, phase, label);
   }
+  function drawViewerLaserBatch(pts) {
+    if (viewerLaser.pushBatch) viewerLaser.pushBatch(pts);
+  }
+  client.on('media-pointer-batch', ({ peerName, points }) => {
+    if (!client.outgoingShare || client.outgoingShare.mode !== 'assist' || !Array.isArray(points)) return;
+    const mapped = points.map((pt) => ({ x: pt.x, y: pt.y, phase: pt.phase || 'move', label: peerName || pt.peerName || '' }));
+    if (presenterLaser.pushBatch) presenterLaser.pushBatch(mapped);
+    if (pipLaser && pipLaser.pushBatch) pipLaser.pushBatch(mapped);
+    if (osLaserWs && osLaserWs.readyState === WebSocket.OPEN) {
+      const last = mapped[mapped.length - 1];
+      if (last) {
+        try { osLaserWs.send(JSON.stringify({ x: last.x, y: last.y, phase: last.phase, name: last.label })); } catch (_) {}
+      }
+    }
+  });
   client.on('media-ended', (ev) => {
     if (ev && ev.direction === 'out') {
       presenterLaser.clear();
@@ -2725,8 +3373,9 @@
   window.kwikrWorkspace = {
     switchTab, openPeerDrive, openCloudProfile, openSftpDir, connectSsh, vncClient,
     startTermBroadcast, stopTermBroadcast, broadcastFilesToAll, renderAssistPeers, refreshLang,
-    handlePresenterPointer, drawViewerLaser, startCallWithEffects,
-    focusCallPanel, setCallFloating, applyViewerTransform, resetViewerTransform,
+    handlePresenterPointer, drawViewerLaser, drawViewerLaserBatch, startCallWithEffects,
+    focusCallPanel, setCallFloating, syncCallFloatBtn, applyViewerTransform, resetViewerTransform,
+    syncViewerOrientation, computeAutoRotation, warmRelayPip, pushRelayPipFrame, exitViewerPipIfActive,
     getViewerRotation: () => viewerRotation
   };
   if (window.kwikrDebug) {
