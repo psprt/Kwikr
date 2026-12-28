@@ -690,11 +690,14 @@
 
   function setCallFloating(flag) {
     callFloating = !!flag;
+    const viewerOpen = !!$('modal-viewer')?.classList.contains('open');
     if (callFloating) {
       callPanelMode = 'open';
-    } else if ($('modal-viewer')?.classList.contains('open')) {
+    } else if (viewerOpen) {
       // Docked while viewer is open means hide the floating PiP (user can restore anytime via toolbar button!)
       callPanelMode = 'collapsed';
+    } else if (callPanelMode === 'collapsed') {
+      callPanelMode = 'auto';
     }
     syncFxUi();
     syncCallFloatBtn();
@@ -1596,6 +1599,11 @@
   client.on('voice-audio-chunk', (payload) => {
     const entry = getRemoteAudioEntry(payload.peerId);
     entry.pcmPlayer.enqueue(payload.bytes, payload.sampleRate);
+  });
+  client.on('media-audio-chunk', (payload) => {
+    const appState = window.kwikrApp?.state;
+    screenPcmPlayer.setMuted(!!appState?.viewerMuted);
+    screenPcmPlayer.enqueue(payload.bytes, payload.sampleRate);
   });
   client.on('voice-peer-left', ({ peerId, peerName }) => {
     groupRemoteStreams.delete(peerId);
