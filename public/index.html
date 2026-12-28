@@ -454,6 +454,23 @@
       vertical-align: -1px;
       flex-shrink: 0;
     }
+    .ui-ico {
+      display: inline-block;
+      width: 13px;
+      height: 13px;
+      vertical-align: -2px;
+      flex-shrink: 0;
+    }
+    .file-row-ico {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+    .file-row-ico.dir { color: var(--accent); }
+    .file-row-ico svg { width: 15px; height: 15px; display: block; }
+    .btn .ui-ico { width: 14px; height: 14px; vertical-align: 0; }
     .viewer-stage {
       position: relative;
       flex: 1;
@@ -1387,6 +1404,9 @@
       pointer-events: none;
     }
     .call-tile-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
       padding: 2px 7px;
       border-radius: 999px;
       background: rgba(15, 23, 42, 0.78);
@@ -1399,6 +1419,10 @@
       white-space: nowrap;
       backdrop-filter: blur(6px);
     }
+    .call-tile-tag .tag-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .call-tile-tag .tag-muted { display: inline-flex; align-items: center; color: #F87171; flex-shrink: 0; }
+    .call-tile-tag .tag-route { opacity: 0.78; flex-shrink: 0; }
+    .call-tile-tag svg { width: 11px; height: 11px; display: block; }
     .call-tile-acts {
       display: flex;
       gap: 3px;
@@ -1406,16 +1430,24 @@
     }
     .call-tile-btn {
       appearance: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       border: 1px solid rgba(255, 255, 255, 0.22);
       background: rgba(15, 23, 42, 0.8);
       color: #E2E8F0;
-      height: 21px;
-      padding: 0 5px;
+      width: 22px;
+      height: 22px;
+      padding: 0;
       border-radius: 6px;
       font-size: 10px;
       font-weight: 600;
       cursor: pointer;
     }
+    .call-tile-btn svg { width: 12px; height: 12px; display: block; }
+    .call-tile-btn:hover { background: rgba(30, 41, 59, 0.92); color: #fff; }
+    .call-tile-btn.active { background: rgba(14, 165, 233, 0.35); border-color: rgba(56, 189, 248, 0.75); color: #E0F2FE; }
+    .call-tile-btn.warn { background: rgba(220, 38, 38, 0.42); border-color: rgba(248, 113, 113, 0.65); color: #FEE2E2; }
     .call-controls {
       display: flex;
       flex-wrap: wrap;
@@ -1602,6 +1634,7 @@
     }
     .pin-btn:hover { background: var(--surface); color: var(--ink); }
     .pin-btn.pinned { color: var(--warn); border-color: rgba(217, 119, 6, 0.4); background: var(--warn-soft); }
+    .pin-btn svg { width: 14px; height: 14px; display: block; }
     .assist-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2221,7 +2254,7 @@
     <div class="modal-card" role="dialog" aria-modal="true">
       <div class="modal-head">
         <span data-zh>配对与个人空间</span><span data-en>Pair &amp; Personal Space</span>
-        <button type="button" class="pill-btn sq" data-close="modal-pair">✕</button>
+        <button type="button" class="pill-btn sq" data-close="modal-pair"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <div class="modal-body">
         <div class="tabs">
@@ -2252,7 +2285,7 @@
             <button type="button" class="btn" id="btn-pair-copy">
               <span data-zh>复制链接</span><span data-en>Copy Link</span>
             </button>
-            <button type="button" class="btn" id="btn-pair-new" title="重新生成">↻</button>
+            <button type="button" class="btn" id="btn-pair-new" title="重新生成"><svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>
           </div>
         </div>
 
@@ -2285,7 +2318,7 @@
     <div class="modal-card" role="dialog" aria-modal="true">
       <div class="modal-head">
         <span data-zh>扫描配对二维码</span><span data-en>Scan Pairing QR</span>
-        <button type="button" class="pill-btn sq" id="btn-scan-close">✕</button>
+        <button type="button" class="pill-btn sq" id="btn-scan-close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <div class="modal-body">
         <div class="scanner-stage">
@@ -2322,7 +2355,7 @@
     <div class="modal-card" role="dialog" aria-modal="true">
       <div class="modal-head">
         <span id="modal-share-title">屏幕共享 / 投屏</span>
-        <button type="button" class="pill-btn sq" data-close="modal-share">✕</button>
+        <button type="button" class="pill-btn sq" data-close="modal-share"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <div class="modal-body">
         <button type="button" class="share-opt" id="btn-share-screen">
@@ -2419,7 +2452,7 @@
     <div class="modal-card" role="dialog" aria-modal="true">
       <div class="modal-head">
         <span data-zh>邀请设备加入通话</span><span data-en>Invite to Call</span>
-        <button type="button" class="pill-btn sq" data-close="modal-call-invite-more">✕</button>
+        <button type="button" class="pill-btn sq" data-close="modal-call-invite-more"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <div class="modal-body">
         <div id="call-invite-list" style="display:flex;flex-direction:column;gap:8px;"></div>
@@ -2487,7 +2520,7 @@
     <div class="modal-card" role="dialog" aria-modal="true">
       <div class="modal-head">
         <span id="modal-text-title">发送加密文本</span>
-        <button type="button" class="pill-btn sq" data-close="modal-text">✕</button>
+        <button type="button" class="pill-btn sq" data-close="modal-text"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <div class="modal-body">
         <div class="msg-quote" id="text-reply-preview" style="display:none;"></div>
@@ -2524,7 +2557,7 @@
     <div class="modal-card" role="dialog" aria-modal="true">
       <div class="modal-head">
         <span data-zh>设置</span><span data-en>Settings</span>
-        <button type="button" class="pill-btn sq" data-close="modal-settings">✕</button>
+        <button type="button" class="pill-btn sq" data-close="modal-settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <div class="modal-body">
         <div>
@@ -2603,7 +2636,7 @@
     <div class="modal-card" role="dialog" aria-modal="true">
       <div class="modal-head">
         <span data-zh>实时网络诊断</span><span data-en>Network Diagnostics</span>
-        <button type="button" class="pill-btn sq" data-close="modal-diag">✕</button>
+        <button type="button" class="pill-btn sq" data-close="modal-diag"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <div class="modal-body">
         <div class="diag-grid">
@@ -2622,7 +2655,7 @@
     <div class="modal-card" role="dialog" aria-modal="true">
       <div class="modal-head">
         <span data-zh>临时取件码 / 阅后即焚</span><span data-en>Temporary Drop Code</span>
-        <button type="button" class="pill-btn sq" data-close="modal-drop">✕</button>
+        <button type="button" class="pill-btn sq" data-close="modal-drop"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <div class="modal-body">
         <div class="tabs">
@@ -2658,7 +2691,7 @@
     <div class="modal-card" role="dialog" aria-modal="true">
       <div class="modal-head">
         <span data-zh>添加 WebDAV / S3 云盘</span><span data-en>Add WebDAV / S3 Cloud</span>
-        <button type="button" class="pill-btn sq" data-close="modal-cloud">✕</button>
+        <button type="button" class="pill-btn sq" data-close="modal-cloud"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <div class="modal-body">
         <div class="seg-inline" id="cloud-type-seg" style="align-self:flex-start;">
@@ -2711,7 +2744,7 @@
     <div class="modal-card" style="max-width:760px;" role="dialog" aria-modal="true">
       <div class="modal-head">
         <span id="preview-title">Preview</span>
-        <button type="button" class="pill-btn sq" data-close="modal-preview">✕</button>
+        <button type="button" class="pill-btn sq" data-close="modal-preview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <div class="modal-body" id="preview-body" style="align-items:center;"></div>
     </div>
@@ -2722,7 +2755,7 @@
     <div class="modal-card" role="dialog" aria-modal="true">
       <div class="modal-head">
         <span data-zh>跨设备接力 Handoff</span><span data-en>Cross-Device Handoff</span>
-        <button type="button" class="pill-btn sq" data-close="modal-handoff">✕</button>
+        <button type="button" class="pill-btn sq" data-close="modal-handoff"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <div class="modal-body">
         <div><label class="field-lbl"><span data-zh>链接</span><span data-en>URL</span></label><input class="inp" id="ho-url" placeholder="https://..." /></div>
@@ -2741,7 +2774,7 @@
     <div class="modal-card" style="max-width:780px;" role="dialog" aria-modal="true">
       <div class="modal-head">
         <span id="tw-title">Terminal Broadcast</span>
-        <button type="button" class="pill-btn sq" id="btn-tw-close">✕</button>
+        <button type="button" class="pill-btn sq" id="btn-tw-close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <div class="modal-body">
         <pre class="term-watch-pre" id="tw-out"></pre>
@@ -2758,7 +2791,7 @@
     <div class="modal-card" role="dialog" aria-modal="true">
       <div class="modal-head">
         <span data-zh>选择接收设备</span><span data-en>Choose Recipient</span>
-        <button type="button" class="pill-btn sq" data-close="modal-drop-target">✕</button>
+        <button type="button" class="pill-btn sq" data-close="modal-drop-target"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <div class="modal-body" id="drop-target-list"></div>
     </div>
@@ -3006,6 +3039,9 @@
       function setPeerPrefs(obj) { try { localStorage.setItem('kwikr_peer_prefs', JSON.stringify(obj)); } catch (_) {} }
 
       const LOCK_SVG = '<svg class="lock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+      const STAR_SOLID_SVG = '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
+      const STAR_OUTLINE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
+      const CHECK_SVG = '<svg class="lock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
 
       function copyTextSafe(txt) {
         if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -3099,7 +3135,7 @@
             const pinEl = card.querySelector('[data-act="pin"]');
             if (pinEl) {
               pinEl.classList.toggle('pinned', !!pref.pinned);
-              pinEl.textContent = pref.pinned ? '★' : '☆';
+              pinEl.innerHTML = pref.pinned ? STAR_SOLID_SVG : STAR_OUTLINE_SVG;
             }
             const badges = card.querySelector('.peer-badges');
             const badgeHtml = buildRouteHtml(p) + buildSasHtml(p);
@@ -3133,7 +3169,7 @@
                 <div class="peer-name"></div>
                 <div class="peer-sub">${p.os} / ${p.browser}</div>
               </div>
-              <button type="button" class="pin-btn ${pref.pinned ? 'pinned' : ''}" data-act="pin" title="${t('置顶 / 备注', 'Pin / Alias')}">${pref.pinned ? '★' : '☆'}</button>
+              <button type="button" class="pin-btn ${pref.pinned ? 'pinned' : ''}" data-act="pin" title="${t('置顶 / 备注', 'Pin / Alias')}">${pref.pinned ? STAR_SOLID_SVG : STAR_OUTLINE_SVG}</button>
             </div>
             <div class="peer-badges" data-sig="${p.route}:${p.candidateType}:${p.e2eeReady}:${p.sas}">${buildRouteHtml(p)}${buildSasHtml(p)}</div>
             <div class="peer-actions">
@@ -3252,7 +3288,7 @@
           const dir = tx.direction === 'out' ? '↑' : '↓';
           const routeLabel = tx.route === 'p2p' ? 'P2P' : 'E2EE Relay';
           const statusLabel =
-            tx.status === 'done' ? (tx.verified ? `✓ SHA-256` : t('完成', 'Done')) :
+            tx.status === 'done' ? (tx.verified ? `${CHECK_SVG} SHA-256` : t('完成', 'Done')) :
             tx.status === 'waiting' ? t('等待对方确认…', 'Waiting…') :
             tx.status === 'rejected' ? t('已拒绝', 'Declined') :
             tx.status === 'cancelled' ? t('已取消', 'Cancelled') :

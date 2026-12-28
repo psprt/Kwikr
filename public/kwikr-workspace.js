@@ -12,6 +12,20 @@
   if (!app) return;
   const { $, state, client, t, fmtErr, toast, fmtBytes, genCode, renderPeers, renderMsgs, renderTxs } = app;
 
+  const mkIco = (inner, cls = 'ui-ico', sw = '2') =>
+    `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+  const ICO_MIC = mkIco('<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/>');
+  const ICO_MIC_OFF = mkIco('<line x1="2" y1="2" x2="22" y2="22"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><line x1="12" y1="19" x2="12" y2="22"/>');
+  const ICO_CAM = mkIco('<polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/>');
+  const ICO_CAM_OFF = mkIco('<path d="M10.66 5H14a2 2 0 0 1 2 2v3.34l1 1L23 7v10"/><path d="M16 16a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"/><line x1="2" y1="2" x2="22" y2="22"/>');
+  const ICO_STAR = mkIco('<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>');
+  const ICO_STAR_FILL = '<svg class="ui-ico" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
+  const ICO_FOLDER = mkIco('<path d="M3 7a2 2 0 0 1 2-2h4.6l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>');
+  const ICO_FILE = mkIco('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>');
+  const ICO_CLOUD = mkIco('<path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/>');
+  const ICO_DATABASE = mkIco('<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>');
+  const ICO_CHECK = mkIco('<polyline points="20 6 9 17 4 12"/>', 'ui-ico', '2.5');
+
   let activeTab = 'transfer';
   let viewerRotation = 0;
 
@@ -993,7 +1007,7 @@
   if (btnCallLayoutMode) {
     btnCallLayoutMode.onclick = () => {
       callGroupLayoutMode = callGroupLayoutMode === 'grid' ? 'spotlight' : 'grid';
-      syncGroupCallGrid(client.voiceSession);
+      syncGroupCallGrid(client._voiceSummary ? client._voiceSummary() : client.voiceSession);
     };
   }
   if (btnCallInviteMore) {
@@ -1707,6 +1721,13 @@
     const wrap = $('call-video-wrap');
     const grid = $('call-group-grid');
     if (!wrap || !grid) return;
+    const live = client.voiceSession;
+    const fallbackLocalTrack = $('call-local-video')?.srcObject?.getVideoTracks?.()?.[0] || null;
+    const rawLocalTrack = (v && v.localVideoTrack) || (live && live.localVideoTrack) || fallbackLocalTrack || null;
+    const localTrack = (rawLocalTrack && rawLocalTrack.readyState !== 'ended') ? rawLocalTrack : null;
+    const localVideoOn = !!(v && ('videoEnabled' in v) ? v.videoEnabled : live?.videoEnabled);
+    const localFacing = (v && v.facingMode) || (live && live.facingMode) || 'user';
+    const localMuted = !!(v && ('muted' in v) ? v.muted : live?.muted);
     const rawParts = (v && Array.isArray(v.participants))
       ? v.participants
       : (v && v.participants instanceof Map ? Array.from(v.participants.values()) : []);
@@ -1755,8 +1776,8 @@
           <div class="call-tile-bar">
             <span class="call-tile-tag"></span>
             <div class="call-tile-acts">
-              ${isLocal ? '' : '<button type="button" class="call-tile-btn" data-act="mute" title="Mute">M</button><button type="button" class="call-tile-btn" data-act="cam" title="Cam">C</button>'}
-              <button type="button" class="call-tile-btn" data-act="pin" title="Spotlight">★</button>
+              ${isLocal ? '' : `<button type="button" class="call-tile-btn" data-act="mute" title="Mute">${ICO_MIC}</button><button type="button" class="call-tile-btn" data-act="cam" title="Cam">${ICO_CAM}</button>`}
+              <button type="button" class="call-tile-btn" data-act="pin" title="Spotlight">${ICO_STAR}</button>
             </div>
           </div>`;
         const pinBtn = tile.querySelector('[data-act="pin"]');
@@ -1769,7 +1790,7 @@
               callGroupLayoutMode = 'spotlight';
               callSpotlightId = id;
             }
-            syncGroupCallGrid(client.voiceSession);
+            syncGroupCallGrid(client._voiceSummary ? client._voiceSummary() : client.voiceSession);
           };
         }
         if (!isLocal) {
@@ -1836,7 +1857,7 @@
               const tmp = callTileOrder[i1];
               callTileOrder[i1] = callTileOrder[i2];
               callTileOrder[i2] = tmp;
-              syncGroupCallGrid(client.voiceSession);
+              syncGroupCallGrid(client._voiceSummary ? client._voiceSummary() : client.voiceSession);
             }
           }
         };
@@ -1850,27 +1871,58 @@
             callGroupLayoutMode = 'spotlight';
             callSpotlightId = id;
           }
-          syncGroupCallGrid(client.voiceSession);
+          syncGroupCallGrid(client._voiceSummary ? client._voiceSummary() : client.voiceSession);
         });
       }
       const isLocal = id === 'local';
       const p = isLocal ? null : partMap.get(id);
       const displayName = isLocal ? t('我', 'Me') : (p?.peerName || id);
-      const muted = isLocal ? !!v.muted : !!p?.remoteMuted;
+      const muted = isLocal ? localMuted : !!p?.remoteMuted;
       const vid = tile.querySelector('video.tile-vid');
       const eName = tile.querySelector('.tile-ename');
       const eSub = tile.querySelector('.tile-esub');
       const tag = tile.querySelector('.call-tile-tag');
       if (eName) eName.textContent = displayName;
-      if (eSub) eSub.textContent = (isLocal ? v.videoEnabled : p?.remoteVideoEnabled) ? t('视频连接中…', 'Connecting video…') : t('摄像头关闭', 'Cam off');
-      if (tag) tag.textContent = `${displayName}${muted ? ' · 🔇' : ''}${!isLocal && p?.route ? ' · ' + (p.route === 'webrtc' ? 'P2P' : 'Relay') : ''}`;
+      if (eSub) eSub.textContent = (isLocal ? localVideoOn : p?.remoteVideoEnabled) ? t('视频连接中…', 'Connecting video…') : t('摄像头关闭', 'Cam off');
+      if (tag) {
+        const routeTxt = (!isLocal && p?.route) ? (p.route === 'webrtc' ? 'P2P' : 'Relay') : '';
+        tag.innerHTML = '<span class="tag-name"></span>'
+          + (muted ? `<span class="tag-muted">${ICO_MIC_OFF}</span>` : '')
+          + (routeTxt ? '<span class="tag-route"></span>' : '');
+        const nameSpan = tag.querySelector('.tag-name');
+        if (nameSpan) nameSpan.textContent = displayName;
+        if (routeTxt) {
+          const routeSpan = tag.querySelector('.tag-route');
+          if (routeSpan) routeSpan.textContent = `· ${routeTxt}`;
+        }
+      }
+      const pinBtn = tile.querySelector('[data-act="pin"]');
+      if (pinBtn) {
+        const isPinned = callGroupLayoutMode === 'spotlight' && callSpotlightId === id;
+        pinBtn.innerHTML = isPinned ? ICO_STAR_FILL : ICO_STAR;
+        pinBtn.classList.toggle('active', isPinned);
+      }
+      if (!isLocal) {
+        const mBtn = tile.querySelector('[data-act="mute"]');
+        if (mBtn) {
+          mBtn.innerHTML = p?.remoteMuted ? ICO_MIC_OFF : ICO_MIC;
+          mBtn.classList.toggle('warn', !!p?.remoteMuted);
+        }
+        const cBtn = tile.querySelector('[data-act="cam"]');
+        if (cBtn) {
+          cBtn.innerHTML = p?.remoteVideoEnabled ? ICO_CAM : ICO_CAM_OFF;
+          cBtn.classList.toggle('warn', !p?.remoteVideoEnabled);
+        }
+      }
       if (isLocal) {
-        tile.classList.toggle('mirror', !v.facingMode || v.facingMode !== 'environment');
-        if (v.videoEnabled && v.localVideoTrack && vid) {
-          if (!vid.srcObject || vid.srcObject.getVideoTracks()[0] !== v.localVideoTrack) {
-            vid.srcObject = new MediaStream([v.localVideoTrack]);
-            vid.play().catch(() => {});
+        tile.classList.toggle('mirror', localFacing !== 'environment');
+        if (localVideoOn && localTrack && vid) {
+          vid.muted = true;
+          vid.playsInline = true;
+          if (!vid.srcObject || vid.srcObject.getVideoTracks()[0] !== localTrack) {
+            vid.srcObject = new MediaStream([localTrack]);
           }
+          if (vid.paused) vid.play().catch(() => {});
           tile.classList.add('has-video');
           tile.classList.remove('has-canvas');
         } else {
@@ -1878,7 +1930,7 @@
           tile.classList.remove('has-video', 'has-canvas');
         }
       } else {
-        const rs = groupRemoteStreams.get(id) || client.voiceSession?.participants?.get(id)?.remoteVideoStream;
+        const rs = groupRemoteStreams.get(id) || live?.participants?.get(id)?.remoteVideoStream;
         if (rs && vid && p?.remoteVideoEnabled) {
           vid.muted = true;
           vid.playsInline = true;
@@ -1924,6 +1976,16 @@
       });
       for (let i = 0; i < tiles.length; i++) {
         if (grid.children[i] !== tiles[i]) grid.insertBefore(tiles[i], grid.children[i] || null);
+      }
+    }
+    // Safari/iOS/Chrome may pause <video> elements after DOM reparenting or reordering
+    for (const tl of tiles) {
+      if (!tl.classList.contains('has-video')) continue;
+      const tv = tl.querySelector('video.tile-vid');
+      if (tv && tv.srcObject) {
+        tv.muted = true;
+        tv.playsInline = true;
+        if (tv.paused) tv.play().catch(() => {});
       }
     }
   }
@@ -2514,9 +2576,9 @@
     const vTrack = share.stream.getVideoTracks ? share.stream.getVideoTracks()[0] : null;
     const dispSurface = vTrack && typeof vTrack.getSettings === 'function' ? (vTrack.getSettings().displaySurface || '') : '';
     const visTip = (dispSurface === 'window' || dispSurface === 'browser')
-      ? t('✓ 仅本机可见', '✓ Local only')
+      ? `<span style="display:inline-flex;align-items:center;gap:4px;">${ICO_CHECK}${t('仅本机可见', 'Local only')}</span>`
       : t('整屏共享建议拖至副屏或用桌面激光', 'Full screen: drag to 2nd screen or use OS Laser');
-    d.head.innerHTML = '<title>Kwikr Laser HUD</title><style>body{margin:0;background:#090D14;overflow:hidden;font-family:system-ui,sans-serif;}#wrap{position:relative;width:100vw;height:100vh;}video{width:100%;height:100%;object-fit:contain;display:block;}canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;}#bar{position:absolute;left:8px;right:8px;bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:6px;pointer-events:auto;}button{border:1px solid rgba(255,255,255,.25);background:rgba(15,23,42,.82);color:#F8FAFC;border-radius:8px;padding:4px 10px;font-size:11.5px;font-weight:600;cursor:pointer;white-space:nowrap;}span{font-size:10.5px;color:#E2E8F0;background:rgba(15,23,42,.72);padding:3px 8px;border-radius:999px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}</style>';
+    d.head.innerHTML = '<title>Kwikr Laser HUD</title><style>body{margin:0;background:#090D14;overflow:hidden;font-family:system-ui,sans-serif;}#wrap{position:relative;width:100vw;height:100vh;}video{width:100%;height:100%;object-fit:contain;display:block;}canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;}#bar{position:absolute;left:8px;right:8px;bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:6px;pointer-events:auto;}button{border:1px solid rgba(255,255,255,.25);background:rgba(15,23,42,.82);color:#F8FAFC;border-radius:8px;padding:4px 10px;font-size:11.5px;font-weight:600;cursor:pointer;white-space:nowrap;}span{font-size:10.5px;color:#E2E8F0;background:rgba(15,23,42,.72);padding:3px 8px;border-radius:999px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}svg{width:11px;height:11px;flex-shrink:0;}</style>';
     d.body.innerHTML = `<div id="wrap"><video id="pv" playsinline autoplay muted></video><canvas id="pl"></canvas><div id="bar"><span>${visTip}</span><button id="pstop">${t('停止共享', 'Stop')}</button></div></div>`;
     const pv = d.getElementById('pv');
     pv.srcObject = share.stream;
@@ -2879,7 +2941,8 @@
       b.className = `btn ${activeDrivePeerId === d.peerId ? 'primary' : ''}`;
       b.style.height = '32px'; b.style.fontSize = '12px';
       const rw = d.writable ? t('可写', 'RW') : t('只读', 'RO');
-      b.textContent = `📁 ${d.peerName} · ${d.rootName} (${d.fileCount} · ${rw})`;
+      b.innerHTML = `${ICO_FOLDER}<span></span>`;
+      b.querySelector('span').textContent = `${d.peerName} · ${d.rootName} (${d.fileCount} · ${rw})`;
       b.onclick = () => openPeerDrive(d.peerId);
       wrap.appendChild(b);
     }
@@ -2974,7 +3037,7 @@
     for (const e of items) {
       const row = document.createElement('div');
       row.className = 'file-row';
-      row.innerHTML = `<div class="file-row-main"><span>${e.isDir ? '📁' : '📄'}</span><span class="file-row-name"></span><span class="file-row-meta">${e.isDir ? t('目录', 'Folder') : fmtBytes(e.size)}</span></div><div class="file-row-acts"></div>`;
+      row.innerHTML = `<div class="file-row-main"><span class="file-row-ico ${e.isDir ? 'dir' : ''}">${e.isDir ? ICO_FOLDER : ICO_FILE}</span><span class="file-row-name"></span><span class="file-row-meta">${e.isDir ? t('目录', 'Folder') : fmtBytes(e.size)}</span></div><div class="file-row-acts"></div>`;
       row.querySelector('.file-row-name').textContent = e.name;
       const acts = row.querySelector('.file-row-acts');
       if (e.isDir) {
@@ -3073,7 +3136,8 @@
       b.type = 'button';
       b.className = `btn ${activeCloud && activeCloud.id === p.id ? 'primary' : ''}`;
       b.style.height = '30px'; b.style.fontSize = '12px';
-      b.textContent = `${p.type === 's3' ? '🪣' : '☁️'} ${p.name}`;
+      b.innerHTML = `${p.type === 's3' ? ICO_DATABASE : ICO_CLOUD}<span></span>`;
+      b.querySelector('span').textContent = p.name;
       b.onclick = () => openCloudProfile(p, '');
       bar.appendChild(b);
     }
@@ -3125,7 +3189,7 @@
     for (const e of entries) {
       const row = document.createElement('div');
       row.className = 'file-row';
-      row.innerHTML = `<div class="file-row-main"><span>${e.isDir ? '📁' : '📄'}</span><span class="file-row-name"></span><span class="file-row-meta">${e.isDir ? t('目录', 'Folder') : fmtBytes(e.size)}</span></div><div class="file-row-acts"></div>`;
+      row.innerHTML = `<div class="file-row-main"><span class="file-row-ico ${e.isDir ? 'dir' : ''}">${e.isDir ? ICO_FOLDER : ICO_FILE}</span><span class="file-row-name"></span><span class="file-row-meta">${e.isDir ? t('目录', 'Folder') : fmtBytes(e.size)}</span></div><div class="file-row-acts"></div>`;
       row.querySelector('.file-row-name').textContent = e.name;
       const acts = row.querySelector('.file-row-acts');
       if (e.isDir) {
@@ -3440,7 +3504,7 @@
     for (const e of entries) {
       const row = document.createElement('div');
       row.className = 'file-row';
-      row.innerHTML = `<div class="file-row-main"><span>${e.isDir ? '📁' : '📄'}</span><span class="file-row-name"></span><span class="file-row-meta">${e.isDir ? t('目录', 'Folder') : fmtBytes(e.size)}</span></div><div class="file-row-acts"></div>`;
+      row.innerHTML = `<div class="file-row-main"><span class="file-row-ico ${e.isDir ? 'dir' : ''}">${e.isDir ? ICO_FOLDER : ICO_FILE}</span><span class="file-row-name"></span><span class="file-row-meta">${e.isDir ? t('目录', 'Folder') : fmtBytes(e.size)}</span></div><div class="file-row-acts"></div>`;
       row.querySelector('.file-row-name').textContent = e.name;
       const acts = row.querySelector('.file-row-acts');
       if (e.isDir) {
