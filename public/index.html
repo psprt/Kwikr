@@ -396,8 +396,20 @@
     .viewer-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
     .viewer-title { font-size: 13.5px; font-weight: 700; color: #F2F4F8; }
     .viewer-meta { font-family: var(--mono); font-size: 11px; color: #9CA6B8; }
-    .viewer-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .viewer-tools {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+      max-width: 100%;
+    }
+    .viewer-tools::-webkit-scrollbar { display: none; }
     .viewer-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       height: 29px;
       padding: 0 10px;
       border-radius: 8px;
@@ -406,21 +418,42 @@
       color: #F2F4F8;
       font-size: 11.5px;
       font-weight: 600;
+      line-height: 1;
       cursor: pointer;
       white-space: nowrap;
+      flex-shrink: 0;
     }
     .viewer-btn:hover { background: rgba(255, 255, 255, 0.14); }
     .viewer-btn.danger { background: rgba(220, 38, 38, 0.22); border-color: rgba(248, 113, 113, 0.45); color: #FCA5A5; }
-    select.viewer-btn {
-      padding: 0 22px 0 8px;
+    select.viewer-btn,
+    select.call-btn,
+    select.inp {
       appearance: none;
       -webkit-appearance: none;
-      background-image: linear-gradient(45deg, transparent 50%, #F2F4F8 50%), linear-gradient(135deg, #F2F4F8 50%, transparent 50%);
-      background-position: calc(100% - 11px) 50%, calc(100% - 7px) 50%;
-      background-size: 4px 4px, 4px 4px;
       background-repeat: no-repeat;
+      background-position: right 10px center;
+      background-size: 12px 12px;
+      padding-right: 28px !important;
     }
-    select.viewer-btn option { background: #141923; color: #F2F4F8; }
+    select.viewer-btn,
+    select.call-btn {
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23E2E8F0' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    }
+    select.inp {
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23475569' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    }
+    html[data-theme="dark"] select.inp {
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23CBD5E1' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    }
+    select.viewer-btn option,
+    select.call-btn option { background: #141923; color: #F2F4F8; }
+    .lock-ico {
+      display: inline-block;
+      width: 11px;
+      height: 11px;
+      vertical-align: -1px;
+      flex-shrink: 0;
+    }
     .viewer-stage {
       position: relative;
       flex: 1;
@@ -430,9 +463,16 @@
       align-items: center;
       justify-content: center;
       overflow: hidden;
-      cursor: crosshair;
+      cursor: default;
       user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+      touch-action: none;
     }
+    .viewer-stage.assist-mode { cursor: crosshair; }
+    .viewer-stage:not(.assist-mode) #viewer-laser-canvas,
+    .viewer-stage:not(.assist-mode) #viewer-pointer { display: none !important; }
+    .viewer-card:not(.assist-mode) #viewer-laser-hint { display: none; }
     .viewer-stage video,
     .viewer-stage canvas {
       max-width: 100%;
@@ -441,6 +481,7 @@
       height: 100%;
       object-fit: contain;
       display: none;
+      transform-origin: center center;
     }
     .viewer-stage.mode-webrtc video { display: block; }
     .viewer-stage.mode-relay canvas { display: block; }
@@ -734,11 +775,36 @@
       box-shadow: 0 18px 42px rgba(2, 6, 23, 0.35);
     }
     .call-stage.open { display: flex; }
+    .call-stage.floating {
+      position: fixed;
+      right: 14px;
+      bottom: max(14px, env(safe-area-inset-bottom));
+      width: min(330px, calc(100vw - 28px));
+      z-index: 130;
+      padding: 8px;
+      gap: 6px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+      border-color: rgba(56, 189, 248, 0.35);
+    }
+    .call-float-head {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11.5px;
+      color: #CBD5E1;
+      cursor: grab;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+    }
+    .call-stage.floating .call-float-head { display: flex; }
+    .call-stage.floating .call-video-wrap { max-height: 220px; }
     .call-video-wrap {
       position: relative;
       width: 100%;
       aspect-ratio: 16 / 9;
-      max-height: 54dvh;
+      max-height: 56dvh;
       border-radius: 12px;
       overflow: hidden;
       background: #06080D;
@@ -746,6 +812,8 @@
       align-items: center;
       justify-content: center;
     }
+    .call-video-wrap.fit-cover video,
+    .call-video-wrap.fit-cover canvas { object-fit: cover; }
     .call-video-wrap video,
     .call-video-wrap canvas {
       width: 100%;
@@ -755,6 +823,71 @@
     }
     .call-video-wrap.mode-webrtc #call-remote-video { display: block; }
     .call-video-wrap.mode-relay #call-remote-canvas { display: block; }
+    .call-video-wrap.local-only #call-remote-empty { display: none !important; }
+    .call-video-wrap.local-only #call-local-video.show {
+      position: static;
+      width: 100%;
+      height: 100%;
+      max-width: none;
+      aspect-ratio: auto;
+      border: none;
+      border-radius: 0;
+      box-shadow: none;
+      object-fit: contain;
+    }
+    .call-video-wrap.layout-lr,
+    .call-video-wrap.layout-tb {
+      display: grid;
+      gap: 4px;
+      padding: 4px;
+      align-items: stretch;
+      justify-items: stretch;
+    }
+    .call-video-wrap.layout-lr { grid-template-columns: 1fr 1fr; }
+    .call-video-wrap.layout-tb { grid-template-rows: 1fr 1fr; aspect-ratio: auto; height: min(56dvh, 520px); }
+    .call-video-wrap.layout-lr #call-local-video.show,
+    .call-video-wrap.layout-tb #call-local-video.show {
+      position: static;
+      width: 100%;
+      height: 100%;
+      max-width: none;
+      aspect-ratio: auto;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: none;
+      object-fit: contain;
+    }
+    .call-video-wrap.layout-lr .call-remote-empty,
+    .call-video-wrap.layout-tb .call-remote-empty {
+      position: relative;
+      background: #0B111B;
+      border-radius: 8px;
+    }
+    .call-video-wrap.swapped #call-local-video.show {
+      position: static;
+      width: 100%;
+      height: 100%;
+      max-width: none;
+      aspect-ratio: auto;
+      border: none;
+      border-radius: 0;
+      box-shadow: none;
+      object-fit: contain;
+    }
+    .call-video-wrap.swapped #call-remote-video,
+    .call-video-wrap.swapped #call-remote-canvas {
+      position: absolute;
+      right: 10px;
+      bottom: 10px;
+      width: min(28%, 180px);
+      height: auto;
+      max-height: 40%;
+      border-radius: 10px;
+      border: 2px solid rgba(255, 255, 255, 0.35);
+      background: #0F172A;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+      z-index: 3;
+      cursor: pointer;
+    }
     .call-remote-empty {
       position: absolute;
       inset: 0;
@@ -791,15 +924,16 @@
       position: absolute;
       right: 10px;
       bottom: 10px;
-      width: min(26%, 180px);
-      aspect-ratio: 16 / 9;
+      width: min(28%, 180px);
+      max-height: 42%;
       border-radius: 10px;
-      object-fit: cover;
+      object-fit: contain;
       border: 2px solid rgba(255, 255, 255, 0.35);
       background: #0F172A;
       box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
       display: none;
       z-index: 3;
+      cursor: pointer;
     }
     #call-local-video.show { display: block; }
     #call-local-video.mirror { transform: scaleX(-1); }
@@ -817,6 +951,9 @@
       align-items: center;
     }
     .call-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       height: 30px;
       padding: 0 10px;
       border-radius: 8px;
@@ -825,22 +962,24 @@
       color: #F2F4F8;
       font-size: 11.5px;
       font-weight: 600;
+      line-height: 1;
+      vertical-align: middle;
       cursor: pointer;
       white-space: nowrap;
     }
     .call-btn:hover { background: rgba(255, 255, 255, 0.16); }
     .call-btn.active { background: rgba(14, 165, 233, 0.28); border-color: rgba(56, 189, 248, 0.65); color: #E0F2FE; }
     .call-btn.danger { background: rgba(220, 38, 38, 0.25); border-color: rgba(248, 113, 113, 0.5); color: #FCA5A5; }
-    select.call-btn {
-      padding: 0 22px 0 8px;
-      appearance: none;
-      -webkit-appearance: none;
-      background-image: linear-gradient(45deg, transparent 50%, #F2F4F8 50%), linear-gradient(135deg, #F2F4F8 50%, transparent 50%);
-      background-position: calc(100% - 11px) 50%, calc(100% - 7px) 50%;
-      background-size: 4px 4px, 4px 4px;
-      background-repeat: no-repeat;
+    .msg-quote {
+      border-left: 2.5px solid var(--accent);
+      background: var(--surface);
+      padding: 5px 9px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-bottom: 6px;
+      word-break: break-word;
     }
-    select.call-btn option { background: #141923; color: #F2F4F8; }
     #viewer-laser-canvas {
       position: absolute;
       inset: 0;
@@ -1057,8 +1196,15 @@
       .ws-tab svg { width: 12.5px; height: 12.5px; }
       .modal-backdrop.viewer-backdrop { padding: 0; }
       .modal-card.viewer-card { width: 100vw; height: 100dvh; border-radius: 0; border: none; }
-      .viewer-head { padding-top: max(10px, env(safe-area-inset-top)); }
+      .viewer-head { padding-top: max(10px, env(safe-area-inset-top)); flex-direction: column; align-items: stretch; gap: 6px; }
       .viewer-foot { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+      .call-video-wrap { aspect-ratio: 4 / 3; max-height: 50dvh; }
+    }
+    @media (max-width: 820px), (max-height: 540px) {
+      .modal-backdrop.viewer-backdrop { padding: 0; }
+      .modal-card.viewer-card { width: 100vw; height: 100dvh; border-radius: 0; border: none; }
+      .viewer-head { padding: 8px 10px; gap: 6px; }
+      .viewer-foot { padding: 6px 10px; font-size: 11px; }
     }
   </style>
 </head>
@@ -1134,6 +1280,13 @@
 
     <!-- Active Video Call Stage & Effects -->
     <section class="call-stage" id="call-stage">
+      <div class="call-float-head" id="call-float-head">
+        <span id="call-float-title">视频通话</span>
+        <div style="display:flex;gap:4px;">
+          <button type="button" class="call-btn" id="btn-call-unfloat" style="height:22px;padding:0 7px;font-size:10.5px;">还原</button>
+          <button type="button" class="call-btn danger" id="btn-call-float-hangup" style="height:22px;padding:0 7px;font-size:10.5px;">挂断</button>
+        </div>
+      </div>
       <div class="call-video-wrap" id="call-video-wrap">
         <video id="call-remote-video" playsinline autoplay muted></video>
         <canvas id="call-remote-canvas"></canvas>
@@ -1145,22 +1298,18 @@
           <span class="call-pill" id="call-badge-remote-mic">对方麦克风正常</span>
           <span class="call-pill" id="call-badge-remote-cam">对方摄像头关闭</span>
         </div>
-        <video id="call-local-video" playsinline autoplay muted class="mirror"></video>
+        <video id="call-local-video" playsinline autoplay muted class="mirror" title="点击切换大小画面"></video>
       </div>
       <div class="call-controls">
         <div class="call-ctrl-group">
           <button type="button" class="call-btn" id="btn-call-cam"><span data-zh>开摄像头</span><span data-en>Camera On</span></button>
           <button type="button" class="call-btn" id="btn-call-flip" style="display:none;"><span data-zh>翻转</span><span data-en>Flip</span></button>
-          <button type="button" class="call-btn active" id="btn-call-audio-dn"><span data-zh>音频降噪</span><span data-en>Audio DN</span></button>
+          <button type="button" class="call-btn" id="btn-call-layout"><span data-zh>画中画</span><span data-en>PiP</span></button>
+          <button type="button" class="call-btn" id="btn-call-fit"><span data-zh>适应</span><span data-en>Fit</span></button>
+          <button type="button" class="call-btn" id="btn-call-float"><span data-zh>悬浮</span><span data-en>Float</span></button>
+          <button type="button" class="call-btn" id="btn-call-audio-dn"><span data-zh>音频降噪</span><span data-en>Audio DN</span></button>
           <button type="button" class="call-btn" id="btn-call-video-dn"><span data-zh>视频降噪</span><span data-en>Video DN</span></button>
-          <select class="call-btn" id="call-vbg-select" aria-label="Virtual Background">
-            <option value="none">无背景</option>
-            <option value="blur">背景虚化</option>
-            <option value="studio">柔光棚</option>
-            <option value="warm">暖色调</option>
-            <option value="midnight">深海夜</option>
-          </select>
-          <button type="button" class="call-btn" id="btn-call-vbg-cal"><span data-zh>校准背景</span><span data-en>Calibrate BG</span></button>
+          <button type="button" class="call-btn" id="btn-call-vbg"><span data-zh>背景虚化</span><span data-en>Blur BG</span></button>
         </div>
         <div class="call-ctrl-group">
           <button type="button" class="call-btn" id="btn-remote-mute"><span data-zh>静音对方</span><span data-en>Mute Peer</span></button>
@@ -1742,6 +1891,8 @@
           </select>
           <button type="button" class="viewer-btn" id="btn-viewer-voice"><span data-zh>语音</span><span data-en>Voice</span></button>
           <button type="button" class="viewer-btn" id="btn-viewer-fit"><span data-zh>适应</span><span data-en>Fit</span></button>
+          <button type="button" class="viewer-btn" id="btn-viewer-zoom-out" title="缩小">−</button>
+          <button type="button" class="viewer-btn" id="btn-viewer-zoom-in" title="放大">+</button>
           <button type="button" class="viewer-btn" id="btn-viewer-rot">旋转 0°</button>
           <button type="button" class="viewer-btn" id="btn-viewer-pip">PiP</button>
           <button type="button" class="viewer-btn" id="btn-viewer-mute"><span data-zh>静音</span><span data-en>Muted</span></button>
@@ -1760,9 +1911,8 @@
         <div class="viewer-pointer" id="viewer-pointer"></div>
       </div>
       <div class="viewer-foot">
-        <span data-zh>点击或拖动画面向对方发送实时激光指引 · 端到端加密传输</span>
-        <span data-en>Click or drag stage to send live laser pointer · E2EE</span>
-        <span style="font-family:var(--mono);" id="viewer-sas">🔒 ----</span>
+        <span id="viewer-laser-hint"><span data-zh>拖动画面发送连续激光指引 · 端到端加密</span><span data-en>Drag stage for live laser pointer · E2EE</span></span>
+        <span style="font-family:var(--mono);display:inline-flex;align-items:center;gap:4px;" id="viewer-sas"><svg class="lock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>----</span></span>
       </div>
     </div>
   </div>
@@ -1775,6 +1925,7 @@
         <button type="button" class="pill-btn sq" data-close="modal-text">✕</button>
       </div>
       <div class="modal-body">
+        <div class="msg-quote" id="text-reply-preview" style="display:none;"></div>
         <textarea class="inp" id="inp-text-body" data-ph-zh="输入文本、笔记或链接…" data-ph-en="Enter text, notes, or URL…" placeholder="输入文本、笔记或链接…"></textarea>
         <div style="display:flex;gap:8px;justify-content:flex-end;">
           <button type="button" class="btn" data-close="modal-text"><span data-zh>取消</span><span data-en>Cancel</span></button>
@@ -2256,6 +2407,30 @@
       function getPeerPrefs() { try { return JSON.parse(localStorage.getItem('kwikr_peer_prefs') || '{}'); } catch (_) { return {}; } }
       function setPeerPrefs(obj) { try { localStorage.setItem('kwikr_peer_prefs', JSON.stringify(obj)); } catch (_) {} }
 
+      const LOCK_SVG = '<svg class="lock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+
+      function copyTextSafe(txt) {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          return navigator.clipboard.writeText(txt).catch(() => copyTextFallback(txt));
+        }
+        return copyTextFallback(txt);
+      }
+      function copyTextFallback(txt) {
+        return new Promise((resolve, reject) => {
+          try {
+            const ta = document.createElement('textarea');
+            ta.value = txt;
+            ta.style.position = 'fixed';
+            ta.style.left = '-9999px';
+            document.body.appendChild(ta);
+            ta.select();
+            const ok = document.execCommand('copy');
+            document.body.removeChild(ta);
+            ok ? resolve() : reject(new Error('copy failed'));
+          } catch (e) { reject(e); }
+        });
+      }
+
       function renderPeers() {
         const grid = $('peers-grid');
         const prefs = getPeerPrefs();
@@ -2271,43 +2446,84 @@
         });
         $('peer-count').textContent = `${list.length} online`;
         if (!list.length) {
-          grid.innerHTML = `
-            <div class="empty-card">
-              <div class="radar-ring">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" style="width:24px;height:24px;"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49M7.76 16.24a6 6 0 0 1 0-8.49M19.07 4.93a10 10 0 0 1 0 14.14M4.93 19.07a10 10 0 0 1 0-14.14"/></svg>
-              </div>
-              <h3 class="empty-title">${t('正在搜索附近与同空间设备…', 'Scanning for nearby & space devices…')}</h3>
-              <p class="empty-desc">${t(
-                '如果设备开启了网络代理 / VPN 导致出口 IP 不同，点击右上角「扫码」或「配对」使用同一 6 位代码，设为常驻个人空间即可永久自动互见。',
-                'If a network proxy / VPN assigns different exit IPs, tap Scan or Pair to use the same 6-digit Personal Space code once for permanent auto-discovery.'
-              )}</p>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
-                <button type="button" class="btn primary" id="empty-btn-scan">${t('相机扫码入房', 'Scan QR')}</button>
-                <button type="button" class="btn" id="empty-btn-pair">${t('创建配对码', 'Create Code')}</button>
-              </div>
-            </div>`;
-          const es = $('empty-btn-scan');
-          if (es) es.onclick = () => openScanner();
-          const eb = $('empty-btn-pair');
-          if (eb) eb.onclick = () => openPairModal('create');
+          if (!grid.querySelector('.empty-card')) {
+            grid.innerHTML = `
+              <div class="empty-card">
+                <div class="radar-ring">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" style="width:24px;height:24px;"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49M7.76 16.24a6 6 0 0 1 0-8.49M19.07 4.93a10 10 0 0 1 0 14.14M4.93 19.07a10 10 0 0 1 0-14.14"/></svg>
+                </div>
+                <h3 class="empty-title">${t('正在搜索附近与同空间设备…', 'Scanning for nearby & space devices…')}</h3>
+                <p class="empty-desc">${t(
+                  '如果设备开启了网络代理 / VPN 导致出口 IP 不同，点击右上角「扫码」或「配对」使用同一 6 位代码，设为常驻个人空间即可永久自动互见。',
+                  'If a network proxy / VPN assigns different exit IPs, tap Scan or Pair to use the same 6-digit Personal Space code once for permanent auto-discovery.'
+                )}</p>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
+                  <button type="button" class="btn primary" id="empty-btn-scan">${t('相机扫码入房', 'Scan QR')}</button>
+                  <button type="button" class="btn" id="empty-btn-pair">${t('创建配对码', 'Create Code')}</button>
+                </div>
+              </div>`;
+            const es = $('empty-btn-scan');
+            if (es) es.onclick = () => openScanner();
+            const eb = $('empty-btn-pair');
+            if (eb) eb.onclick = () => openPairModal('create');
+          }
           return;
         }
+        const emptyEl = grid.querySelector('.empty-card');
+        if (emptyEl) emptyEl.remove();
 
-        grid.innerHTML = '';
+        // In-place reconciliation by peerId prevents flashing & broken clicks
+        const activeIds = new Set(list.map((p) => p.id));
+        grid.querySelectorAll('.peer-card').forEach((el) => {
+          if (!activeIds.has(el.dataset.peerId)) el.remove();
+        });
+
+        const buildRouteHtml = (p) => p.route === 'p2p'
+          ? `<span class="tag p2p">${p.candidateType === 'host' ? t('局域网直连', 'LAN Direct') : t('直连 P2P', 'Direct P2P')}</span>`
+          : p.route === 'probing'
+            ? `<span class="tag probing">${t('探测直连…', 'Probing…')}</span>`
+            : `<span class="tag relay">${t('加密中继', 'E2EE Relay')}</span>`;
+        const buildSasHtml = (p) => p.e2eeReady
+          ? `<span class="tag" style="display:inline-flex;align-items:center;gap:4px;">${LOCK_SVG}${p.sas}</span>`
+          : `<span class="tag">…</span>`;
+
         for (const p of list) {
           const pref = prefs[p.name] || {};
           const displayName = pref.alias || p.name;
-          const card = document.createElement('div');
+          const hasDrive = !!(client.peerDrives && client.peerDrives.has(p.id));
+          let card = grid.querySelector(`.peer-card[data-peer-id="${p.id}"]`);
+          if (card) {
+            const nameEl = card.querySelector('.peer-name');
+            if (nameEl && nameEl.textContent !== displayName) nameEl.textContent = displayName;
+            const pinEl = card.querySelector('[data-act="pin"]');
+            if (pinEl) {
+              pinEl.classList.toggle('pinned', !!pref.pinned);
+              pinEl.textContent = pref.pinned ? '★' : '☆';
+            }
+            const badges = card.querySelector('.peer-badges');
+            const badgeHtml = buildRouteHtml(p) + buildSasHtml(p);
+            if (badges && badges.dataset.sig !== `${p.route}:${p.candidateType}:${p.e2eeReady}:${p.sas}`) {
+              badges.dataset.sig = `${p.route}:${p.candidateType}:${p.e2eeReady}:${p.sas}`;
+              badges.innerHTML = badgeHtml;
+            }
+            const sub = card.querySelector('.peer-actions-sub');
+            const existingDrv = sub && sub.querySelector('[data-act="drive"]');
+            if (hasDrive && !existingDrv && sub) {
+              const db = document.createElement('button');
+              db.type = 'button'; db.className = 'btn'; db.dataset.act = 'drive';
+              db.textContent = t('共享盘', 'Drive');
+              db.onclick = () => { if (window.kwikrWorkspace) window.kwikrWorkspace.openPeerDrive(p.id); };
+              sub.appendChild(db);
+            } else if (!hasDrive && existingDrv) {
+              existingDrv.remove();
+            }
+            grid.appendChild(card);
+            continue;
+          }
+
+          card = document.createElement('div');
           card.className = 'peer-card';
           card.dataset.peerId = p.id;
-          const routeTag = p.route === 'p2p'
-            ? `<span class="tag p2p">${p.candidateType === 'host' ? t('局域网直连', 'LAN Direct') : t('直连 P2P', 'Direct P2P')}</span>`
-            : p.route === 'probing'
-              ? `<span class="tag probing">${t('探测直连…', 'Probing…')}</span>`
-              : `<span class="tag relay">${t('加密中继', 'E2EE Relay')}</span>`;
-          const sasTag = p.e2eeReady
-            ? `<span class="tag">🔒 ${p.sas}</span>`
-            : `<span class="tag">…</span>`;
           card.innerHTML = `
             <div class="peer-top">
               <div class="device-avatar">${OS_ICON[p.os] || OS_ICON.Web}</div>
@@ -2317,7 +2533,7 @@
               </div>
               <button type="button" class="pin-btn ${pref.pinned ? 'pinned' : ''}" data-act="pin" title="${t('置顶 / 备注', 'Pin / Alias')}">${pref.pinned ? '★' : '☆'}</button>
             </div>
-            <div class="peer-badges">${routeTag}${sasTag}</div>
+            <div class="peer-badges" data-sig="${p.route}:${p.candidateType}:${p.e2eeReady}:${p.sas}">${buildRouteHtml(p)}${buildSasHtml(p)}</div>
             <div class="peer-actions">
               <button type="button" class="btn primary" data-act="file">${t('传文件', 'File')}</button>
               <button type="button" class="btn" data-act="text">${t('发文本', 'Text')}</button>
@@ -2326,21 +2542,24 @@
             <div class="peer-actions-sub">
               <button type="button" class="btn" data-act="folder">${t('文件夹', 'Folder')}</button>
               <button type="button" class="btn" data-act="voice">${t('语音', 'Voice')}</button>
-              ${client.peerDrives && client.peerDrives.has(p.id) ? `<button type="button" class="btn" data-act="drive">${t('共享盘', 'Drive')}</button>` : ''}
+              ${hasDrive ? `<button type="button" class="btn" data-act="drive">${t('共享盘', 'Drive')}</button>` : ''}
             </div>`;
           card.querySelector('.peer-name').textContent = displayName;
           card.querySelector('.peer-name').style.cursor = 'pointer';
           card.querySelector('.peer-name').onclick = () => {
-            const next = prompt(t('为该设备设置本地备注名（留空恢复原名）：', 'Local alias (empty to reset):'), pref.alias || p.name);
+            const curPeer = state.peers.get(p.id) || p;
+            const curPref = getPeerPrefs()[curPeer.name] || {};
+            const next = prompt(t('为该设备设置本地备注名（留空恢复原名）：', 'Local alias (empty to reset):'), curPref.alias || curPeer.name);
             if (next === null) return;
             const cur = getPeerPrefs();
-            cur[p.name] = { ...(cur[p.name] || {}), alias: next.trim() || '' };
+            cur[curPeer.name] = { ...(cur[curPeer.name] || {}), alias: next.trim() || '' };
             setPeerPrefs(cur);
             renderPeers();
           };
           card.querySelector('[data-act="pin"]').onclick = () => {
+            const curPeer = state.peers.get(p.id) || p;
             const cur = getPeerPrefs();
-            cur[p.name] = { ...(cur[p.name] || {}), pinned: !(cur[p.name]?.pinned) };
+            cur[curPeer.name] = { ...(cur[curPeer.name] || {}), pinned: !(cur[curPeer.name]?.pinned) };
             setPeerPrefs(cur);
             renderPeers();
           };
@@ -2353,6 +2572,15 @@
             $('folder-picker').click();
           };
           card.querySelector('[data-act="voice"]').onclick = () => {
+            if (client.voiceSession) {
+              if (client.voiceSession.peerId === p.id) {
+                toast(t('当前已在与该设备通话中', 'Already on a call with this device'));
+                if (window.kwikrWorkspace?.focusCallPanel) window.kwikrWorkspace.focusCallPanel();
+              } else {
+                toast(t(`当前正在与 ${client.voiceSession.peerName} 通话，请先挂断`, `Busy on a call with ${client.voiceSession.peerName}`));
+              }
+              return;
+            }
             if (window.kwikrWorkspace && window.kwikrWorkspace.startCallWithEffects) {
               window.kwikrWorkspace.startCallWithEffects(p.id, false).catch((err) => toast(fmtErr(err)));
             } else {
@@ -2365,12 +2593,21 @@
           };
           card.querySelector('[data-act="text"]').onclick = () => {
             state.textTargetPeerId = p.id;
+            state.textReplyTo = null;
+            const rp = $('text-reply-preview');
+            if (rp) { rp.style.display = 'none'; rp.textContent = ''; }
             $('modal-text-title').textContent = `${t('发送给', 'Send to')} ${p.name}`;
             $('inp-text-body').value = '';
             $('modal-text').classList.add('open');
             setTimeout(() => $('inp-text-body').focus(), 60);
           };
-          card.querySelector('[data-act="share"]').onclick = () => openShareModal(p);
+          card.querySelector('[data-act="share"]').onclick = () => {
+            if (client.outgoingShare) {
+              toast(t(`当前正在向 ${client.outgoingShare.peerName} 共享，请先停止`, `Already sharing with ${client.outgoingShare.peerName}`));
+              return;
+            }
+            openShareModal(state.peers.get(p.id) || p);
+          };
           // Drag & drop files or entire folders (auto-ZIP) directly onto peer card
           card.addEventListener('dragover', (e) => { e.preventDefault(); card.classList.add('drag-over'); });
           card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
@@ -2461,15 +2698,51 @@
           const card = document.createElement('div');
           card.className = 'msg-card';
           const dt = new Date(m.ts).toLocaleTimeString(isZh() ? 'zh-CN' : 'en-US', { hour12: false });
-          const isUrl = /^https?:\/\/\S+$/i.test(m.text.trim());
+          if (m.imgUrl) {
+            card.dataset.clip = m.imgUrl;
+            card.innerHTML = `<div class="tx-top"><div class="tx-sub" style="margin:0;"><strong></strong><span>${t('剪贴板图片', 'Clipboard Image')}</span><span>${dt}</span></div><a class="btn primary" style="height:26px;font-size:11px;" download>${t('保存', 'Save')}</a></div><img class="clip-img" alt="" />`;
+            card.querySelector('strong').textContent = m.peerName;
+            const a = card.querySelector('a');
+            a.href = m.imgUrl; a.download = m.name || 'image.png';
+            card.querySelector('img').src = m.imgUrl;
+            listEl.appendChild(card);
+            continue;
+          }
+          const isUrl = /^https?:\/\/\S+$/i.test((m.text || '').trim());
           card.innerHTML = `
             <div class="tx-top">
-              <div class="tx-sub" style="margin:0;"><strong>${m.peerName}</strong><span>🔒 ${m.sas || ''}</span><span>${dt}</span></div>
+              <div class="tx-sub" style="margin:0;"><strong></strong><span style="display:inline-flex;align-items:center;gap:3px;">${LOCK_SVG}<em style="font-style:normal;"></em></span><span>${dt}</span></div>
               <div style="display:flex;gap:6px;" data-slot="act"></div>
             </div>
+            ${m.replyTo ? '<div class="msg-quote"></div>' : ''}
             <div class="msg-body"></div>`;
+          card.querySelector('strong').textContent = m.peerName;
+          card.querySelector('em').textContent = m.sas || '';
+          if (m.replyTo) {
+            card.querySelector('.msg-quote').textContent = `${m.replyTo.peerName ? m.replyTo.peerName + ': ' : ''}${String(m.replyTo.text || '').slice(0, 120)}`;
+          }
           card.querySelector('.msg-body').textContent = m.text;
           const act = card.querySelector('[data-slot="act"]');
+          if (m.peerId) {
+            const rpBtn = document.createElement('button');
+            rpBtn.type = 'button'; rpBtn.className = 'btn';
+            rpBtn.style.height = '28px'; rpBtn.style.fontSize = '11.5px';
+            rpBtn.textContent = t('回复', 'Reply');
+            rpBtn.onclick = () => {
+              state.textTargetPeerId = m.peerId;
+              state.textReplyTo = { peerName: m.peerName, text: String(m.text || '').slice(0, 120) };
+              const rp = $('text-reply-preview');
+              if (rp) {
+                rp.textContent = `${t('回复', 'Reply to')} ${m.peerName}: ${state.textReplyTo.text}`;
+                rp.style.display = 'block';
+              }
+              $('modal-text-title').textContent = `${t('回复', 'Reply to')} ${m.peerName}`;
+              $('inp-text-body').value = '';
+              $('modal-text').classList.add('open');
+              setTimeout(() => $('inp-text-body').focus(), 60);
+            };
+            act.appendChild(rpBtn);
+          }
           if (isUrl) {
             const a = document.createElement('a');
             a.className = 'btn'; a.style.height = '28px'; a.style.fontSize = '11.5px';
@@ -2482,7 +2755,7 @@
           cp.style.height = '28px'; cp.style.fontSize = '11.5px';
           cp.textContent = t('复制', 'Copy');
           cp.onclick = async () => {
-            try { await navigator.clipboard.writeText(m.text); toast(t('已复制', 'Copied')); }
+            try { await copyTextSafe(m.text); toast(t('已复制', 'Copied')); }
             catch (_) { toast(t('复制失败', 'Copy failed')); }
           };
           act.appendChild(cp);
@@ -2591,7 +2864,11 @@
         const pid = state.textTargetPeerId;
         if (!body || !pid) return;
         try {
-          await client.sendText(pid, body);
+          const extra = state.textReplyTo ? { replyTo: state.textReplyTo } : {};
+          await client.sendText(pid, body, extra);
+          state.textReplyTo = null;
+          const rp = $('text-reply-preview');
+          if (rp) { rp.style.display = 'none'; rp.textContent = ''; }
           $('modal-text').classList.remove('open');
           toast(t('已端到端加密发送', 'Sent securely'));
         } catch (err) {
@@ -2891,9 +3168,13 @@
         const pid = state.shareTargetPeerId;
         if (!pid) return;
         $('modal-share').classList.remove('open');
+        if (client.outgoingShare) {
+          toast(t(`当前正在向 ${client.outgoingShare.peerName} 共享，请先停止`, `Already sharing with ${client.outgoingShare.peerName}`));
+          return;
+        }
         try {
-          await client.startScreenShare(pid, { source: 'screen', audio: $('chk-share-audio').checked, quality: state.shareQuality });
-          toast(t('已发送屏幕共享邀请…', 'Screen share invite sent…'));
+          await client.startScreenShare(pid, { source: 'screen', mode: 'cast', audio: $('chk-share-audio').checked, quality: state.shareQuality });
+          toast(t('已发送投屏邀请…', 'Screen cast invite sent…'));
         } catch (err) {
           toast(err && err.name === 'NotAllowedError' ? t('已取消屏幕选择', 'Screen selection cancelled') : fmtErr(err));
         }
@@ -2902,8 +3183,12 @@
         const pid = state.shareTargetPeerId;
         if (!pid) return;
         $('modal-share').classList.remove('open');
+        if (client.outgoingShare) {
+          toast(t(`当前正在向 ${client.outgoingShare.peerName} 共享，请先停止`, `Already sharing with ${client.outgoingShare.peerName}`));
+          return;
+        }
         try {
-          await client.startScreenShare(pid, { source: 'camera', audio: false, facingMode: 'environment', quality: state.shareQuality });
+          await client.startScreenShare(pid, { source: 'camera', mode: 'cast', audio: false, facingMode: 'environment', quality: state.shareQuality });
           toast(t('已发送摄像头投屏邀请…', 'Camera cast invite sent…'));
         } catch (err) {
           toast(err && err.name === 'NotAllowedError' ? t('已取消摄像头授权', 'Camera permission denied') : fmtErr(err));
@@ -2914,7 +3199,12 @@
         const banner = $('share-banner');
         if (!s) { banner.classList.remove('active'); return; }
         banner.classList.add('active');
-        const kind = s.source === 'camera' ? t('摄像头', 'Camera') : t('屏幕', 'Screen');
+        const isAssist = s.mode === 'assist';
+        const pipBtn = $('btn-share-pip');
+        const osBtn = $('btn-share-os-laser');
+        if (pipBtn) pipBtn.style.display = isAssist ? 'inline-flex' : 'none';
+        if (osBtn) osBtn.style.display = isAssist ? 'inline-flex' : 'none';
+        const kind = s.source === 'camera' ? t('摄像头', 'Camera') : (isAssist ? t('协助屏幕', 'Assist Screen') : t('屏幕', 'Screen'));
         $('share-banner-title').textContent = s.status === 'reconnecting'
           ? `${t('正在重连 ·', 'Reconnecting ·')} ${s.peerName}`
           : s.status === 'inviting'
@@ -2957,12 +3247,25 @@
 
       function openViewerModal(inc) {
         const stage = $('viewer-stage');
+        const card = $('modal-viewer').querySelector('.viewer-card');
+        const isAssist = inc && inc.mode === 'assist';
         stage.classList.remove('mode-webrtc', 'mode-relay');
+        stage.classList.toggle('assist-mode', isAssist);
+        if (card) card.classList.toggle('assist-mode', isAssist);
         $('viewer-waiting').style.display = 'flex';
         $('viewer-title').textContent = inc.peerName;
-        $('viewer-sas').textContent = `🔒 ${inc.sas || '----'}`;
+        const sasEl = $('viewer-sas');
+        if (sasEl) {
+          const sp = sasEl.querySelector('span');
+          if (sp) sp.textContent = inc.sas || '----';
+          else sasEl.innerHTML = `${LOCK_SVG}<span>${inc.sas || '----'}</span>`;
+        }
         updateViewerMeta(inc);
         $('modal-viewer').classList.add('open');
+        if (client.voiceSession && window.kwikrWorkspace?.setCallFloating) {
+          window.kwikrWorkspace.setCallFloating(true);
+        }
+        if (window.kwikrWorkspace?.applyViewerTransform) window.kwikrWorkspace.applyViewerTransform();
       }
 
       function updateViewerMeta(s) {
@@ -2994,15 +3297,19 @@
       function closeViewerModal() {
         $('modal-viewer').classList.remove('open');
         const v = $('viewer-video');
-        if (v) { try { v.pause(); } catch (_) {} v.srcObject = null; }
+        if (v) { try { v.pause(); } catch (_) {} v.srcObject = null; v.style.transform = ''; v.style.width = ''; v.style.height = ''; }
         const c = $('viewer-canvas');
-        if (c) { const ctx = c.getContext('2d'); if (ctx) ctx.clearRect(0, 0, c.width, c.height); }
+        if (c) { const ctx = c.getContext('2d'); if (ctx) ctx.clearRect(0, 0, c.width, c.height); c.style.transform = ''; c.style.width = ''; c.style.height = ''; }
         if (state.viewerLastBlobUrl) {
           URL.revokeObjectURL(state.viewerLastBlobUrl);
           state.viewerLastBlobUrl = '';
         }
-        $('viewer-stage').classList.remove('mode-webrtc', 'mode-relay');
+        $('viewer-stage').classList.remove('mode-webrtc', 'mode-relay', 'assist-mode');
+        const card = $('modal-viewer').querySelector('.viewer-card');
+        if (card) card.classList.remove('assist-mode');
         $('viewer-waiting').style.display = 'flex';
+        if (window.kwikrWorkspace?.resetViewerTransform) window.kwikrWorkspace.resetViewerTransform();
+        if (window.kwikrWorkspace?.setCallFloating) window.kwikrWorkspace.setCallFloating(false);
       }
 
       $('btn-viewer-stop').onclick = () => {
@@ -3025,38 +3332,69 @@
         else if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
       };
 
-      let pointerHideTimer = 0;
       let laserDragging = false;
+      let activeLaserPointerId = null;
       let lastLaserSent = 0;
       const emitLaserAt = (e, force, phase = 'move') => {
         const inc = client.incomingShare;
-        if (!inc) return;
+        if (!inc || inc.mode !== 'assist') return;
         const stage = $('viewer-stage');
-        const target = stage.classList.contains('mode-webrtc') ? $('viewer-video') : $('viewer-canvas');
-        const rect = target.getBoundingClientRect();
+        const rect = stage.getBoundingClientRect();
         if (!rect.width || !rect.height) return;
-        const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-        const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+        // Map accurately inside actual drawn content box (object-fit: contain & rotation)
+        const target = stage.classList.contains('mode-webrtc') ? $('viewer-video') : $('viewer-canvas');
+        const natW = target.tagName === 'VIDEO' ? (target.videoWidth || rect.width) : (target.width || rect.width);
+        const natH = target.tagName === 'VIDEO' ? (target.videoHeight || rect.height) : (target.height || rect.height);
+        const rot = (window.kwikrWorkspace && window.kwikrWorkspace.getViewerRotation ? window.kwikrWorkspace.getViewerRotation() : 0) % 360;
+        const swapped = rot === 90 || rot === 270;
+        const effW = swapped ? natH : natW;
+        const effH = swapped ? natW : natH;
+        let boxW = rect.width, boxH = rect.height;
+        const scale = Math.min(rect.width / effW, rect.height / effH);
+        if (isFinite(scale) && scale > 0) { boxW = effW * scale; boxH = effH * scale; }
+        const ox = rect.left + (rect.width - boxW) / 2;
+        const oy = rect.top + (rect.height - boxH) / 2;
+        let u = Math.max(0, Math.min(1, (e.clientX - ox) / Math.max(1, boxW)));
+        let v = Math.max(0, Math.min(1, (e.clientY - oy) / Math.max(1, boxH)));
+        // Local viewer visual coordinates (relative to stage)
+        const vx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        const vy = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+        // Un-rotate into presenter screen coordinates
+        if (rot === 90) { const t = u; u = v; v = 1 - t; }
+        else if (rot === 180) { u = 1 - u; v = 1 - v; }
+        else if (rot === 270) { const t = u; u = 1 - v; v = t; }
         const now = performance.now();
-        if (force || now - lastLaserSent >= 40) {
+        if (force || now - lastLaserSent >= 25) {
           lastLaserSent = now;
-          client.sendPointer(inc.peerId, x, y, phase);
+          client.sendPointer(inc.peerId, u, v, phase);
         }
         if (window.kwikrWorkspace && window.kwikrWorkspace.drawViewerLaser) {
-          window.kwikrWorkspace.drawViewerLaser(x, y, phase, t('我', 'Me'));
+          window.kwikrWorkspace.drawViewerLaser(vx, vy, phase, t('我', 'Me'));
         }
       };
       $('viewer-stage').addEventListener('pointerdown', (e) => {
+        const inc = client.incomingShare;
+        if (!inc || inc.mode !== 'assist') return;
+        e.preventDefault();
+        if (activeLaserPointerId !== null) return;
+        activeLaserPointerId = e.pointerId;
         laserDragging = true;
+        try { $('viewer-stage').setPointerCapture(e.pointerId); } catch (_) {}
         emitLaserAt(e, true, 'down');
       });
       $('viewer-stage').addEventListener('pointermove', (e) => {
-        if (!laserDragging) return;
+        if (!laserDragging || e.pointerId !== activeLaserPointerId) return;
+        e.preventDefault();
         emitLaserAt(e, false, 'move');
       });
       const endLaserDrag = (e) => {
+        if (e && activeLaserPointerId !== null && e.pointerId !== activeLaserPointerId) return;
         if (laserDragging && e) emitLaserAt(e, true, 'up');
+        if (activeLaserPointerId !== null) {
+          try { $('viewer-stage').releasePointerCapture(activeLaserPointerId); } catch (_) {}
+        }
         laserDragging = false;
+        activeLaserPointerId = null;
       };
       $('viewer-stage').addEventListener('pointerup', endLaserDrag);
       $('viewer-stage').addEventListener('pointercancel', endLaserDrag);
@@ -3134,9 +3472,21 @@
       client.on('media-out-state', (s) => updateShareBanner(s));
       client.on('media-invite', (inc) => {
         $('media-inv-from').textContent = `${inc.peerName}`;
-        const kind = inc.source === 'camera' ? t('摄像头 / 桌面投屏', 'Camera Cast') : t('屏幕共享', 'Screen Share');
-        $('media-inv-meta').textContent = `${kind} · 🔒 ${inc.sas}`;
+        const kind = inc.source === 'camera'
+          ? t('摄像头 / 桌面投屏', 'Camera Cast')
+          : (inc.mode === 'assist' ? t('远程协助屏幕共享', 'Remote Assist Screen') : t('屏幕投屏', 'Screen Cast'));
+        $('media-inv-meta').innerHTML = `${kind} · <span style="display:inline-flex;align-items:center;gap:3px;vertical-align:middle;">${LOCK_SVG}${inc.sas}</span>`;
         $('modal-media-invite').classList.add('open');
+      });
+      client.on('voice-busy-declined', ({ peerName }) => {
+        toast(t(`已自动拒接 ${peerName} 的来电（通话中）`, `Busy: declined call from ${peerName}`));
+      });
+      client.on('media-busy-declined', ({ peerName }) => {
+        toast(t(`已自动拒接 ${peerName} 的投屏（观看中）`, `Busy: declined share from ${peerName}`));
+      });
+      window.addEventListener('beforeunload', () => {
+        if (client.voiceSession) client.stopVoice('unload');
+        if (client.outgoingShare || client.incomingShare) client.stopScreenShare('unload');
       });
       client.on('media-in-state', (inc) => {
         if (!inc || inc.status === 'invited') return;
@@ -3169,6 +3519,7 @@
             client.incomingShare.height = video.videoHeight;
             updateViewerMeta(client.incomingShare);
           }
+          if (window.kwikrWorkspace?.applyViewerTransform) window.kwikrWorkspace.applyViewerTransform();
         };
         video.ontimeupdate = pingFrame;
         video.onresize = pingFrame;

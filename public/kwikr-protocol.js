@@ -369,6 +369,9 @@
       this._pongTimer = null;
       this._pongRetried = false;
       this._connectSeq = 0;
+      this._lastRxAt = 0;
+      this._pendingStops = [];
+      this._nackSent = new Map();
       this._wakeLock = null;
       this._mediaWatchdog = null;
 
@@ -548,6 +551,7 @@
 
       ws.addEventListener('message', async (e) => {
         if (this.ws !== ws) return;
+        this._lastRxAt = Date.now();
         if (e.data instanceof ArrayBuffer) {
           const env = unwrapRelayEnvelope(e.data);
           if (env) this._handleBinaryFrame(env.fromId, env.inner, 'relay');
@@ -613,7 +617,30 @@
         if (this.voiceSession) this._scheduleSessionGrace('voice', this.voiceSession);
       }
       this.connected = false;
-      this._emit('peers-reset', {});
+      if (!preserveSessions && this.destroyed) {
+        this._emit('peers-reset', {});
+      }
+    }
+
+    _queueStop(peerDeviceId, kind, sessionId, reason) {
+      if (!sessionId || !peerDeviceId) return;
+      this._pendingStops.push({ peerDeviceId, kind, sessionId, reason: reason || 'user', ts: Date.now() });
+      if (this._pendingStops.length > 24) this._pendingStops.shift();
+    }
+
+    _sendThrottledNack(peerId, kind, sessionId) {
+      if (!peerId || !sessionId) return;
+      const key = `${kind}:${sessionId}`;
+      const now = Date.now();
+      const prev = this._nackSent.get(key) || 0;
+      if (now - prev < 1500) return;
+      this._nackSent.set(key, now);
+      if (this._nackSent.size > 64) {
+        for (const [k, t] of this._nackSent.entries()) {
+          if (now - t > 10000) this._nackSent.delete(k);
+        }
+      }
+      this._sendSignal(peerId, kind, { sessionId, reason: 'not-found' });
     }
 
     ensureAlive() {
@@ -624,6 +651,7 @@
         this.connect();
         return;
       }
+      if (this._lastRxAt && Date.now() - this._lastRxAt < 8000) return;
       clearTimeout(this._pongTimer);
       const sendProbe = () => {
         try {
@@ -637,21 +665,22 @@
       if (!sendProbe()) return;
       this._pongTimer = setTimeout(() => {
         if (this.destroyed) return;
+        if (this._lastRxAt && Date.now() - this._lastRxAt < 9000) return;
         if (!this._pongRetried) {
           this._pongRetried = true;
           if (!sendProbe()) return;
           this._pongTimer = setTimeout(() => {
-            if (!this.destroyed) {
+            if (!this.destroyed && !(this._lastRxAt && Date.now() - this._lastRxAt < 9000)) {
               this.reconnectAttempt = 0;
               this.connect();
             }
-          }, 6000);
+          }, 10000);
         } else {
           this._pongRetried = false;
           this.reconnectAttempt = 0;
           this.connect();
         }
-      }, 6000);
+      }, 10000);
     }
 
     async _requireReadyPeer(peerId, waitMs = 2000) {
@@ -795,6 +824,20 @@
       this.peers.set(peer.id, peer);
       await this._derivePeerKey(peer);
       this._emit('peer-join', this._peerPublic(peer));
+      // Flush any stop signals queued while disconnected / reconnecting
+      if (peer.deviceId && this._pendingStops && this._pendingStops.length) {
+        const now = Date.now();
+        const remain = [];
+        for (const item of this._pendingStops) {
+          if (now - item.ts > 60000) continue;
+          if (item.peerDeviceId === peer.deviceId) {
+            this._sendSignal(peer.id, item.kind, { sessionId: item.sessionId, reason: item.reason });
+          } else {
+            remain.push(item);
+          }
+        }
+        this._pendingStops = remain;
+      }
 
       if (this.opts.transportMode !== 'relay' && this.diag.p2pSupported) {
         this._startP2P(peer);
@@ -987,17 +1030,36 @@
 
       pc.addEventListener('iceconnectionstatechange', () => {
         if (peer.pc !== pc) return;
-        peer.iceState = pc.iceConnectionState;
-        if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+        const prevIce = peer.iceState;
+        const prevRoute = peer.route;
+        const st = pc.iceConnectionState;
+        peer.iceState = st;
+        if (st === 'connected' || st === 'completed') {
           clearTimeout(peer.p2pRestartTimer);
           peer.p2pRestartTimer = null;
+          clearTimeout(peer.p2pDownTimer);
+          peer.p2pDownTimer = null;
           peer.p2pRestartAttempt = 0;
-        } else if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected') {
+        } else if (st === 'disconnected') {
+          // 1.8s grace before flapping peer.route from p2p -> relay on brief hiccups
+          if (peer.route === 'p2p' && !peer.p2pDownTimer) {
+            peer.p2pDownTimer = setTimeout(() => {
+              peer.p2pDownTimer = null;
+              if (peer.pc === pc && pc.iceConnectionState === 'disconnected' && peer.route !== 'relay') {
+                peer.route = 'relay';
+                this.diag.iceProbe = 'relay-fallback';
+                this._emit('peer-update', this._peerPublic(peer));
+              }
+            }, 1800);
+          }
+        } else if (st === 'failed') {
+          clearTimeout(peer.p2pDownTimer);
+          peer.p2pDownTimer = null;
           if (peer.route !== 'relay') {
             peer.route = 'relay';
             this.diag.iceProbe = 'relay-fallback';
           }
-          if (pc.iceConnectionState === 'failed' && this.opts.transportMode !== 'relay' && (peer.p2pRestartAttempt || 0) < 2) {
+          if (this.opts.transportMode !== 'relay' && (peer.p2pRestartAttempt || 0) < 2) {
             peer.p2pRestartAttempt = (peer.p2pRestartAttempt || 0) + 1;
             clearTimeout(peer.p2pRestartTimer);
             peer.p2pRestartTimer = setTimeout(() => {
@@ -1018,7 +1080,9 @@
             }, 1800 * peer.p2pRestartAttempt);
           }
         }
-        this._emit('peer-update', this._peerPublic(peer));
+        if (peer.route !== prevRoute || peer.iceState !== prevIce) {
+          this._emit('peer-update', this._peerPublic(peer));
+        }
       });
 
       pc.addEventListener('datachannel', (ev) => bindDc(ev.channel));
@@ -1091,16 +1155,23 @@
         this.roomHint = msg.roomHint;
         this.connected = true;
         const keep = this._hasActiveMediaSessions();
-        for (const oldPeer of this.peers.values()) this._teardownPeer(oldPeer, keep);
-        this.peers.clear();
-        this._emit('peers-reset', {});
+        const incomingPeers = msg.peers || [];
+        const incomingIds = new Set(incomingPeers.map((p) => p && p.id).filter(Boolean));
+        // Reconcile smoothly instead of flashing empty peer grid on reconnect
+        for (const [oldId, oldPeer] of Array.from(this.peers.entries())) {
+          if (!incomingIds.has(oldId)) {
+            this._teardownPeer(oldPeer, keep);
+            this.peers.delete(oldId);
+            this._emit('peer-leave', { id: oldId });
+          }
+        }
         this._emit('status', {
           state: 'connected',
           selfId: this.selfId,
           roomType: this.roomType,
           roomHint: this.roomHint
         });
-        for (const p of msg.peers || []) await this._registerPeer(p);
+        for (const p of incomingPeers) await this._registerPeer(p);
         return;
       }
       if (msg.type === 'peer-join') {
@@ -1323,7 +1394,39 @@
     }
 
     async _handleKtpSignal(peer, kind, payload) {
-      if (!payload || !peer.aesKey) return;
+      if (!payload) return;
+
+      // Always honor plaintext stop/reject even if ECDH aesKey isn't ready yet
+      if (kind === 'ktp-voice-stop') {
+        if (this.voiceSession && this.voiceSession.sessionId === payload.sessionId) {
+          this._cleanupVoice(payload.reason || 'remote-stop', false);
+        }
+        return;
+      }
+      if (kind === 'ktp-voice-reject') {
+        if (this.voiceSession && this.voiceSession.sessionId === payload.sessionId) {
+          this._cleanupVoice(payload.reason || 'rejected', false);
+        }
+        return;
+      }
+      if (kind === 'ktp-media-stop') {
+        if (this.outgoingShare && this.outgoingShare.sessionId === payload.sessionId) {
+          this._cleanupOutgoingShare(payload.reason || 'remote-stop', false);
+        }
+        if (this.incomingShare && this.incomingShare.sessionId === payload.sessionId) {
+          this._cleanupIncomingShare(payload.reason || 'remote-stop', false);
+        }
+        return;
+      }
+      if (kind === 'ktp-media-reject') {
+        const share = this.outgoingShare;
+        if (share && share.sessionId === payload.sessionId) {
+          this._cleanupOutgoingShare(payload.reason || 'rejected', false);
+        }
+        return;
+      }
+
+      if (!peer.aesKey) return;
 
       if (kind === 'ktp-text') {
         try {
@@ -1333,6 +1436,7 @@
             peerName: peer.name,
             sas: peer.sas,
             text: obj.text,
+            replyTo: obj.replyTo && typeof obj.replyTo === 'object' ? obj.replyTo : null,
             ts: obj.ts || Date.now(),
             isClipboard: !!obj.isClipboard,
             dropCode: obj.dropCode || ''
@@ -1434,7 +1538,11 @@
         try {
           const meta = await decryptJson(peer.aesKey, payload.cipher);
           if (!meta || !meta.sessionId) return;
-          if (this.voiceSession) this._cleanupVoice('replaced', true);
+          if (this.voiceSession && this.voiceSession.sessionId !== meta.sessionId) {
+            this._sendSignal(peer.id, 'ktp-voice-reject', { sessionId: meta.sessionId, reason: 'busy' });
+            this._emit('voice-busy-declined', { peerId: peer.id, peerName: peer.name });
+            return;
+          }
           this.voiceSession = {
             sessionId: meta.sessionId,
             peerId: peer.id,
@@ -1522,7 +1630,10 @@
       }
       if (kind === 'ktp-voice-mode') {
         const v = this.voiceSession;
-        if (!v || v.sessionId !== payload?.sessionId) return;
+        if (!v || v.sessionId !== payload?.sessionId) {
+          this._sendThrottledNack(peer.id, 'ktp-voice-stop', payload?.sessionId);
+          return;
+        }
         if (payload.route === 'relay') {
           v.route = 'relay';
           v.status = 'live';
@@ -1540,10 +1651,13 @@
       }
       if (kind === 'ktp-voice-av-state') {
         const v = this.voiceSession;
-        if (!v || !payload?.cipher) return;
+        if (!payload?.cipher) return;
         try {
           const st = await decryptJson(peer.aesKey, payload.cipher);
-          if (!st || st.sessionId !== v.sessionId) return;
+          if (!v || !st || st.sessionId !== v.sessionId) {
+            if (st?.sessionId) this._sendThrottledNack(peer.id, 'ktp-voice-stop', st.sessionId);
+            return;
+          }
           if (typeof st.muted === 'boolean') v.remoteMuted = st.muted;
           if (typeof st.videoEnabled === 'boolean') v.remoteVideoEnabled = st.videoEnabled;
           if (typeof st.allowRemoteControl === 'boolean') v.remoteAllowControl = st.allowRemoteControl;
@@ -1578,7 +1692,10 @@
       }
       if (kind === 'ktp-voice-resume') {
         const v = this.voiceSession;
-        if (!v || v.sessionId !== payload?.sessionId) return;
+        if (!v || v.sessionId !== payload?.sessionId) {
+          this._sendThrottledNack(peer.id, 'ktp-voice-stop', payload?.sessionId);
+          return;
+        }
         v.peerId = peer.id;
         v.peerDeviceId = peer.deviceId || v.peerDeviceId;
         this._clearSessionGrace(v);
@@ -1729,7 +1846,9 @@
         try { meta = await decryptJson(peer.aesKey, payload.cipher); } catch (_) { return; }
         if (!meta || !meta.sessionId) return;
         if (this.incomingShare && this.incomingShare.sessionId !== meta.sessionId) {
-          this._cleanupIncomingShare('replaced', true);
+          this._sendSignal(peer.id, 'ktp-media-reject', { sessionId: meta.sessionId, reason: 'busy' });
+          this._emit('media-busy-declined', { peerId: peer.id, peerName: peer.name });
+          return;
         }
         this.incomingShare = {
           sessionId: meta.sessionId,
@@ -1738,6 +1857,7 @@
           peerName: peer.name,
           sas: peer.sas,
           source: meta.source === 'camera' ? 'camera' : 'screen',
+          mode: meta.mode === 'assist' ? 'assist' : 'cast',
           audio: !!meta.audio,
           qualityKey: SHARE_PRESETS[meta.quality] ? meta.quality : 'hd',
           status: 'invited',
@@ -1802,7 +1922,10 @@
 
       if (kind === 'ktp-media-mode') {
         const inc = this.incomingShare;
-        if (!inc || inc.sessionId !== payload.sessionId) return;
+        if (!inc || inc.sessionId !== payload.sessionId) {
+          this._sendThrottledNack(peer.id, 'ktp-media-stop', payload?.sessionId);
+          return;
+        }
         if (payload.route === 'relay' || payload.route === 'webrtc') {
           const prevRoute = inc.route;
           inc.route = payload.route;
@@ -1825,7 +1948,14 @@
 
       if (kind === 'ktp-media-resume') {
         const out = this.outgoingShare;
-        if (out && out.sessionId === payload.sessionId) {
+        const inc = this.incomingShare;
+        const matchedOut = out && out.sessionId === payload.sessionId;
+        const matchedIn = inc && inc.sessionId === payload.sessionId;
+        if (!matchedOut && !matchedIn) {
+          this._sendThrottledNack(peer.id, 'ktp-media-stop', payload?.sessionId);
+          return;
+        }
+        if (matchedOut) {
           out.peerId = peer.id;
           out.peerDeviceId = peer.deviceId || out.peerDeviceId;
           this._clearSessionGrace(out);
@@ -1837,8 +1967,7 @@
           }
           this._emit('media-out-state', this._mediaOutSummary());
         }
-        const inc = this.incomingShare;
-        if (inc && inc.sessionId === payload.sessionId) {
+        if (matchedIn) {
           inc.peerId = peer.id;
           inc.peerDeviceId = peer.deviceId || inc.peerDeviceId;
           this._clearSessionGrace(inc);
@@ -1851,16 +1980,18 @@
 
       if (kind === 'ktp-media-keyframe') {
         const out = this.outgoingShare;
-        if (out && out.sessionId === payload.sessionId) {
-          out._forceKeyframe = true;
-          if (payload.preferRelay && out.route !== 'relay') {
-            this._stopOutMediaStats(out);
-            this._sendSignal(peer.id, 'ktp-media-mode', { sessionId: out.sessionId, route: 'relay' });
-            this._startMediaRelayPump(peer, out);
-            if (out.audio) this._startScreenAudioRelay(peer, out);
-            if (out.mediaPc && (out.mediaPc.iceConnectionState === 'disconnected' || out.mediaPc.iceConnectionState === 'failed')) {
-              this._scheduleMediaIceRestart(peer, out);
-            }
+        if (!out || out.sessionId !== payload.sessionId) {
+          this._sendThrottledNack(peer.id, 'ktp-media-stop', payload?.sessionId);
+          return;
+        }
+        out._forceKeyframe = true;
+        if (payload.preferRelay && out.route !== 'relay') {
+          this._stopOutMediaStats(out);
+          this._sendSignal(peer.id, 'ktp-media-mode', { sessionId: out.sessionId, route: 'relay' });
+          this._startMediaRelayPump(peer, out);
+          if (out.audio) this._startScreenAudioRelay(peer, out);
+          if (out.mediaPc && (out.mediaPc.iceConnectionState === 'disconnected' || out.mediaPc.iceConnectionState === 'failed')) {
+            this._scheduleMediaIceRestart(peer, out);
           }
         }
         return;
@@ -1919,6 +2050,7 @@
         peerId: s.peerId,
         peerName: s.peerName,
         source: s.source,
+        mode: s.mode || 'cast',
         audio: !!s.audio,
         quality: s.qualityKey || 'hd',
         status: s.status,
@@ -1939,6 +2071,7 @@
         peerName: s.peerName,
         sas: s.sas || '----',
         source: s.source,
+        mode: s.mode || 'cast',
         audio: !!s.audio,
         quality: s.qualityKey || 'hd',
         status: s.status,
@@ -1986,6 +2119,7 @@
     async startScreenShare(peerId, opts = {}) {
       const peer = await this._requireReadyPeer(peerId);
       const source = opts.source === 'camera' ? 'camera' : 'screen';
+      const mode = opts.mode === 'assist' ? 'assist' : 'cast';
       const audio = !!opts.audio;
       const qualityKey = SHARE_PRESETS[opts.quality] ? opts.quality : 'hd';
       const preset = SHARE_PRESETS[qualityKey];
@@ -2004,11 +2138,12 @@
           });
         } else {
           const camW = preset.maxWidth || 1920;
+          const isPortrait = typeof window !== 'undefined' && window.innerHeight > window.innerWidth;
           stream = await navigator.mediaDevices.getUserMedia({
             video: {
               facingMode: { ideal: facingMode },
-              width: { ideal: camW },
-              height: { ideal: Math.round(camW * 9 / 16) },
+              width: { ideal: isPortrait ? Math.round(camW * 9 / 16) : camW },
+              height: { ideal: isPortrait ? camW : Math.round(camW * 9 / 16) },
               frameRate: { ideal: preset.idealFps }
             },
             audio
@@ -2032,6 +2167,7 @@
         peerDeviceId: peer.deviceId || '',
         peerName: peer.name,
         source,
+        mode,
         audio,
         qualityKey,
         facingMode,
@@ -2084,7 +2220,7 @@
         });
       }
 
-      const cipher = await encryptJson(peer.aesKey, { sessionId, source, audio, quality: qualityKey });
+      const cipher = await encryptJson(peer.aesKey, { sessionId, source, mode, audio, quality: qualityKey });
       this._sendSignal(peer.id, 'ktp-media-invite', { cipher });
       this._emit('media-out-state', this._mediaOutSummary());
       return this._mediaOutSummary();
@@ -2296,7 +2432,11 @@
         s.stream = null;
       }
       if (notify) {
-        this._sendSignal(s.peerId, 'ktp-media-stop', { sessionId: s.sessionId, reason });
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this._sendSignal(s.peerId, 'ktp-media-stop', { sessionId: s.sessionId, reason });
+        } else {
+          this._queueStop(s.peerDeviceId, 'ktp-media-stop', s.sessionId, reason);
+        }
       }
       this._syncWakeLock();
       this._emit('media-ended', { direction: 'out', sessionId: s.sessionId, peerId: s.peerId, reason });
@@ -2316,7 +2456,11 @@
       }
       s.stream = null;
       if (notify) {
-        this._sendSignal(s.peerId, 'ktp-media-stop', { sessionId: s.sessionId, reason });
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this._sendSignal(s.peerId, 'ktp-media-stop', { sessionId: s.sessionId, reason });
+        } else {
+          this._queueStop(s.peerDeviceId, 'ktp-media-stop', s.sessionId, reason);
+        }
       }
       this._syncWakeLock();
       this._emit('media-ended', { direction: 'in', sessionId: s.sessionId, peerId: s.peerId, reason });
@@ -2361,6 +2505,10 @@
           const iceSt = inc.mediaPc.iceConnectionState;
           const elapsedSinceStart = Date.now() - (inc._webrtcStartedAt || inc.lastFrameAt || Date.now());
           const elapsedSinceFrame = Date.now() - (inc.lastFrameAt || 0);
+          if (elapsedSinceFrame >= 18000 && elapsedSinceStart >= 18000) {
+            this._cleanupIncomingShare('timeout', true);
+            return;
+          }
           if (elapsedSinceStart < 8000 || elapsedSinceFrame < 8000) {
             if (inc.stalled) { inc.stalled = false; this._emit('media-in-state', this._mediaInSummary()); }
             return;
@@ -2374,6 +2522,10 @@
             sessionId: inc.sessionId,
             preferRelay: true
           });
+          return;
+        }
+        if (inc.lastFrameAt && now - inc.lastFrameAt >= 18000) {
+          this._cleanupIncomingShare('timeout', true);
           return;
         }
         if (!inc.lastFrameAt || now - inc.lastFrameAt < 4000) {
@@ -2567,11 +2719,25 @@
             this._startMediaWatchdog(inc);
             this._syncWakeLock();
             this._emit('media-in-stream', { ...this._mediaInSummary(), stream });
+            if (ev.track && ev.track.kind === 'video') {
+              ev.track.addEventListener('ended', () => {
+                setTimeout(() => {
+                  if (this.incomingShare === inc && inc.route === 'webrtc' && ev.track.readyState === 'ended') {
+                    this._cleanupIncomingShare('track-ended', true);
+                  }
+                }, 2800);
+              });
+            }
           });
 
           const onInConn = () => {
             if (this.incomingShare !== inc || inc.mediaPc !== mediaPc) return;
             const st = mediaPc.iceConnectionState;
+            const cs = mediaPc.connectionState;
+            if (cs === 'closed' || st === 'closed') {
+              this._cleanupIncomingShare('remote-closed', false);
+              return;
+            }
             if (st === 'connected' || st === 'completed') {
               clearTimeout(inc.disconnectTimer); inc.disconnectTimer = null;
               const prevRoute = inc.route;
@@ -2761,10 +2927,14 @@
 
         const buf = this.ws.bufferedAmount || 0;
         const now = Date.now();
-        // Voice-over-video QoS backoff: shed video load early so voice stays smooth
-        if (buf > 384 * 1024) return;
+        // Voice-over-video QoS backoff (stricter when a call is running concurrently)
+        const concurrent = !!this.voiceSession;
+        const dropBuf = concurrent ? 140 * 1024 : 384 * 1024;
+        const softBuf = concurrent ? 96 * 1024 : 220 * 1024;
+        if (buf > dropBuf) return;
         const rtt = this.rttMs || 0;
-        const effInterval = buf > 220 * 1024 || rtt > 260 ? baseInterval * 2 : baseInterval;
+        const effBase = concurrent ? Math.max(160, baseInterval) : baseInterval;
+        const effInterval = buf > softBuf || rtt > 260 ? effBase * 2 : effBase;
         if (now - share.lastSentAt < effInterval - 12 && !share._forceKeyframe) return;
 
         const vw = video.videoWidth;
@@ -2795,7 +2965,8 @@
           if (!changed && now - share.lastSentAt < 1500) return;
           share._forceKeyframe = false;
 
-          const maxW = buf > 220 * 1024 ? Math.min(960, preset.relayMaxWidth || 960) : (preset.relayMaxWidth || MEDIA_MAX_WIDTH);
+          const capW = concurrent ? Math.min(960, preset.relayMaxWidth || 960) : (preset.relayMaxWidth || MEDIA_MAX_WIDTH);
+          const maxW = buf > softBuf ? Math.min(854, capW) : capW;
           const scale = vw > maxW ? maxW / vw : 1;
           const tw = Math.max(2, Math.round(vw * scale));
           const th = Math.max(2, Math.round(vh * scale));
@@ -3193,8 +3364,8 @@
       try {
         const p = sender.getParameters();
         p.encodings = (p.encodings && p.encodings.length) ? p.encodings : [{}];
-        p.encodings[0].maxBitrate = 1500000;
-        p.encodings[0].maxFramerate = 24;
+        p.encodings[0].maxBitrate = this.outgoingShare ? 900000 : 1500000;
+        p.encodings[0].maxFramerate = this.outgoingShare ? 18 : 24;
         sender.setParameters(p).catch(() => {});
       } catch (_) {}
     }
@@ -3314,7 +3485,13 @@
       if (v.localVideoTrack) {
         try { v.localVideoTrack.stop(); } catch (_) {}
       }
-      if (notify) this._sendSignal(v.peerId, 'ktp-voice-stop', { sessionId: v.sessionId, reason });
+      if (notify) {
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this._sendSignal(v.peerId, 'ktp-voice-stop', { sessionId: v.sessionId, reason });
+        } else {
+          this._queueStop(v.peerDeviceId, 'ktp-voice-stop', v.sessionId, reason);
+        }
+      }
       this._syncWakeLock();
       this._emit('voice-ended', { sessionId: v.sessionId, peerId: v.peerId, reason });
     }
@@ -3606,22 +3783,23 @@
         const activePeer = this.peers.get(v.peerId);
         if (!activePeer || !activePeer.aesKey || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
         // Strict voice-over-video QoS: skip video frames when socket buffer climbs
-        if ((this.ws.bufferedAmount || 0) > 160 * 1024) return;
+        const concurrent = !!(this.outgoingShare || this.incomingShare);
+        if ((this.ws.bufferedAmount || 0) > (concurrent ? 96 * 1024 : 160 * 1024)) return;
         const vw = video.videoWidth;
         const vh = video.videoHeight;
         if (!vw || !vh) return;
         v.videoRelayBusy = true;
         try {
-          const maxW = 640;
+          const maxW = concurrent ? 480 : 640;
           const scale = vw > maxW ? maxW / vw : 1;
           const tw = Math.max(2, Math.round(vw * scale));
           const th = Math.max(2, Math.round(vh * scale));
           if (canvas.width !== tw || canvas.height !== th) { canvas.width = tw; canvas.height = th; }
           ctx.drawImage(video, 0, 0, tw, th);
-          let blob = await toBlob('image/webp', 0.65);
+          let blob = await toBlob('image/webp', concurrent ? 0.56 : 0.65);
           let isWebp = !!(blob && blob.type === 'image/webp');
           if (!blob || !blob.size) {
-            blob = await toBlob('image/jpeg', 0.68);
+            blob = await toBlob('image/jpeg', concurrent ? 0.60 : 0.68);
             isWebp = false;
           }
           if (!blob || !blob.size || this.voiceSession !== v) return;
@@ -3633,7 +3811,7 @@
         finally {
           v.videoRelayBusy = false;
         }
-      }, 100);
+      }, this.outgoingShare ? 150 : 100);
     }
 
     _startVoiceRelayPump(peer, v) {
@@ -3756,7 +3934,10 @@
           return;
         }
         const inc = this.incomingShare;
-        if (!inc || inc.sessionId !== decoded.txId || inc.peerId !== peer.id) return;
+        if (!inc || inc.sessionId !== decoded.txId || inc.peerId !== peer.id) {
+          this._sendThrottledNack(peer.id, 'ktp-media-stop', decoded.txId);
+          return;
+        }
         if (inc.route !== 'webrtc') {
           if (typeof inc.lastVideoSeq === 'number' && decoded.chunkIndex < inc.lastVideoSeq) return;
           inc.lastVideoSeq = decoded.chunkIndex;
@@ -3795,6 +3976,8 @@
           this._emit('media-audio-chunk', { sessionId: inc.sessionId, bytes: decoded.plain, seq: decoded.chunkIndex, sampleRate: AUDIO_SAMPLE_RATE });
         } else if (v && v.sessionId === decoded.txId && v.peerId === peer.id) {
           this._emit('voice-audio-chunk', { sessionId: v.sessionId, bytes: decoded.plain, seq: decoded.chunkIndex, sampleRate: AUDIO_SAMPLE_RATE });
+        } else {
+          this._sendThrottledNack(peer.id, isScreenAudio ? 'ktp-media-stop' : 'ktp-voice-stop', decoded.txId);
         }
         return;
       }

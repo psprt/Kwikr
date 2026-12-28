@@ -1,9 +1,10 @@
 /**
  * Kwikr — Zero-Dependency Local A/V DSP & Effects Engine (KwikrAv)
- *  - Audio Denoise: Web Audio highpass/lowpass + compressor + adaptive soft noise gate
- *  - Video Denoise: Motion-adaptive temporal IIR grain reduction
- *  - Virtual Background: Blur / Studio / Warm / Midnight with instant portrait matte
- *    or YCbCr calibrated empty-room cutout (100% offline, zero ML downloads)
+ *  - Audio Denoise (default OFF): gentle HPF + vocal presence EQ + LPF + mild compressor
+ *    + smooth downward expander with 140ms hold time (zero pumping/choppiness)
+ *  - Video Denoise (default OFF): continuous motion-adaptive temporal IIR grain reduction
+ *  - Virtual Background (Blur-only): fast quarter-res feathered portrait matte composited
+ *    over smooth bokeh blur (Safari downscale-upscale fallback)
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -14,15 +15,8 @@
     return v < 0 ? 0 : (v > 255 ? 255 : v);
   }
 
-  function rgbToYCbCr(r, g, b) {
-    const y = 0.299 * r + 0.587 * g + 0.114 * b;
-    const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
-    const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
-    return [y, cb, cr];
-  }
-
   function createAudioProcessor(rawStream, opts) {
-    const cfg = Object.assign({ enabled: true }, opts || {});
+    const cfg = Object.assign({ enabled: false }, opts || {});
     const audioTrack = rawStream && rawStream.getAudioTracks ? rawStream.getAudioTracks()[0] : null;
     const AC = global.AudioContext || global.webkitAudioContext;
     if (!audioTrack || !AC) {
@@ -40,13 +34,14 @@
     let dest = null;
     let src = null;
     let highpass = null;
+    let presence = null;
     let lowpass = null;
     let comp = null;
     let analyser = null;
-    let gateGain = null;
+    let expanderGain = null;
     let fxGain = null;
     let bypassGain = null;
-    let gateTimer = 0;
+    let timer = 0;
     let destroyed = false;
 
     try {
@@ -55,29 +50,35 @@
       src = ctx.createMediaStreamSource(new MediaStream([audioTrack]));
       dest = ctx.createMediaStreamDestination();
 
-      // FX path: HPF -> LPF -> Compressor -> Analyser -> Adaptive Gate -> fxGain -> dest
+      // Studio voice chain: HPF 80Hz -> Presence +2.5dB @ 2.8kHz -> LPF 10.8kHz -> mild comp -> smooth expander
       highpass = ctx.createBiquadFilter();
       highpass.type = 'highpass';
-      highpass.frequency.value = 95;
+      highpass.frequency.value = 80;
       highpass.Q.value = 0.7;
+
+      presence = ctx.createBiquadFilter();
+      presence.type = 'peaking';
+      presence.frequency.value = 2800;
+      presence.gain.value = 2.5;
+      presence.Q.value = 1.0;
 
       lowpass = ctx.createBiquadFilter();
       lowpass.type = 'lowpass';
-      lowpass.frequency.value = 7200;
+      lowpass.frequency.value = 10800;
       lowpass.Q.value = 0.7;
 
       comp = ctx.createDynamicsCompressor();
-      comp.threshold.value = -24;
-      comp.knee.value = 18;
-      comp.ratio.value = 4;
-      comp.attack.value = 0.005;
-      comp.release.value = 0.15;
+      comp.threshold.value = -20;
+      comp.knee.value = 24;
+      comp.ratio.value = 2.5;
+      comp.attack.value = 0.008;
+      comp.release.value = 0.18;
 
       analyser = ctx.createAnalyser();
       analyser.fftSize = 512;
 
-      gateGain = ctx.createGain();
-      gateGain.gain.value = 1.0;
+      expanderGain = ctx.createGain();
+      expanderGain.gain.value = 1.0;
 
       fxGain = ctx.createGain();
       fxGain.gain.value = enabled ? 1.0 : 0.0;
@@ -86,39 +87,49 @@
       bypassGain.gain.value = enabled ? 0.0 : 1.0;
 
       src.connect(highpass);
-      highpass.connect(lowpass);
+      highpass.connect(presence);
+      presence.connect(lowpass);
       lowpass.connect(comp);
       comp.connect(analyser);
-      analyser.connect(gateGain);
-      gateGain.connect(fxGain);
+      analyser.connect(expanderGain);
+      expanderGain.connect(fxGain);
       fxGain.connect(dest);
 
-      // Direct bypass path
       src.connect(bypassGain);
       bypassGain.connect(dest);
 
       const tdBuf = new Float32Array(analyser.fftSize);
-      let noiseFloor = 0.008;
-      gateTimer = setInterval(() => {
+      let noiseFloor = 0.006;
+      let holdUntil = 0;
+
+      timer = setInterval(() => {
         if (destroyed || !enabled || !ctx || ctx.state === 'closed') return;
         analyser.getFloatTimeDomainData(tdBuf);
         let sum = 0;
         for (let i = 0; i < tdBuf.length; i++) sum += tdBuf[i] * tdBuf[i];
         const rms = Math.sqrt(sum / tdBuf.length);
-        // Adapt noise floor quickly downward, slowly upward
+
         if (rms < noiseFloor) {
-          noiseFloor = noiseFloor * 0.85 + rms * 0.15;
-        } else if (rms < noiseFloor * 1.9) {
-          noiseFloor = noiseFloor * 0.992 + rms * 0.008;
+          noiseFloor = noiseFloor * 0.88 + rms * 0.12;
+        } else if (rms < noiseFloor * 1.8) {
+          noiseFloor = noiseFloor * 0.994 + rms * 0.006;
         }
-        const thresh = Math.max(0.014, noiseFloor * 2.2);
+
+        const nowMs = Date.now();
+        const openThresh = Math.max(0.011, noiseFloor * 2.1);
         const now = ctx.currentTime;
-        if (rms >= thresh) {
-          gateGain.gain.setTargetAtTime(1.0, now, 0.015);
+        if (rms >= openThresh) {
+          holdUntil = nowMs + 140; // 140ms hold eliminates chopped word tails
+          expanderGain.gain.setTargetAtTime(1.0, now, 0.015);
+        } else if (nowMs < holdUntil) {
+          expanderGain.gain.setTargetAtTime(1.0, now, 0.02);
         } else {
-          gateGain.gain.setTargetAtTime(0.14, now, 0.06);
+          // Soft downward expansion (~ -10 dB floor) instead of hard mute
+          const ratio = Math.max(0, Math.min(1, rms / Math.max(0.001, openThresh)));
+          const target = 0.32 + 0.68 * ratio * ratio;
+          expanderGain.gain.setTargetAtTime(target, now, 0.12);
         }
-      }, 35);
+      }, 25);
     } catch (_) {
       return {
         stream: rawStream,
@@ -143,14 +154,14 @@
           const now = ctx.currentTime;
           fxGain.gain.setTargetAtTime(enabled ? 1.0 : 0.0, now, 0.02);
           bypassGain.gain.setTargetAtTime(enabled ? 0.0 : 1.0, now, 0.02);
-          if (!enabled) gateGain.gain.setTargetAtTime(1.0, now, 0.01);
+          if (!enabled) expanderGain.gain.setTargetAtTime(1.0, now, 0.01);
         } catch (_) {}
       },
       isEnabled: () => enabled,
       destroy() {
         if (destroyed) return;
         destroyed = true;
-        clearInterval(gateTimer);
+        clearInterval(timer);
         try { src.disconnect(); } catch (_) {}
         try { fxGain.disconnect(); } catch (_) {}
         try { bypassGain.disconnect(); } catch (_) {}
@@ -159,64 +170,12 @@
     };
   }
 
-  function paintStaticBackdrop(ctx, w, h, mode) {
-    if (mode === 'studio') {
-      const g = ctx.createLinearGradient(0, 0, w, h);
-      g.addColorStop(0, '#E6EEF8');
-      g.addColorStop(0.55, '#CBD8EA');
-      g.addColorStop(1, '#9EB5D1');
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, w, h);
-      // Soft architectural bokeh
-      const drawOrb = (cx, cy, rad, col) => {
-        const rg = ctx.createRadialGradient(cx, cy, 4, cx, cy, rad);
-        rg.addColorStop(0, col);
-        rg.addColorStop(1, 'rgba(255,255,255,0)');
-        ctx.fillStyle = rg;
-        ctx.beginPath();
-        ctx.arc(cx, cy, rad, 0, Math.PI * 2);
-        ctx.fill();
-      };
-      drawOrb(w * 0.2, h * 0.22, w * 0.28, 'rgba(255,255,255,0.65)');
-      drawOrb(w * 0.82, h * 0.3, w * 0.24, 'rgba(186,230,253,0.55)');
-      drawOrb(w * 0.55, h * 0.88, w * 0.35, 'rgba(148,163,184,0.35)');
-      return;
-    }
-    if (mode === 'warm') {
-      const g = ctx.createLinearGradient(0, 0, w, h);
-      g.addColorStop(0, '#FEF3C7');
-      g.addColorStop(0.5, '#FDE68A');
-      g.addColorStop(1, '#D6B98C');
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, w, h);
-      const rg = ctx.createRadialGradient(w * 0.78, h * 0.2, 8, w * 0.78, h * 0.2, w * 0.42);
-      rg.addColorStop(0, 'rgba(255,251,235,0.8)');
-      rg.addColorStop(1, 'rgba(255,251,235,0)');
-      ctx.fillStyle = rg;
-      ctx.fillRect(0, 0, w, h);
-      return;
-    }
-    // midnight
-    const g = ctx.createLinearGradient(0, 0, w, h);
-    g.addColorStop(0, '#0F172A');
-    g.addColorStop(0.55, '#1E293B');
-    g.addColorStop(1, '#0C4A6E');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, w, h);
-    const rg = ctx.createRadialGradient(w * 0.22, h * 0.28, 6, w * 0.22, h * 0.28, w * 0.36);
-    rg.addColorStop(0, 'rgba(56,189,248,0.28)');
-    rg.addColorStop(1, 'rgba(56,189,248,0)');
-    ctx.fillStyle = rg;
-    ctx.fillRect(0, 0, w, h);
-    const rg2 = ctx.createRadialGradient(w * 0.82, h * 0.75, 6, w * 0.82, h * 0.75, w * 0.32);
-    rg2.addColorStop(0, 'rgba(129,140,248,0.24)');
-    rg2.addColorStop(1, 'rgba(129,140,248,0)');
-    ctx.fillStyle = rg2;
-    ctx.fillRect(0, 0, w, h);
-  }
-
   function createVideoProcessor(rawStream, opts) {
-    const state = Object.assign({ denoise: false, bgMode: 'none' }, opts || {});
+    const cfg = opts || {};
+    const state = {
+      denoise: !!cfg.denoise,
+      blur: !!(cfg.blur || cfg.bgMode === 'blur')
+    };
     const rawTrack = rawStream && rawStream.getVideoTracks ? rawStream.getVideoTracks()[0] : null;
     if (!rawTrack || typeof document === 'undefined') {
       return {
@@ -224,9 +183,6 @@
         track: rawTrack,
         setOptions: () => {},
         getOptions: () => ({ ...state }),
-        calibrateBackground: () => false,
-        clearBackground: () => {},
-        hasCalibration: () => false,
         destroy: () => {}
       };
     }
@@ -246,48 +202,25 @@
     const bgCanvas = document.createElement('canvas');
     bgCanvas.width = 640;
     bgCanvas.height = 360;
-    const bgCtx = bgCanvas.getContext('2d', { willReadFrequently: true, alpha: false });
+    const bgCtx = bgCanvas.getContext('2d', { alpha: false });
 
-    const blurSmall = document.createElement('canvas');
-    blurSmall.width = 64;
-    blurSmall.height = 36;
-    const blurSmallCtx = blurSmall.getContext('2d', { alpha: false });
+    // 2-step soft blur fallback canvases for Safari (no ctx.filter)
+    const blurStep1 = document.createElement('canvas');
+    const blurStep2 = document.createElement('canvas');
+    const b1Ctx = blurStep1.getContext('2d', { alpha: false });
+    const b2Ctx = blurStep2.getContext('2d', { alpha: false });
+
+    // Quarter-res alpha matte canvas (fast + bilinear smooth edges)
+    const maskCanvas = document.createElement('canvas');
+    const maskCtx = maskCanvas.getContext('2d', { willReadFrequently: true });
+    const fgCanvas = document.createElement('canvas');
+    const fgCtx = fgCanvas.getContext('2d');
 
     let prevPixels = null;
-    let bgRefPixels = null;
-    let bgRefW = 0;
-    let bgRefH = 0;
-    let cachedBgMode = '';
-    let cachedBgW = 0;
-    let cachedBgH = 0;
-    let alphaBuf = null;
-    let tmpAlphaBuf = null;
-    let lastFramePixels = null;
+    let mAlpha = null;
+    let mTmp = null;
     let destroyed = false;
     let timer = 0;
-
-    const ensureSize = (w, h) => {
-      if (canvas.width !== w || canvas.height !== h) {
-        canvas.width = w;
-        canvas.height = h;
-        bgCanvas.width = w;
-        bgCanvas.height = h;
-        prevPixels = null;
-        alphaBuf = null;
-        tmpAlphaBuf = null;
-        cachedBgW = 0;
-        cachedBgH = 0;
-      }
-    };
-
-    const ensureStaticBg = (w, h) => {
-      if (state.bgMode === 'none' || state.bgMode === 'blur') return;
-      if (cachedBgMode === state.bgMode && cachedBgW === w && cachedBgH === h) return;
-      paintStaticBackdrop(bgCtx, w, h, state.bgMode);
-      cachedBgMode = state.bgMode;
-      cachedBgW = w;
-      cachedBgH = h;
-    };
 
     const supportsFilter = (() => {
       try {
@@ -300,89 +233,117 @@
       }
     })();
 
-    const computePortraitAlpha = (data, w, h) => {
-      const len = w * h;
-      if (!alphaBuf || alphaBuf.length !== len) {
-        alphaBuf = new Float32Array(len);
-        tmpAlphaBuf = new Float32Array(len);
+    const ensureSize = (w, h) => {
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+        bgCanvas.width = w;
+        bgCanvas.height = h;
+        fgCanvas.width = w;
+        fgCanvas.height = h;
+        prevPixels = null;
       }
-      const cx = w * 0.5;
-      const headCy = h * 0.36;
-      const headRx = w * 0.20;
-      const headRy = h * 0.26;
-      const bodyCy = h * 0.88;
-      const bodyRx = w * 0.36;
-      const bodyRy = h * 0.44;
-      for (let y = 0; y < h; y++) {
+      const mw = Math.max(32, Math.round(w / 4));
+      const mh = Math.max(24, Math.round(h / 4));
+      if (maskCanvas.width !== mw || maskCanvas.height !== mh) {
+        maskCanvas.width = mw;
+        maskCanvas.height = mh;
+        mAlpha = new Float32Array(mw * mh);
+        mTmp = new Float32Array(mw * mh);
+      }
+    };
+
+    const drawSoftBlur = (w, h) => {
+      if (supportsFilter) {
+        bgCtx.save();
+        bgCtx.filter = 'blur(16px)';
+        bgCtx.drawImage(video, -20, -20, w + 40, h + 40);
+        bgCtx.restore();
+        return;
+      }
+      // 2-step progressive downscale/upscale blur avoids blocky edges on Safari
+      const s1w = Math.max(48, Math.round(w / 5));
+      const s1h = Math.max(27, Math.round(h / 5));
+      const s2w = Math.max(24, Math.round(w / 10));
+      const s2h = Math.max(14, Math.round(h / 10));
+      if (blurStep1.width !== s1w || blurStep1.height !== s1h) {
+        blurStep1.width = s1w; blurStep1.height = s1h;
+      }
+      if (blurStep2.width !== s2w || blurStep2.height !== s2h) {
+        blurStep2.width = s2w; blurStep2.height = s2h;
+      }
+      b1Ctx.imageSmoothingEnabled = true;
+      b1Ctx.drawImage(video, 0, 0, s1w, s1h);
+      b2Ctx.imageSmoothingEnabled = true;
+      b2Ctx.drawImage(blurStep1, 0, 0, s2w, s2h);
+      b1Ctx.drawImage(blurStep2, 0, 0, s1w, s1h);
+      bgCtx.imageSmoothingEnabled = true;
+      bgCtx.drawImage(blurStep1, -8, -8, w + 16, h + 16);
+    };
+
+    const buildQuarterMask = (mw, mh) => {
+      maskCtx.drawImage(video, 0, 0, mw, mh);
+      const img = maskCtx.getImageData(0, 0, mw, mh);
+      const d = img.data;
+      const cx = mw * 0.5;
+      const headCy = mh * 0.35;
+      const headRx = mw * 0.21;
+      const headRy = mh * 0.27;
+      const bodyCy = mh * 0.90;
+      const bodyRx = mw * 0.38;
+      const bodyRy = mh * 0.45;
+      for (let y = 0; y < mh; y++) {
         const dyH = (y - headCy) / headRy;
         const dyB = (y - bodyCy) / bodyRy;
-        const row = y * w;
-        for (let x = 0; x < w; x++) {
+        const row = y * mw;
+        for (let x = 0; x < mw; x++) {
           const dx = x - cx;
           const dHead = (dx * dx) / (headRx * headRx) + dyH * dyH;
           const dBody = (dx * dx) / (bodyRx * bodyRx) + dyB * dyB;
-          const d = Math.min(dHead, dBody);
+          const dist = Math.min(dHead, dBody);
           let a;
-          if (d <= 0.72) a = 1.0;
-          else if (d >= 1.42) a = 0.0;
+          if (dist <= 0.68) a = 1.0;
+          else if (dist >= 1.50) a = 0.0;
           else {
-            const t = (1.42 - d) / 0.70;
+            const t = (1.50 - dist) / 0.82;
             a = t * t * (3 - 2 * t);
           }
-          // Light skin-tone boost near torso/head edge
-          if (a > 0.05 && a < 0.95) {
+          if (a > 0.04 && a < 0.96) {
             const i = (row + x) * 4;
-            const r = data[i], g = data[i + 1], b = data[i + 2];
+            const r = d[i], g = d[i + 1], b = d[i + 2];
             const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
             const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
-            if (cb >= 77 && cb <= 127 && cr >= 133 && cr <= 173) {
-              a = Math.min(1, a + 0.32);
+            if (cb >= 77 && cb <= 128 && cr >= 132 && cr <= 174) {
+              a = Math.min(1, a + 0.38);
             }
           }
-          alphaBuf[row + x] = a;
+          mAlpha[row + x] = a;
         }
       }
-      return alphaBuf;
-    };
-
-    const computeCalibratedAlpha = (data, ref, w, h) => {
-      const len = w * h;
-      if (!alphaBuf || alphaBuf.length !== len) {
-        alphaBuf = new Float32Array(len);
-        tmpAlphaBuf = new Float32Array(len);
+      // 2-pass box feathering for silky bokeh transition
+      for (let pass = 0; pass < 2; pass++) {
+        const srcBuf = pass === 0 ? mAlpha : mTmp;
+        const dstBuf = pass === 0 ? mTmp : mAlpha;
+        for (let y = 0; y < mh; y++) {
+          const ym = Math.max(0, y - 1);
+          const yp = Math.min(mh - 1, y + 1);
+          for (let x = 0; x < mw; x++) {
+            const xm = Math.max(0, x - 1);
+            const xp = Math.min(mw - 1, x + 1);
+            dstBuf[y * mw + x] = (
+              srcBuf[y * mw + x] * 2 +
+              srcBuf[y * mw + xm] + srcBuf[y * mw + xp] +
+              srcBuf[ym * mw + x] + srcBuf[yp * mw + x]
+            ) / 6;
+          }
+        }
       }
-      for (let p = 0; p < len; p++) {
+      for (let p = 0, len = mw * mh; p < len; p++) {
         const i = p * 4;
-        const r = data[i], g = data[i + 1], b = data[i + 2];
-        const rr = ref[i], rg = ref[i + 1], rb = ref[i + 2];
-        const dy = (0.299 * (r - rr) + 0.587 * (g - rg) + 0.114 * (b - rb)) * 0.55;
-        const dcb = (-0.168736 * (r - rr) - 0.331264 * (g - rg) + 0.5 * (b - rb)) * 1.25;
-        const dcr = (0.5 * (r - rr) - 0.418688 * (g - rg) - 0.081312 * (b - rb)) * 1.25;
-        const dist = Math.sqrt(dy * dy + dcb * dcb + dcr * dcr);
-        let a;
-        if (dist <= 20) a = 0.0;
-        else if (dist >= 46) a = 1.0;
-        else {
-          const t = (dist - 20) / 26;
-          a = t * t * (3 - 2 * t);
-        }
-        alphaBuf[p] = a;
+        d[i] = 255; d[i + 1] = 255; d[i + 2] = 255;
+        d[i + 3] = Math.round(mAlpha[p] * 255);
       }
-      // Lightweight 1-pass cross feathering to smooth cutout edges
-      for (let y = 1; y < h - 1; y++) {
-        const row = y * w;
-        for (let x = 1; x < w - 1; x++) {
-          const p = row + x;
-          tmpAlphaBuf[p] = (
-            alphaBuf[p] * 2 +
-            alphaBuf[p - 1] +
-            alphaBuf[p + 1] +
-            alphaBuf[p - w] +
-            alphaBuf[p + w]
-          ) / 6;
-        }
-      }
-      return tmpAlphaBuf;
+      maskCtx.putImageData(img, 0, 0);
     };
 
     const renderFrame = () => {
@@ -397,18 +358,11 @@
       ensureSize(w, h);
 
       ctx.drawImage(video, 0, 0, w, h);
-      const needPixels = state.denoise || state.bgMode !== 'none';
-      if (!needPixels) return;
 
-      const frame = ctx.getImageData(0, 0, w, h);
-      const d = frame.data;
-      if (!lastFramePixels || lastFramePixels.length !== d.length) {
-        lastFramePixels = new Uint8ClampedArray(d.length);
-      }
-      lastFramePixels.set(d);
-
-      // Motion-adaptive temporal video denoise
+      // Continuous motion-adaptive temporal IIR denoise (no hard cutoff banding)
       if (state.denoise) {
+        const frame = ctx.getImageData(0, 0, w, h);
+        const d = frame.data;
         if (!prevPixels || prevPixels.length !== d.length) {
           prevPixels = new Uint8ClampedArray(d);
         } else {
@@ -417,69 +371,39 @@
             const dg = d[i + 1] - prevPixels[i + 1];
             const db = d[i + 2] - prevPixels[i + 2];
             const diff = (dr < 0 ? -dr : dr) + (dg < 0 ? -dg : dg) + (db < 0 ? -db : db);
-            if (diff < 34) {
-              const nr = prevPixels[i] * 0.62 + d[i] * 0.38;
-              const ng = prevPixels[i + 1] * 0.62 + d[i + 1] * 0.38;
-              const nb = prevPixels[i + 2] * 0.62 + d[i + 2] * 0.38;
-              d[i] = clampByte(nr);
-              d[i + 1] = clampByte(ng);
-              d[i + 2] = clampByte(nb);
+            if (diff < 42) {
+              const wt = 0.58 * (1 - diff / 42);
+              const inv = 1 - wt;
+              d[i] = clampByte(prevPixels[i] * wt + d[i] * inv);
+              d[i + 1] = clampByte(prevPixels[i + 1] * wt + d[i + 1] * inv);
+              d[i + 2] = clampByte(prevPixels[i + 2] * wt + d[i + 2] * inv);
             }
             prevPixels[i] = d[i];
             prevPixels[i + 1] = d[i + 1];
             prevPixels[i + 2] = d[i + 2];
           }
+          ctx.putImageData(frame, 0, 0);
         }
       } else {
         prevPixels = null;
       }
 
-      // Virtual background compositing
-      if (state.bgMode !== 'none') {
-        if (state.bgMode === 'blur') {
-          if (supportsFilter) {
-            bgCtx.save();
-            bgCtx.filter = 'blur(14px)';
-            bgCtx.drawImage(video, -16, -16, w + 32, h + 32);
-            bgCtx.restore();
-          } else {
-            // Safari fallback: downscale-upscale soft blur
-            const sw = Math.max(16, Math.round(w / 10));
-            const sh = Math.max(9, Math.round(h / 10));
-            if (blurSmall.width !== sw || blurSmall.height !== sh) {
-              blurSmall.width = sw;
-              blurSmall.height = sh;
-            }
-            blurSmallCtx.drawImage(video, 0, 0, sw, sh);
-            bgCtx.imageSmoothingEnabled = true;
-            bgCtx.drawImage(blurSmall, 0, 0, w, h);
-          }
-        } else {
-          ensureStaticBg(w, h);
-        }
-        const bgData = bgCtx.getImageData(0, 0, w, h).data;
-        const useCal = bgRefPixels && bgRefW === w && bgRefH === h;
-        const mask = useCal
-          ? computeCalibratedAlpha(d, bgRefPixels, w, h)
-          : computePortraitAlpha(d, w, h);
-        for (let p = 0, len = w * h; p < len; p++) {
-          const a = mask[p];
-          if (a >= 0.995) continue;
-          const i = p * 4;
-          if (a <= 0.005) {
-            d[i] = bgData[i];
-            d[i + 1] = bgData[i + 1];
-            d[i + 2] = bgData[i + 2];
-          } else {
-            const inv = 1 - a;
-            d[i] = clampByte(d[i] * a + bgData[i] * inv);
-            d[i + 1] = clampByte(d[i + 1] * a + bgData[i + 1] * inv);
-            d[i + 2] = clampByte(d[i + 2] * a + bgData[i + 2] * inv);
-          }
-        }
-      }
+      // Fast smooth bokeh blur compositing via GPU-accelerated destination-in mask
+      if (state.blur) {
+        drawSoftBlur(w, h);
+        const mw = maskCanvas.width;
+        const mh = maskCanvas.height;
+        buildQuarterMask(mw, mh);
+        fgCtx.globalCompositeOperation = 'source-over';
+        fgCtx.drawImage(canvas, 0, 0, w, h);
+        fgCtx.globalCompositeOperation = 'destination-in';
+        fgCtx.imageSmoothingEnabled = true;
+        fgCtx.drawImage(maskCanvas, 0, 0, w, h);
+        fgCtx.globalCompositeOperation = 'source-over';
 
-      ctx.putImageData(frame, 0, 0);
+        ctx.drawImage(bgCanvas, 0, 0, w, h);
+        ctx.drawImage(fgCanvas, 0, 0, w, h);
+      }
     };
 
     renderFrame();
@@ -491,35 +415,12 @@
       stream: outStream,
       track: outTrack,
       setOptions(next) {
-        if (next && typeof next.denoise === 'boolean') state.denoise = next.denoise;
-        if (next && typeof next.bgMode === 'string') {
-          state.bgMode = ['none', 'blur', 'studio', 'warm', 'midnight'].includes(next.bgMode) ? next.bgMode : 'none';
-          cachedBgMode = '';
-        }
+        if (!next) return;
+        if (typeof next.denoise === 'boolean') state.denoise = next.denoise;
+        if (typeof next.blur === 'boolean') state.blur = next.blur;
+        if (typeof next.bgMode === 'string') state.blur = next.bgMode === 'blur';
       },
       getOptions: () => ({ ...state }),
-      calibrateBackground() {
-        const vw = video.videoWidth;
-        const vh = video.videoHeight;
-        if (!vw || !vh) return false;
-        const maxW = 720;
-        const scale = vw > maxW ? maxW / vw : 1;
-        const w = Math.max(2, Math.round((vw * scale) / 2) * 2);
-        const h = Math.max(2, Math.round((vh * scale) / 2) * 2);
-        ensureSize(w, h);
-        bgCtx.drawImage(video, 0, 0, w, h);
-        bgRefPixels = new Uint8ClampedArray(bgCtx.getImageData(0, 0, w, h).data);
-        bgRefW = w;
-        bgRefH = h;
-        cachedBgMode = '';
-        return true;
-      },
-      clearBackground() {
-        bgRefPixels = null;
-        bgRefW = 0;
-        bgRefH = 0;
-      },
-      hasCalibration: () => !!bgRefPixels,
       destroy() {
         if (destroyed) return;
         destroyed = true;
@@ -530,7 +431,7 @@
     };
   }
 
-  const api = { createAudioProcessor, createVideoProcessor, rgbToYCbCr };
+  const api = { createAudioProcessor, createVideoProcessor };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.KwikrAv = api;
 })(typeof window !== 'undefined' ? window : globalThis);

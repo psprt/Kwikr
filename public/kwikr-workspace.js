@@ -102,21 +102,7 @@
   });
 
   function renderClipGallery() {
-    const listEl = $('msg-list');
-    const sec = $('sec-msgs');
-    if (!state.msgs.length) return;
-    sec.style.display = 'flex';
-    const imgMsgs = state.msgs.filter((m) => m.imgUrl);
-    for (const m of imgMsgs) {
-      if (listEl.querySelector(`[data-clip="${m.imgUrl}"]`)) continue;
-      const card = document.createElement('div');
-      card.className = 'msg-card';
-      card.dataset.clip = m.imgUrl;
-      card.innerHTML = `<div class="tx-top"><div class="tx-sub" style="margin:0;"><strong>${m.peerName}</strong><span>${t('剪贴板图片', 'Clipboard Image')}</span></div><a class="btn primary" style="height:26px;font-size:11px;" download="${m.name}">${t('保存', 'Save')}</a></div><img class="clip-img" alt="" />`;
-      card.querySelector('a').href = m.imgUrl;
-      card.querySelector('img').src = m.imgUrl;
-      listEl.prepend(card);
-    }
+    if (typeof renderMsgs === 'function') renderMsgs();
   }
 
   /* ---------------- 3. Screen Share Pro Controls ---------------- */
@@ -196,21 +182,100 @@
   client.on('media-out-state', (s) => {
     $('btn-share-flip').style.display = s && s.source === 'camera' ? 'inline-flex' : 'none';
   });
+  let viewerZoom = 1;
+  function applyViewerTransform() {
+    const stage = $('viewer-stage');
+    const v = $('viewer-video');
+    const c = $('viewer-canvas');
+    if (!stage) return;
+    const rect = stage.getBoundingClientRect();
+    const swapped = (viewerRotation % 180) === 90;
+    const trParts = [];
+    if (viewerRotation) trParts.push(`rotate(${viewerRotation}deg)`);
+    if (viewerZoom !== 1) trParts.push(`scale(${viewerZoom.toFixed(2)})`);
+    const tr = trParts.join(' ');
+    [v, c].forEach((el) => {
+      if (!el) return;
+      if (swapped && rect.width > 0 && rect.height > 0) {
+        el.style.width = `${rect.height}px`;
+        el.style.height = `${rect.width}px`;
+        el.style.maxWidth = 'none';
+        el.style.maxHeight = 'none';
+      } else {
+        el.style.width = '';
+        el.style.height = '';
+        el.style.maxWidth = '';
+        el.style.maxHeight = '';
+      }
+      el.style.transform = tr;
+    });
+  }
+  function resetViewerTransform() {
+    viewerRotation = 0;
+    viewerZoom = 1;
+    const btnRot = $('btn-viewer-rot');
+    if (btnRot) btnRot.textContent = `${t('旋转', 'Rotate')} 0°`;
+    applyViewerTransform();
+  }
+  window.addEventListener('resize', () => {
+    if ($('modal-viewer')?.classList.contains('open')) applyViewerTransform();
+  });
   $('btn-viewer-rot').onclick = () => {
     viewerRotation = (viewerRotation + 90) % 360;
     $('btn-viewer-rot').textContent = `${t('旋转', 'Rotate')} ${viewerRotation}°`;
-    const tr = viewerRotation ? `rotate(${viewerRotation}deg)` : '';
-    $('viewer-video').style.transform = tr;
-    $('viewer-canvas').style.transform = tr;
+    applyViewerTransform();
   };
+  const btnZoomIn = $('btn-viewer-zoom-in');
+  const btnZoomOut = $('btn-viewer-zoom-out');
+  if (btnZoomIn) btnZoomIn.onclick = () => {
+    viewerZoom = Math.min(2.5, +(viewerZoom + 0.25).toFixed(2));
+    applyViewerTransform();
+  };
+  if (btnZoomOut) btnZoomOut.onclick = () => {
+    viewerZoom = Math.max(1, +(viewerZoom - 0.25).toFixed(2));
+    applyViewerTransform();
+  };
+  let relayPipVideo = null;
   $('btn-viewer-pip').onclick = async () => {
     const v = $('viewer-video');
+    const c = $('viewer-canvas');
+    const stage = $('viewer-stage');
     try {
-      if (document.pictureInPictureElement) await document.exitPictureInPicture();
-      else if (v.srcObject && v.requestPictureInPicture) await v.requestPictureInPicture();
-      else toast(t('当前为加密帧中继模式，或浏览器不支持 PiP', 'PiP unavailable in relay mode or this browser'));
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+        return;
+      }
+      if (stage?.classList.contains('mode-webrtc') && v.srcObject) {
+        if (typeof v.requestPictureInPicture === 'function') {
+          await v.requestPictureInPicture();
+          return;
+        }
+        if (typeof v.webkitSetPresentationMode === 'function' && v.webkitSupportsPresentationMode?.('picture-in-picture')) {
+          v.webkitSetPresentationMode('picture-in-picture');
+          return;
+        }
+      } else if (stage?.classList.contains('mode-relay') && c && typeof c.captureStream === 'function') {
+        if (!relayPipVideo) {
+          relayPipVideo = document.createElement('video');
+          relayPipVideo.muted = true;
+          relayPipVideo.playsInline = true;
+          relayPipVideo.style.cssText = 'position:fixed;left:-9999px;width:2px;height:2px;opacity:0;';
+          document.body.appendChild(relayPipVideo);
+        }
+        relayPipVideo.srcObject = c.captureStream(15);
+        await relayPipVideo.play().catch(() => {});
+        if (typeof relayPipVideo.requestPictureInPicture === 'function') {
+          await relayPipVideo.requestPictureInPicture();
+          return;
+        }
+        if (typeof relayPipVideo.webkitSetPresentationMode === 'function' && relayPipVideo.webkitSupportsPresentationMode?.('picture-in-picture')) {
+          relayPipVideo.webkitSetPresentationMode('picture-in-picture');
+          return;
+        }
+      }
+      toast(t('当前浏览器不支持原生画中画 PiP', 'Picture-in-Picture is not supported in this browser'));
     } catch (_) {
-      toast(t('PiP 切换失败', 'Failed to toggle PiP'));
+      toast(t('PiP 切换失败，请先点击画面激活', 'Failed to toggle PiP — tap video first'));
     }
   };
 
@@ -309,11 +374,15 @@
   /* ---------------- 4b. Video Call, A/V Effects (Denoise + Virtual BG) & Remote Control ---------------- */
   const lsRead = (k, d) => { try { const v = localStorage.getItem(k); return v !== null ? v : d; } catch (_) { return d; } };
   const lsWrite = (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} };
-  let audioDnEnabled = lsRead('kwikr_audio_dn', '1') !== '0';
+  let audioDnEnabled = lsRead('kwikr_audio_dn', '0') === '1';
   let videoDnEnabled = lsRead('kwikr_video_dn', '0') === '1';
-  let vbgMode = ['none', 'blur', 'studio', 'warm', 'midnight'].includes(lsRead('kwikr_vbg', 'none')) ? lsRead('kwikr_vbg', 'none') : 'none';
+  let vbgBlur = lsRead('kwikr_vbg_blur', '0') === '1';
   let allowRemoteAv = lsRead('kwikr_remote_av', '0') === '1';
-  let callPanelForced = false;
+  let callPanelMode = 'auto'; // 'auto' | 'open' | 'collapsed'
+  let callLayout = ['pip', 'lr', 'tb'].includes(lsRead('kwikr_call_layout', 'pip')) ? lsRead('kwikr_call_layout', 'pip') : 'pip';
+  let callFitCover = lsRead('kwikr_call_fit', 'contain') === 'cover';
+  let callSwapped = false;
+  let callFloating = false;
   let audioProc = null;
   let videoProc = null;
   let rawMicStream = null;
@@ -334,27 +403,106 @@
 
   const btnAudioDn = $('btn-call-audio-dn');
   const btnVideoDn = $('btn-call-video-dn');
-  const selVbg = $('call-vbg-select');
-  const btnVbgCal = $('btn-call-vbg-cal');
+  const btnVbg = $('btn-call-vbg');
+  const btnCallLayout = $('btn-call-layout');
+  const btnCallFit = $('btn-call-fit');
+  const btnCallFloat = $('btn-call-float');
+  const btnCallUnfloat = $('btn-call-unfloat');
+  const btnCallFloatHangup = $('btn-call-float-hangup');
+  const LOCK_SVG_WS = '<svg class="lock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+
   const syncFxUi = () => {
     if (btnAudioDn) btnAudioDn.classList.toggle('active', audioDnEnabled);
     if (btnVideoDn) btnVideoDn.classList.toggle('active', videoDnEnabled);
-    if (selVbg) selVbg.value = vbgMode;
-    if (btnVbgCal) btnVbgCal.classList.toggle('active', !!(videoProc && videoProc.hasCalibration()));
+    if (btnVbg) btnVbg.classList.toggle('active', vbgBlur);
+    const wrap = $('call-video-wrap');
+    if (wrap) {
+      wrap.classList.toggle('layout-lr', callLayout === 'lr');
+      wrap.classList.toggle('layout-tb', callLayout === 'tb');
+      wrap.classList.toggle('fit-cover', callFitCover);
+      wrap.classList.toggle('swapped', callLayout === 'pip' && callSwapped);
+    }
+    if (btnCallLayout) {
+      btnCallLayout.textContent = callLayout === 'lr' ? t('左右分屏', 'Side-by-Side') : (callLayout === 'tb' ? t('上下分屏', 'Top-Bottom') : t('画中画', 'PiP'));
+    }
+    if (btnCallFit) btnCallFit.textContent = callFitCover ? t('填满', 'Cover') : t('适应', 'Fit');
+    const stEl = $('call-stage');
+    if (stEl) {
+      stEl.classList.toggle('floating', callFloating);
+      if (!callFloating) { stEl.style.left = ''; stEl.style.top = ''; stEl.style.right = ''; stEl.style.bottom = ''; }
+    }
+    if (btnCallFloat) btnCallFloat.textContent = callFloating ? t('归位', 'Dock') : t('悬浮', 'Float');
   };
-  function refreshVbgLabels() {
-    if (!selVbg) return;
-    const map = {
-      none: t('无背景', 'No BG'),
-      blur: t('背景虚化', 'Blur BG'),
-      studio: t('柔光棚', 'Studio'),
-      warm: t('暖色调', 'Warm'),
-      midnight: t('深海夜', 'Midnight')
-    };
-    Array.from(selVbg.options).forEach((o) => { if (map[o.value]) o.textContent = map[o.value]; });
-  }
-  refreshVbgLabels();
+  function refreshVbgLabels() { syncFxUi(); }
   syncFxUi();
+
+  function setCallFloating(flag) {
+    callFloating = !!flag;
+    if (callFloating && callPanelMode === 'collapsed') callPanelMode = 'open';
+    syncFxUi();
+    syncVoiceBanner(client.voiceSession);
+  }
+  function focusCallPanel() {
+    callPanelMode = 'open';
+    syncVoiceBanner(client.voiceSession);
+    $('call-stage')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+  if (btnCallLayout) btnCallLayout.onclick = () => {
+    const order = ['pip', 'lr', 'tb'];
+    callLayout = order[(order.indexOf(callLayout) + 1) % order.length];
+    if (callLayout !== 'pip') callSwapped = false;
+    lsWrite('kwikr_call_layout', callLayout);
+    syncFxUi();
+  };
+  if (btnCallFit) btnCallFit.onclick = () => {
+    callFitCover = !callFitCover;
+    lsWrite('kwikr_call_fit', callFitCover ? 'cover' : 'contain');
+    syncFxUi();
+  };
+  if (btnCallFloat) btnCallFloat.onclick = () => setCallFloating(!callFloating);
+  if (btnCallUnfloat) btnCallUnfloat.onclick = () => setCallFloating(false);
+  if (btnCallFloatHangup) btnCallFloatHangup.onclick = () => client.stopVoice('user');
+  const localVidEl = $('call-local-video');
+  const remoteVidEl = $('call-remote-video');
+  const remoteCanvasEl = $('call-remote-canvas');
+  const trySwapPip = () => {
+    if (callLayout !== 'pip') return;
+    const v = client.voiceSession;
+    if (!v || !v.videoEnabled || !v.remoteVideoEnabled) return;
+    callSwapped = !callSwapped;
+    syncFxUi();
+  };
+  if (localVidEl) localVidEl.addEventListener('click', trySwapPip);
+  if (remoteVidEl) remoteVidEl.addEventListener('click', () => { if (callSwapped) trySwapPip(); });
+  if (remoteCanvasEl) remoteCanvasEl.addEventListener('click', () => { if (callSwapped) trySwapPip(); });
+
+  // Draggable floating call window
+  const floatHead = $('call-float-head');
+  if (floatHead) {
+    let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
+    floatHead.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button')) return;
+      const box = $('call-stage');
+      if (!box || !callFloating) return;
+      dragging = true;
+      const r = box.getBoundingClientRect();
+      sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top;
+      try { floatHead.setPointerCapture(e.pointerId); } catch (_) {}
+      e.preventDefault();
+    });
+    floatHead.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const box = $('call-stage');
+      if (!box) return;
+      const nx = Math.max(8, Math.min(window.innerWidth - box.offsetWidth - 8, ox + (e.clientX - sx)));
+      const ny = Math.max(8, Math.min(window.innerHeight - box.offsetHeight - 8, oy + (e.clientY - sy)));
+      box.style.left = `${nx}px`; box.style.top = `${ny}px`;
+      box.style.right = 'auto'; box.style.bottom = 'auto';
+    });
+    const endFloatDrag = () => { dragging = false; };
+    floatHead.addEventListener('pointerup', endFloatDrag);
+    floatHead.addEventListener('pointercancel', endFloatDrag);
+  }
 
   const cleanupAvProcs = () => {
     if (audioProc) { try { audioProc.destroy(); } catch (_) {} audioProc = null; }
@@ -369,15 +517,15 @@
   async function ensureVideoEffectPipeline() {
     const v = client.voiceSession;
     if (!v || !v.videoEnabled) return;
-    const needFx = videoDnEnabled || vbgMode !== 'none';
+    const needFx = videoDnEnabled || vbgBlur;
     const rawStream = v.rawVideoStream;
     if (!rawStream) return;
     if (needFx && window.KwikrAv) {
       if (!videoProc) {
-        videoProc = KwikrAv.createVideoProcessor(rawStream, { denoise: videoDnEnabled, bgMode: vbgMode });
+        videoProc = KwikrAv.createVideoProcessor(rawStream, { denoise: videoDnEnabled, blur: vbgBlur });
         await client.replaceVoiceVideoTrack(videoProc.track, true);
       } else {
-        videoProc.setOptions({ denoise: videoDnEnabled, bgMode: vbgMode });
+        videoProc.setOptions({ denoise: videoDnEnabled, blur: vbgBlur });
       }
     } else if (!needFx && videoProc) {
       const rawTrack = rawStream.getVideoTracks()[0];
@@ -404,13 +552,13 @@
         audio: false
       });
       let outTrack = rawStream.getVideoTracks()[0];
-      if ((videoDnEnabled || vbgMode !== 'none') && window.KwikrAv) {
+      if ((videoDnEnabled || vbgBlur) && window.KwikrAv) {
         if (videoProc) { try { videoProc.destroy(); } catch (_) {} }
-        videoProc = KwikrAv.createVideoProcessor(rawStream, { denoise: videoDnEnabled, bgMode: vbgMode });
+        videoProc = KwikrAv.createVideoProcessor(rawStream, { denoise: videoDnEnabled, blur: vbgBlur });
         outTrack = videoProc.track;
       }
       await client.setVoiceVideo(true, { rawVideoStream: rawStream, videoTrack: outTrack });
-      callPanelForced = true;
+      if (callPanelMode === 'collapsed') callPanelMode = 'auto';
       syncFxUi();
     } catch (err) {
       toast(err && err.name === 'NotAllowedError' ? t('已拒绝摄像头权限', 'Camera permission denied') : fmtErr(err));
@@ -427,9 +575,9 @@
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         video: false
       });
-      if (window.KwikrAv) {
+      if (audioDnEnabled && window.KwikrAv) {
         if (audioProc) { try { audioProc.destroy(); } catch (_) {} }
-        audioProc = KwikrAv.createAudioProcessor(rawMicStream, { enabled: audioDnEnabled });
+        audioProc = KwikrAv.createAudioProcessor(rawMicStream, { enabled: true });
         audioTrack = audioProc.track;
       } else {
         audioTrack = rawMicStream.getAudioTracks()[0] || null;
@@ -445,12 +593,12 @@
           audio: false
         });
         videoTrack = rawVideoStream.getVideoTracks()[0] || null;
-        if ((videoDnEnabled || vbgMode !== 'none') && window.KwikrAv) {
+        if ((videoDnEnabled || vbgBlur) && window.KwikrAv) {
           if (videoProc) { try { videoProc.destroy(); } catch (_) {} }
-          videoProc = KwikrAv.createVideoProcessor(rawVideoStream, { denoise: videoDnEnabled, bgMode: vbgMode });
+          videoProc = KwikrAv.createVideoProcessor(rawVideoStream, { denoise: videoDnEnabled, blur: vbgBlur });
           videoTrack = videoProc.track;
         }
-        callPanelForced = true;
+        callPanelMode = 'open';
       } catch (_) {}
     }
     await client.startVoice(peerId, { video: !!videoTrack, audioTrack, rawVideoStream, videoTrack });
@@ -468,8 +616,8 @@
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         video: false
       });
-      if (window.KwikrAv) {
-        audioProc = KwikrAv.createAudioProcessor(rawMicStream, { enabled: audioDnEnabled });
+      if (audioDnEnabled && window.KwikrAv) {
+        audioProc = KwikrAv.createAudioProcessor(rawMicStream, { enabled: true });
         audioTrack = audioProc.track;
       } else {
         audioTrack = rawMicStream.getAudioTracks()[0] || null;
@@ -482,11 +630,11 @@
           audio: false
         });
         videoTrack = rawVideoStream.getVideoTracks()[0] || null;
-        if ((videoDnEnabled || vbgMode !== 'none') && window.KwikrAv) {
-          videoProc = KwikrAv.createVideoProcessor(rawVideoStream, { denoise: videoDnEnabled, bgMode: vbgMode });
+        if ((videoDnEnabled || vbgBlur) && window.KwikrAv) {
+          videoProc = KwikrAv.createVideoProcessor(rawVideoStream, { denoise: videoDnEnabled, blur: vbgBlur });
           videoTrack = videoProc.track;
         }
-        callPanelForced = true;
+        callPanelMode = 'open';
       } catch (err) {
         toast(fmtErr(err));
       }
@@ -498,7 +646,7 @@
   client.on('voice-invite', (v) => {
     $('voice-inv-from').textContent = v.peerName;
     const kindTxt = v.remoteVideoEnabled ? t('KTP/1 视频通话', 'KTP/1 Video Call') : t('KTP/1 语音通话', 'KTP/1 Voice Call');
-    $('voice-inv-meta').textContent = `${kindTxt} · 🔒 ${v.peerSas}`;
+    $('voice-inv-meta').innerHTML = `${kindTxt} · <span style="display:inline-flex;align-items:center;gap:3px;vertical-align:middle;">${LOCK_SVG_WS}${v.peerSas}</span>`;
     $('modal-voice-invite').classList.add('open');
   });
   $('btn-voice-accept').onclick = () => acceptVoiceWithEffects(false);
@@ -520,23 +668,40 @@
   if (btnVoiceCam) btnVoiceCam.onclick = () => toggleLocalCallCamera();
   if (btnCallCam) btnCallCam.onclick = () => toggleLocalCallCamera();
   if (btnVoicePanel) btnVoicePanel.onclick = () => {
-    callPanelForced = !callPanelForced;
-    syncVoiceBanner(client.voiceSession);
+    const v = client.voiceSession;
+    const stage = $('call-stage');
+    const currentlyOpen = !!(stage && stage.classList.contains('open'));
+    callPanelMode = currentlyOpen ? 'collapsed' : 'open';
+    syncVoiceBanner(v);
   };
   if (btnCallFlip) btnCallFlip.onclick = () => client.flipVoiceCamera().catch((err) => toast(fmtErr(err)));
   client.on('voice-camera-flipped', ({ rawStream }) => {
     if (videoProc && rawStream) {
       videoProc.destroy();
-      videoProc = KwikrAv.createVideoProcessor(rawStream, { denoise: videoDnEnabled, bgMode: vbgMode });
+      videoProc = KwikrAv.createVideoProcessor(rawStream, { denoise: videoDnEnabled, blur: vbgBlur });
       client.replaceVoiceVideoTrack(videoProc.track, true);
     }
     const lv = $('call-local-video');
     if (lv && client.voiceSession) lv.classList.toggle('mirror', client.voiceSession.facingMode !== 'environment');
   });
-  if (btnAudioDn) btnAudioDn.onclick = () => {
+  if (btnAudioDn) btnAudioDn.onclick = async () => {
     audioDnEnabled = !audioDnEnabled;
     lsWrite('kwikr_audio_dn', audioDnEnabled ? '1' : '0');
-    if (audioProc) audioProc.setEnabled(audioDnEnabled);
+    if (client.voiceSession) {
+      if (audioDnEnabled && rawMicStream && window.KwikrAv) {
+        if (!audioProc) {
+          audioProc = KwikrAv.createAudioProcessor(rawMicStream, { enabled: true });
+          await client.replaceVoiceAudioTrack(audioProc.track);
+        } else {
+          audioProc.setEnabled(true);
+        }
+      } else if (!audioDnEnabled && audioProc) {
+        const rawTr = rawMicStream && rawMicStream.getAudioTracks()[0];
+        if (rawTr) await client.replaceVoiceAudioTrack(rawTr);
+        audioProc.destroy();
+        audioProc = null;
+      }
+    }
     syncFxUi();
     toast(audioDnEnabled ? t('已开启音频降噪', 'Audio denoise enabled') : t('已关闭音频降噪', 'Audio denoise disabled'));
   };
@@ -547,33 +712,12 @@
     ensureVideoEffectPipeline();
     toast(videoDnEnabled ? t('已开启视频降噪', 'Video denoise enabled') : t('已关闭视频降噪', 'Video denoise disabled'));
   };
-  if (selVbg) selVbg.onchange = () => {
-    vbgMode = selVbg.value || 'none';
-    lsWrite('kwikr_vbg', vbgMode);
+  if (btnVbg) btnVbg.onclick = () => {
+    vbgBlur = !vbgBlur;
+    lsWrite('kwikr_vbg_blur', vbgBlur ? '1' : '0');
     syncFxUi();
     ensureVideoEffectPipeline();
-  };
-  if (btnVbgCal) btnVbgCal.onclick = async () => {
-    if (!client.voiceSession?.videoEnabled) {
-      toast(t('请先开启摄像头再校准背景', 'Turn on camera first to calibrate background'));
-      return;
-    }
-    if (vbgMode === 'none') {
-      vbgMode = 'studio';
-      lsWrite('kwikr_vbg', vbgMode);
-      syncFxUi();
-      await ensureVideoEffectPipeline();
-    } else if (!videoProc) {
-      await ensureVideoEffectPipeline();
-    }
-    if (!videoProc) return;
-    toast(t('请暂时离开画面，2 秒后采集背景…', 'Step out of frame — capturing background in 2s…'), 1900);
-    setTimeout(() => {
-      if (videoProc && videoProc.calibrateBackground()) {
-        syncFxUi();
-        toast(t('虚拟背景已校准（精确抠像）', 'Background calibrated (precision cutout)'));
-      }
-    }, 2000);
+    toast(vbgBlur ? t('已开启背景虚化', 'Background blur enabled') : t('已关闭背景虚化', 'Background blur disabled'));
   };
 
   const btnRemoteMute = $('btn-remote-mute');
@@ -690,11 +834,18 @@
     if (emptyHint) emptyHint.textContent = v.remoteVideoEnabled ? t('正在连接对方画面…', 'Connecting peer video…') : t('对方未开启摄像头', 'Peer camera is off');
     const emptyBox = $('call-remote-empty');
     const wrap = $('call-video-wrap');
-    if (!v.remoteVideoEnabled && wrap) {
-      wrap.classList.remove('mode-webrtc', 'mode-relay');
-      if (emptyBox) emptyBox.style.display = 'flex';
+    if (wrap) {
+      wrap.classList.toggle('local-only', !!(v.videoEnabled && !v.remoteVideoEnabled));
+      if (!v.remoteVideoEnabled) {
+        wrap.classList.remove('mode-webrtc', 'mode-relay', 'swapped');
+        if (emptyBox) emptyBox.style.display = v.videoEnabled ? 'none' : 'flex';
+      }
     }
-    const showStage = callPanelForced || v.videoEnabled || v.remoteVideoEnabled;
+    const floatTitle = $('call-float-title');
+    if (floatTitle) floatTitle.textContent = `${kind} ${v.peerName}`;
+    const showStage = callPanelMode === 'collapsed'
+      ? false
+      : (callPanelMode === 'open' || !!(v.videoEnabled || v.remoteVideoEnabled));
     if (stage) stage.classList.toggle('open', !!showStage);
     if (btnVoicePanel) btnVoicePanel.textContent = showStage ? t('收起面板', 'Hide Video') : t('视频面板', 'Video Panel');
   }
@@ -763,10 +914,12 @@
     screenPcmPlayer.setMuted(!!appState?.viewerMuted);
     screenPcmPlayer.enqueue(payload.bytes, payload.sampleRate);
   });
-  client.on('voice-ended', () => {
+  client.on('voice-ended', (ev) => {
     $('modal-voice-invite').classList.remove('open');
     $('modal-av-ctrl')?.classList.remove('open');
-    callPanelForced = false;
+    callPanelMode = 'auto';
+    callSwapped = false;
+    callFloating = false;
     pendingCtrlReq = null;
     voiceAudio.srcObject = null;
     voicePcmPlayer.reset();
@@ -775,8 +928,10 @@
     if (lv) { try { lv.pause(); } catch (_) {} lv.srcObject = null; lv.classList.remove('show'); }
     const rv = $('call-remote-video');
     if (rv) { try { rv.pause(); } catch (_) {} rv.srcObject = null; }
-    $('call-video-wrap')?.classList.remove('mode-webrtc', 'mode-relay');
+    $('call-video-wrap')?.classList.remove('mode-webrtc', 'mode-relay', 'local-only', 'swapped');
     syncVoiceBanner(null);
+    if (ev && ev.reason === 'busy') toast(t('对方正在通话中', 'Peer is busy on another call'));
+    else if (ev && ev.reason === 'rejected') toast(t('对方已拒绝通话', 'Call declined'));
   });
   client.on('media-ended', (ev) => {
     if (ev && ev.direction === 'in') screenPcmPlayer.reset();
@@ -804,51 +959,72 @@
     const points = [];
     const ripples = [];
     let rafId = 0;
+    let cw = 1, ch = 1, cdpr = 1;
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const w = Math.max(1, Math.round(rect.width * dpr));
-      const h = Math.max(1, Math.round(rect.height * dpr));
-      if (canvas.width !== w || canvas.height !== h) {
-        canvas.width = w;
-        canvas.height = h;
+      cdpr = Math.min(2, window.devicePixelRatio || 1);
+      cw = Math.max(1, Math.round(rect.width * cdpr));
+      ch = Math.max(1, Math.round(rect.height * cdpr));
+      if (canvas.width !== cw || canvas.height !== ch) {
+        canvas.width = cw;
+        canvas.height = ch;
       }
-      return { w, h, dpr };
     };
+    resize();
+    if (typeof ResizeObserver === 'function') {
+      try { new ResizeObserver(resize).observe(canvas); } catch (_) {}
+    } else {
+      window.addEventListener('resize', resize);
+    }
 
     const draw = () => {
       rafId = 0;
       const now = performance.now();
-      const { w, h, dpr } = resize();
+      if (cw <= 1 || ch <= 1) resize();
+      const w = cw, h = ch, dpr = cdpr;
       ctx.clearRect(0, 0, w, h);
-      while (points.length && now - points[0].t > 900) points.shift();
+      while (points.length && now - points[0].t > 950) points.shift();
       while (ripples.length && now - ripples[0].t > 650) ripples.shift();
 
-      // Draw glowing laser trail
+      // Draw smooth quadratic Bezier laser trail grouped by continuous strokes
       if (points.length >= 2) {
         ctx.save();
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
-        for (let i = 1; i < points.length; i++) {
-          const p0 = points[i - 1];
-          const p1 = points[i];
-          if (p1.phase === 'down' || p1.t - p0.t > 260) continue;
-          const age = (now - p1.t) / 900;
-          const alpha = Math.max(0, 1 - age);
-          ctx.beginPath();
-          ctx.moveTo(p0.x * w, p0.y * h);
-          ctx.lineTo(p1.x * w, p1.y * h);
-          ctx.strokeStyle = `rgba(${color}, ${alpha * 0.42})`;
-          ctx.lineWidth = (5 + alpha * 5) * dpr;
-          ctx.stroke();
+        let startIdx = 0;
+        for (let i = 1; i <= points.length; i++) {
+          const isBreak = i === points.length || points[i].phase === 'down' || (points[i].t - points[i - 1].t > 450);
+          if (!isBreak) continue;
+          const count = i - startIdx;
+          if (count >= 2) {
+            for (let j = startIdx + 1; j < i; j++) {
+              const pPrev = points[j - 1];
+              const pCurr = points[j];
+              const pNext = j + 1 < i ? points[j + 1] : pCurr;
+              const age = (now - pCurr.t) / 950;
+              const alpha = Math.max(0, 1 - age);
+              const mx0 = j === startIdx + 1 ? pPrev.x * w : ((pPrev.x + pCurr.x) * 0.5) * w;
+              const my0 = j === startIdx + 1 ? pPrev.y * h : ((pPrev.y + pCurr.y) * 0.5) * h;
+              const mx1 = ((pCurr.x + pNext.x) * 0.5) * w;
+              const my1 = ((pCurr.y + pNext.y) * 0.5) * h;
 
-          ctx.beginPath();
-          ctx.moveTo(p0.x * w, p0.y * h);
-          ctx.lineTo(p1.x * w, p1.y * h);
-          ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 0.9})`;
-          ctx.lineWidth = (1.6 + alpha * 1.4) * dpr;
-          ctx.stroke();
+              ctx.beginPath();
+              ctx.moveTo(mx0, my0);
+              ctx.quadraticCurveTo(pCurr.x * w, pCurr.y * h, mx1, my1);
+              ctx.strokeStyle = `rgba(${color}, ${alpha * 0.44})`;
+              ctx.lineWidth = (5 + alpha * 5) * dpr;
+              ctx.stroke();
+
+              ctx.beginPath();
+              ctx.moveTo(mx0, my0);
+              ctx.quadraticCurveTo(pCurr.x * w, pCurr.y * h, mx1, my1);
+              ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 0.92})`;
+              ctx.lineWidth = (1.6 + alpha * 1.4) * dpr;
+              ctx.stroke();
+            }
+          }
+          startIdx = i;
         }
         ctx.restore();
       }
@@ -1007,7 +1183,7 @@
   }
 
   function handlePresenterPointer(pt) {
-    if (!pt) return;
+    if (!pt || !client.outgoingShare || client.outgoingShare.mode !== 'assist') return;
     presenterLaser.push(pt.x, pt.y, pt.phase || 'move', pt.peerName || '');
     if (pipLaser) pipLaser.push(pt.x, pt.y, pt.phase || 'move', pt.peerName || '');
     if (osLaserWs && osLaserWs.readyState === WebSocket.OPEN) {
@@ -1843,9 +2019,13 @@
   if (assistStartBtn) assistStartBtn.onclick = async () => {
     const pid = getAssistTargetId();
     if (!pid) return;
+    if (client.outgoingShare) {
+      toast(t(`当前正在向 ${client.outgoingShare.peerName} 共享，请先停止`, `Already sharing with ${client.outgoingShare.peerName}`));
+      return;
+    }
     try {
-      await client.startScreenShare(pid, { source: 'screen', audio: false, quality: state.shareQuality });
-      if ($('chk-assist-voice')?.checked) {
+      await client.startScreenShare(pid, { source: 'screen', mode: 'assist', audio: false, quality: state.shareQuality });
+      if ($('chk-assist-voice')?.checked && !client.voiceSession) {
         await startCallWithEffects(pid, false).catch(() => {});
       }
       toast(t('已发起实时协助邀请', 'Live assist invite sent'));
@@ -1857,9 +2037,13 @@
   if (assistCamBtn) assistCamBtn.onclick = async () => {
     const pid = getAssistTargetId();
     if (!pid) return;
+    if (client.outgoingShare) {
+      toast(t(`当前正在向 ${client.outgoingShare.peerName} 共享，请先停止`, `Already sharing with ${client.outgoingShare.peerName}`));
+      return;
+    }
     try {
-      await client.startScreenShare(pid, { source: 'camera', audio: false, facingMode: 'environment', quality: state.shareQuality });
-      if ($('chk-assist-voice')?.checked) await startCallWithEffects(pid, false).catch(() => {});
+      await client.startScreenShare(pid, { source: 'camera', mode: 'assist', audio: false, facingMode: 'environment', quality: state.shareQuality });
+      if ($('chk-assist-voice')?.checked && !client.voiceSession) await startCallWithEffects(pid, false).catch(() => {});
       toast(t('已发起摄像头实拍协助', 'Camera assist invite sent'));
     } catch (err) {
       toast(fmtErr(err));
@@ -1868,10 +2052,23 @@
   const assistVoiceBtn = $('btn-assist-voice');
   if (assistVoiceBtn) assistVoiceBtn.onclick = () => {
     const pid = getAssistTargetId();
-    if (pid) startCallWithEffects(pid, false).catch((err) => toast(fmtErr(err)));
+    if (!pid) return;
+    if (client.voiceSession) {
+      toast(t(`当前正在与 ${client.voiceSession.peerName} 通话中`, `Already on a call with ${client.voiceSession.peerName}`));
+      focusCallPanel();
+      return;
+    }
+    startCallWithEffects(pid, false).catch((err) => toast(fmtErr(err)));
   };
   const toggleVoiceForPeer = (peerId) => {
-    if (client.voiceSession) { client.stopVoice('user'); return; }
+    if (client.voiceSession) {
+      if (peerId && client.voiceSession.peerId === peerId) {
+        focusCallPanel();
+        return;
+      }
+      toast(t(`当前正在与 ${client.voiceSession.peerName} 通话，请先挂断`, `Busy on a call with ${client.voiceSession.peerName}`));
+      return;
+    }
     if (!peerId) { toast(t('未找到对方设备', 'No active peer')); return; }
     startCallWithEffects(peerId, false).catch((err) => toast(fmtErr(err)));
   };
@@ -2310,7 +2507,13 @@
     const sshPass = $('ssh-pass');
     if (sshPass) sshPass.placeholder = sshAuthMode === 'publickey' ? t('可选回退密码', 'Optional fallback password') : t('SSH 密码', 'SSH password');
   }
-  window.kwikrWorkspace = { switchTab, openPeerDrive, openCloudProfile, openSftpDir, connectSsh, vncClient, startTermBroadcast, stopTermBroadcast, broadcastFilesToAll, renderAssistPeers, refreshLang, handlePresenterPointer, drawViewerLaser, startCallWithEffects };
+  window.kwikrWorkspace = {
+    switchTab, openPeerDrive, openCloudProfile, openSftpDir, connectSsh, vncClient,
+    startTermBroadcast, stopTermBroadcast, broadcastFilesToAll, renderAssistPeers, refreshLang,
+    handlePresenterPointer, drawViewerLaser, startCallWithEffects,
+    focusCallPanel, setCallFloating, applyViewerTransform, resetViewerTransform,
+    getViewerRotation: () => viewerRotation
+  };
   if (window.kwikrDebug) {
     Object.assign(window.kwikrDebug, {
       switchTab,
