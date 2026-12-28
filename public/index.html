@@ -813,13 +813,15 @@
       justify-content: center;
     }
     .call-video-wrap.fit-cover video,
-    .call-video-wrap.fit-cover canvas { object-fit: cover; }
+    .call-video-wrap.fit-cover canvas { object-fit: cover !important; }
     .call-video-wrap video,
     .call-video-wrap canvas {
       width: 100%;
       height: 100%;
       object-fit: contain;
       display: none;
+      position: relative;
+      z-index: 1;
     }
     .call-video-wrap.mode-webrtc #call-remote-video { display: block; }
     .call-video-wrap.mode-relay #call-remote-canvas { display: block; }
@@ -829,11 +831,12 @@
       width: 100%;
       height: 100%;
       max-width: none;
+      max-height: none;
       aspect-ratio: auto;
       border: none;
       border-radius: 0;
       box-shadow: none;
-      object-fit: contain;
+      z-index: 1;
     }
     .call-video-wrap.layout-lr,
     .call-video-wrap.layout-lr-rev,
@@ -846,9 +849,25 @@
       justify-items: stretch;
     }
     .call-video-wrap.layout-lr,
-    .call-video-wrap.layout-lr-rev { grid-template-columns: 1fr 1fr; }
+    .call-video-wrap.layout-lr-rev {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+    }
     .call-video-wrap.layout-tb,
-    .call-video-wrap.layout-tb-rev { grid-template-rows: 1fr 1fr; aspect-ratio: auto; height: min(56dvh, 520px); }
+    .call-video-wrap.layout-tb-rev {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+      aspect-ratio: auto;
+      height: min(64dvh, 580px);
+      max-height: calc(100dvh - 180px);
+    }
+    .call-video-wrap.layout-lr > *,
+    .call-video-wrap.layout-lr-rev > *,
+    .call-video-wrap.layout-tb > *,
+    .call-video-wrap.layout-tb-rev > * {
+      min-width: 0;
+      min-height: 0;
+    }
     .call-video-wrap.layout-lr #call-local-video.show,
     .call-video-wrap.layout-lr-rev #call-local-video.show,
     .call-video-wrap.layout-tb #call-local-video.show,
@@ -857,13 +876,15 @@
       left: auto !important; top: auto !important; right: auto !important; bottom: auto !important;
       width: 100%;
       height: 100%;
+      min-width: 0;
+      min-height: 0;
       max-width: none;
       max-height: none;
       aspect-ratio: auto;
       border: 1px solid rgba(255, 255, 255, 0.14);
       border-radius: 8px;
       box-shadow: none;
-      object-fit: contain;
+      z-index: 1;
     }
     .call-video-wrap.layout-lr-rev #call-local-video.show,
     .call-video-wrap.layout-tb-rev #call-local-video.show { order: -1; }
@@ -875,10 +896,13 @@
     .call-video-wrap.layout-tb #call-remote-canvas,
     .call-video-wrap.layout-tb-rev #call-remote-video,
     .call-video-wrap.layout-tb-rev #call-remote-canvas {
+      min-width: 0;
+      min-height: 0;
       border-radius: 8px;
       border: 1px solid rgba(255, 255, 255, 0.14);
       cursor: grab;
       touch-action: none;
+      z-index: 1;
     }
     .call-video-wrap.layout-lr .call-remote-empty,
     .call-video-wrap.layout-lr-rev .call-remote-empty,
@@ -899,9 +923,9 @@
       border: none;
       border-radius: 0;
       box-shadow: none;
-      object-fit: contain;
       cursor: default;
       touch-action: auto;
+      z-index: 1 !important;
     }
     .call-video-wrap.swapped #call-remote-video,
     .call-video-wrap.swapped #call-remote-canvas {
@@ -909,13 +933,15 @@
       right: 10px;
       bottom: 10px;
       width: min(28%, 180px);
+      min-width: 108px;
+      aspect-ratio: 16 / 9;
       height: auto;
       max-height: 42%;
       border-radius: 10px;
-      border: 2px solid rgba(255, 255, 255, 0.38);
+      border: 2px solid rgba(255, 255, 255, 0.42);
       background: #0F172A;
-      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
-      z-index: 4;
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.52);
+      z-index: 10 !important;
       cursor: grab;
       touch-action: none;
       user-select: none;
@@ -988,7 +1014,7 @@
       background: #0F172A;
       box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
       display: none;
-      z-index: 4;
+      z-index: 10;
       cursor: grab;
       touch-action: none;
       user-select: none;

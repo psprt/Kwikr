@@ -24,7 +24,7 @@
   const FLAG_LAST = 0x02;
   const HEADER_LEN = 28;       // [magic(1), ver(1), type(1), flags(1), txId(8), chunkIdx(4), iv(12)]
   const CHUNK_SIZE = 64 * 1024;
-  const WINDOW_SIZE = 24;
+  const WINDOW_SIZE = 48;
   const P2P_TIMEOUT_MS = 4000;
   const MEDIA_P2P_TIMEOUT_MS = 7000;
   const VOICE_P2P_TIMEOUT_MS = 4000;
@@ -48,7 +48,10 @@
     smooth: { maxWidth: 1280, idealFps: 30, relayMaxWidth: 1280, relayInterval: 100, quality: 0.72, maxBitrate: 2200000 },
     eco:    { maxWidth: 960,  idealFps: 15, relayMaxWidth: 960,  relayInterval: 165, quality: 0.58, maxBitrate: 900000 }
   };
-  const ACK_EVERY = 6;
+  const ACK_EVERY = 8;
+  const DC_HIGH_WATER = 1536 * 1024;
+  const DC_LOW_WATER = 384 * 1024;
+  const WS_HIGH_WATER = 1536 * 1024;
 
   /* Background-immune timer via inline Blob Worker (avoids 1fps tab throttling) */
   let _bgWorker = null;
@@ -931,6 +934,10 @@
       peer.pendingIce = [];
       peer.makingOffer = false;
       peer.ignoreOffer = false;
+      if (peer.mediaDc) {
+        try { peer.mediaDc.close(); } catch (_) {}
+        peer.mediaDc = null;
+      }
       if (peer.dc) {
         try { peer.dc.close(); } catch (_) {}
         peer.dc = null;
@@ -995,8 +1002,19 @@
       }, P2P_TIMEOUT_MS);
 
       const bindDc = (dc) => {
-        peer.dc = dc;
         dc.binaryType = 'arraybuffer';
+        try { dc.bufferedAmountLowThreshold = DC_LOW_WATER; } catch (_) {}
+        if (dc.label === 'ktp-media') {
+          peer.mediaDc = dc;
+          dc.addEventListener('close', () => { if (peer.mediaDc === dc) peer.mediaDc = null; });
+          dc.addEventListener('message', (ev) => {
+            if (ev.data instanceof ArrayBuffer) {
+              this._handleBinaryFrame(peer.id, new Uint8Array(ev.data), 'p2p');
+            }
+          });
+          return;
+        }
+        peer.dc = dc;
         dc.addEventListener('open', async () => {
           clearTimeout(peer.p2pTimer);
           peer.route = 'p2p';
@@ -1109,9 +1127,10 @@
 
       pc.addEventListener('datachannel', (ev) => bindDc(ev.channel));
 
-      // Deterministic offerer to avoid glare
+      // Deterministic offerer to avoid glare: dual-channel KTP/1 (reliable ordered file + unreliable low-latency media)
       if (this.selfId && this.selfId < peer.id) {
         bindDc(pc.createDataChannel('ktp-1', { ordered: true }));
+        try { bindDc(pc.createDataChannel('ktp-media', { ordered: false, maxRetransmits: 0 })); } catch (_) {}
         peer.makingOffer = true;
         pc.createOffer()
           .then((offer) => pc.setLocalDescription(offer))
@@ -1228,10 +1247,44 @@
       }
     }
 
+    _waitDcDrain(dc, tx) {
+      return new Promise((resolve) => {
+        if (!dc || dc.readyState !== 'open' || dc.bufferedAmount <= DC_LOW_WATER || tx.cancelled) {
+          resolve();
+          return;
+        }
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(tm);
+          try { dc.removeEventListener('bufferedamountlow', finish); } catch (_) {}
+          resolve();
+        };
+        const tm = setTimeout(finish, 120);
+        try { dc.addEventListener('bufferedamountlow', finish, { once: true }); } catch (_) { finish(); }
+      });
+    }
+
+    _sendMediaBinary(peer, frameU8) {
+      // KTP/1 Fast Lane: send real-time audio/video directly over P2P DataChannel when open (zero relay hop!)
+      if (this.opts.transportMode !== 'relay') {
+        const mdc = peer.mediaDc && peer.mediaDc.readyState === 'open' ? peer.mediaDc : null;
+        if (mdc && mdc.bufferedAmount < 512 * 1024) {
+          try { mdc.send(frameU8); return true; } catch (_) {}
+        }
+        const dc = peer.dc && peer.dc.readyState === 'open' ? peer.dc : null;
+        if (dc && dc.bufferedAmount < 384 * 1024) {
+          try { dc.send(frameU8); return true; } catch (_) {}
+        }
+      }
+      return this._sendWsBinary(peer.id, frameU8);
+    }
+
     async _sendChunkBinary(peer, tx, frameU8) {
       if (this.opts.transportMode !== 'relay' && peer.dc && peer.dc.readyState === 'open') {
-        while (peer.dc.bufferedAmount > 512 * 1024 && !tx.cancelled) {
-          await new Promise((r) => setTimeout(r, 15));
+        while (peer.dc.bufferedAmount > DC_HIGH_WATER && !tx.cancelled) {
+          await this._waitDcDrain(peer.dc, tx);
         }
         try {
           peer.dc.send(frameU8);
@@ -1239,8 +1292,8 @@
         } catch (_) {}
       }
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        while (this.ws.bufferedAmount > 768 * 1024 && !tx.cancelled) {
-          await new Promise((r) => setTimeout(r, 15));
+        while (this.ws.bufferedAmount > WS_HIGH_WATER && !tx.cancelled) {
+          await new Promise((r) => setTimeout(r, 10));
         }
         this.ws.send(wrapRelayEnvelope(peer.id, frameU8));
         return 'relay';
@@ -2887,7 +2940,7 @@
             const raw = new Uint8Array(slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength));
             const seq = share.audioSeq = (share.audioSeq || 0) + 1;
             encryptAudioFrame(activePeer.aesKey, share.sessionId, seq, 0x81, raw).then((frame) => {
-              if (!share.stopped) this._sendWsBinary(activePeer.id, frame);
+              if (!share.stopped) this._sendMediaBinary(activePeer, frame);
             }).catch(() => {});
             off += AUDIO_FRAME_SAMPLES;
           }
@@ -3011,7 +3064,7 @@
           const seq = share.seq++;
           const frame = await encryptMediaFrame(activePeer.aesKey, share.sessionId, seq, isWebp ? 1 : 0, bytes);
           if (share.stopped || !share.relayActive) return;
-          if (!this._sendWsBinary(activePeer.id, frame)) return;
+          if (!this._sendMediaBinary(activePeer, frame)) return;
 
           share.lastSentAt = now;
           share.width = tw;
@@ -3828,7 +3881,7 @@
           const bytes = new Uint8Array(await blob.arrayBuffer());
           const seq = v.videoSeq = (v.videoSeq || 0) + 1;
           const frame = await encryptMediaFrame(activePeer.aesKey, v.sessionId, seq, isWebp ? 1 : 0, bytes);
-          if (this.voiceSession === v) this._sendWsBinary(activePeer.id, frame);
+          if (this.voiceSession === v) this._sendMediaBinary(activePeer, frame);
         } catch (_) {}
         finally {
           v.videoRelayBusy = false;
@@ -3867,7 +3920,7 @@
             const raw = new Uint8Array(slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength));
             const seq = v.seq = (v.seq || 0) + 1;
             encryptAudioFrame(activePeer.aesKey, v.sessionId, seq, 0x01, raw).then((frame) => {
-              if (this.voiceSession === v) this._sendWsBinary(activePeer.id, frame);
+              if (this.voiceSession === v) this._sendMediaBinary(activePeer, frame);
             }).catch(() => {});
             off += AUDIO_FRAME_SAMPLES;
           }
@@ -3888,11 +3941,21 @@
         const hasher = new Sha256();
         const total = tx.totalChunks;
         const startIdx = tx.resumedFrom || 0;
+        let lastUiAt = 0;
+        const readChunk = (i) => {
+          if (i >= total) return null;
+          const start = i * CHUNK_SIZE;
+          const end = Math.min(tx.size, start + CHUNK_SIZE);
+          return end > start
+            ? tx.file.slice(start, end).arrayBuffer().then((b) => new Uint8Array(b))
+            : Promise.resolve(new Uint8Array(0));
+        };
+        // Double-buffered prefetch: overlap disk slice read with crypto + transport
+        let nextPromise = readChunk(0);
         for (let idx = 0; idx < total; idx++) {
           if (tx.cancelled) return;
-          const start = idx * CHUNK_SIZE;
-          const end = Math.min(tx.size, start + CHUNK_SIZE);
-          const slice = end > start ? new Uint8Array(await tx.file.slice(start, end).arrayBuffer()) : new Uint8Array(0);
+          const slice = await nextPromise;
+          nextPromise = readChunk(idx + 1);
           hasher.update(slice);
 
           if (idx < startIdx) {
@@ -3903,7 +3966,7 @@
           while (idx - tx.acked >= WINDOW_SIZE && !tx.cancelled) {
             await new Promise((resolve) => {
               tx._ackWait = resolve;
-              setTimeout(() => { if (tx._ackWait === resolve) { tx._ackWait = null; resolve(); } }, 500);
+              setTimeout(() => { if (tx._ackWait === resolve) { tx._ackWait = null; resolve(); } }, 350);
             });
           }
           if (tx.cancelled) return;
@@ -3912,7 +3975,9 @@
           const frame = await encryptChunkFrame(peer.aesKey, tx.txId, idx, flags, slice);
           tx.route = await this._sendChunkBinary(peer, tx, frame);
           tx.sentBytes += slice.byteLength;
-          if (idx === startIdx || idx === total - 1 || (idx & 1) === 0) {
+          const now = performance.now();
+          if (idx === startIdx || idx === total - 1 || now - lastUiAt >= 65) {
+            lastUiAt = now;
             this._emit('tx-update', this._txSummary(tx));
           }
         }

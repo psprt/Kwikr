@@ -524,6 +524,7 @@
   const snapHintEl = $('call-snap-hint');
 
   const canSwapCallViews = () => {
+    if (callSwapped) return true;
     const v = client.voiceSession;
     if (!v) return false;
     const hasLocal = !!v.videoEnabled;
@@ -562,7 +563,14 @@
       if (!wrap || !canSwapCallViews()) return;
       const isSplit = callLayout !== 'pip';
       const isPipTile = callLayout === 'pip' && ((role === 'local' && !callSwapped) || (role === 'remote' && callSwapped));
-      if (!isSplit && !isPipTile) return;
+      if (!isSplit && !isPipTile) {
+        // Also allow single tap on the main full view to swap back/forth seamlessly
+        e.stopPropagation();
+        callSwapped = !callSwapped;
+        callPipPos = null;
+        syncFxUi();
+        return;
+      }
       const wr = wrap.getBoundingClientRect();
       const er = el.getBoundingClientRect();
       drag = {
