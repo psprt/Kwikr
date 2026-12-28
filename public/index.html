@@ -836,42 +836,72 @@
       object-fit: contain;
     }
     .call-video-wrap.layout-lr,
-    .call-video-wrap.layout-tb {
+    .call-video-wrap.layout-lr-rev,
+    .call-video-wrap.layout-tb,
+    .call-video-wrap.layout-tb-rev {
       display: grid;
       gap: 4px;
       padding: 4px;
       align-items: stretch;
       justify-items: stretch;
     }
-    .call-video-wrap.layout-lr { grid-template-columns: 1fr 1fr; }
-    .call-video-wrap.layout-tb { grid-template-rows: 1fr 1fr; aspect-ratio: auto; height: min(56dvh, 520px); }
+    .call-video-wrap.layout-lr,
+    .call-video-wrap.layout-lr-rev { grid-template-columns: 1fr 1fr; }
+    .call-video-wrap.layout-tb,
+    .call-video-wrap.layout-tb-rev { grid-template-rows: 1fr 1fr; aspect-ratio: auto; height: min(56dvh, 520px); }
     .call-video-wrap.layout-lr #call-local-video.show,
-    .call-video-wrap.layout-tb #call-local-video.show {
-      position: static;
+    .call-video-wrap.layout-lr-rev #call-local-video.show,
+    .call-video-wrap.layout-tb #call-local-video.show,
+    .call-video-wrap.layout-tb-rev #call-local-video.show {
+      position: static !important;
+      left: auto !important; top: auto !important; right: auto !important; bottom: auto !important;
       width: 100%;
       height: 100%;
       max-width: none;
+      max-height: none;
       aspect-ratio: auto;
       border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 8px;
       box-shadow: none;
       object-fit: contain;
     }
+    .call-video-wrap.layout-lr-rev #call-local-video.show,
+    .call-video-wrap.layout-tb-rev #call-local-video.show { order: -1; }
+    .call-video-wrap.layout-lr #call-remote-video,
+    .call-video-wrap.layout-lr #call-remote-canvas,
+    .call-video-wrap.layout-lr-rev #call-remote-video,
+    .call-video-wrap.layout-lr-rev #call-remote-canvas,
+    .call-video-wrap.layout-tb #call-remote-video,
+    .call-video-wrap.layout-tb #call-remote-canvas,
+    .call-video-wrap.layout-tb-rev #call-remote-video,
+    .call-video-wrap.layout-tb-rev #call-remote-canvas {
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      cursor: grab;
+      touch-action: none;
+    }
     .call-video-wrap.layout-lr .call-remote-empty,
-    .call-video-wrap.layout-tb .call-remote-empty {
+    .call-video-wrap.layout-lr-rev .call-remote-empty,
+    .call-video-wrap.layout-tb .call-remote-empty,
+    .call-video-wrap.layout-tb-rev .call-remote-empty {
       position: relative;
       background: #0B111B;
       border-radius: 8px;
     }
     .call-video-wrap.swapped #call-local-video.show {
-      position: static;
+      position: static !important;
+      left: auto !important; top: auto !important; right: auto !important; bottom: auto !important;
       width: 100%;
       height: 100%;
       max-width: none;
+      max-height: none;
       aspect-ratio: auto;
       border: none;
       border-radius: 0;
       box-shadow: none;
       object-fit: contain;
+      cursor: default;
+      touch-action: auto;
     }
     .call-video-wrap.swapped #call-remote-video,
     .call-video-wrap.swapped #call-remote-canvas {
@@ -880,14 +910,39 @@
       bottom: 10px;
       width: min(28%, 180px);
       height: auto;
-      max-height: 40%;
+      max-height: 42%;
       border-radius: 10px;
-      border: 2px solid rgba(255, 255, 255, 0.35);
+      border: 2px solid rgba(255, 255, 255, 0.38);
       background: #0F172A;
-      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
-      z-index: 3;
-      cursor: pointer;
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+      z-index: 4;
+      cursor: grab;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
     }
+    .call-video-wrap.pip-dragging .pip-drag-active {
+      cursor: grabbing !important;
+      opacity: 0.92;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6) !important;
+      border-color: rgba(56, 189, 248, 0.85) !important;
+      z-index: 8 !important;
+    }
+    .call-snap-hint {
+      position: absolute;
+      pointer-events: none;
+      z-index: 6;
+      border-radius: 10px;
+      background: rgba(56, 189, 248, 0.22);
+      border: 2px dashed rgba(56, 189, 248, 0.88);
+      opacity: 0;
+      transition: opacity 0.12s ease;
+    }
+    .call-snap-hint.show { opacity: 1; }
+    .call-snap-hint[data-zone="left"] { left: 4px; top: 4px; bottom: 4px; width: calc(50% - 6px); right: auto; height: auto; }
+    .call-snap-hint[data-zone="right"] { right: 4px; top: 4px; bottom: 4px; width: calc(50% - 6px); left: auto; height: auto; }
+    .call-snap-hint[data-zone="top"] { top: 4px; left: 4px; right: 4px; height: calc(50% - 6px); bottom: auto; width: auto; }
+    .call-snap-hint[data-zone="bottom"] { bottom: 4px; left: 4px; right: 4px; height: calc(50% - 6px); top: auto; width: auto; }
     .call-remote-empty {
       position: absolute;
       inset: 0;
@@ -908,6 +963,7 @@
       gap: 6px;
       flex-wrap: wrap;
       z-index: 2;
+      pointer-events: none;
     }
     .call-pill {
       padding: 3px 8px;
@@ -932,8 +988,11 @@
       background: #0F172A;
       box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
       display: none;
-      z-index: 3;
-      cursor: pointer;
+      z-index: 4;
+      cursor: grab;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
     }
     #call-local-video.show { display: block; }
     #call-local-video.mirror { transform: scaleX(-1); }
@@ -1298,13 +1357,13 @@
           <span class="call-pill" id="call-badge-remote-mic">对方麦克风正常</span>
           <span class="call-pill" id="call-badge-remote-cam">对方摄像头关闭</span>
         </div>
-        <video id="call-local-video" playsinline autoplay muted class="mirror" title="点击切换大小画面"></video>
+        <div class="call-snap-hint" id="call-snap-hint"></div>
+        <video id="call-local-video" playsinline autoplay muted class="mirror" title="轻点切换大小画面，拖拽可自由移动或吸附边缘分屏"></video>
       </div>
       <div class="call-controls">
         <div class="call-ctrl-group">
           <button type="button" class="call-btn" id="btn-call-cam"><span data-zh>开摄像头</span><span data-en>Camera On</span></button>
           <button type="button" class="call-btn" id="btn-call-flip" style="display:none;"><span data-zh>翻转</span><span data-en>Flip</span></button>
-          <button type="button" class="call-btn" id="btn-call-layout"><span data-zh>画中画</span><span data-en>PiP</span></button>
           <button type="button" class="call-btn" id="btn-call-fit"><span data-zh>适应</span><span data-en>Fit</span></button>
           <button type="button" class="call-btn" id="btn-call-float"><span data-zh>悬浮</span><span data-en>Float</span></button>
           <button type="button" class="call-btn" id="btn-call-audio-dn"><span data-zh>音频降噪</span><span data-en>Audio DN</span></button>
@@ -2310,11 +2369,15 @@
         }
         return (err && err.message) ? err.message : String(err || 'Error');
       };
-      // Per-tab instance ID (constant across reconnects inside this tab, unique across tabs/windows/synced profiles)
-      const deviceId = (crypto.randomUUID
-        ? crypto.randomUUID().replace(/-/g, '')
-        : (Math.random().toString(36).slice(2) + Date.now().toString(36) + Math.random().toString(36).slice(2))
-      ).slice(0, 16);
+      // Persistent per-browser-profile deviceId (prevents same-browser duplicate tabs & ghost piles across reloads)
+      let deviceId = lsGet('kwikr_device_id_v1', '');
+      if (!deviceId || !/^[a-z0-9]{8,24}$/i.test(deviceId)) {
+        deviceId = (crypto.randomUUID
+          ? crypto.randomUUID().replace(/-/g, '')
+          : (Math.random().toString(36).slice(2) + Date.now().toString(36) + Math.random().toString(36).slice(2))
+        ).slice(0, 16);
+        lsSet('kwikr_device_id_v1', deviceId);
+      }
       function applyLangUi() {
         document.querySelectorAll('.mod-paste').forEach((el) => { el.textContent = isMac ? 'Cmd + V' : 'Ctrl + V'; });
         document.querySelectorAll('[data-ph-zh]').forEach((el) => {
@@ -2903,7 +2966,15 @@
         if (lastConnStatus) updateConnBadge(lastConnStatus);
       };
       $('btn-settings').onclick = () => { $('modal-settings').classList.add('open'); };
-      $('btn-conn-pill').onclick = () => { updateDiagnostics(); $('modal-diag').classList.add('open'); };
+      $('btn-conn-pill').onclick = () => {
+        if (lastConnStatus && lastConnStatus.state === 'replaced') {
+          client.connect();
+          toast(t('已在此标签页重新接管连接', 'Reclaimed connection in this tab'));
+          return;
+        }
+        updateDiagnostics();
+        $('modal-diag').classList.add('open');
+      };
       $('btn-diag-refresh').onclick = () => {
         client.ensureAlive();
         updateDiagnostics();
@@ -3426,6 +3497,9 @@
         } else if (s.state === 'connecting') {
           dot.className = 'conn-dot';
           lbl.textContent = t('连接中…', 'Connecting…');
+        } else if (s.state === 'replaced') {
+          dot.className = 'conn-dot';
+          lbl.textContent = t('已在其他标签页打开 · 点击接管', 'Active in another tab · Tap to resume');
         } else {
           dot.className = 'conn-dot err';
           lbl.textContent = t('重连中…', 'Reconnecting…');
@@ -3576,6 +3650,9 @@
           client.incomingShare.width = w;
           client.incomingShare.height = h;
           updateViewerMeta(client.incomingShare);
+          if (window.kwikrWorkspace && typeof window.kwikrWorkspace.warmRelayPip === 'function') {
+            window.kwikrWorkspace.warmRelayPip();
+          }
         } catch (_) {}
         finally {
           if (bmp && typeof bmp.close === 'function') { try { bmp.close(); } catch (_) {} }

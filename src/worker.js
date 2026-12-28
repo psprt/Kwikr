@@ -5,8 +5,21 @@
  */
 
 const ENVELOPE_MAGIC = 0x12;
+const STALE_PEER_MS = 45000;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
+
+function normalizeLanIp(raw) {
+  const ip = String(raw || '').trim().toLowerCase();
+  if (!ip) return 'local';
+  // Group IPv6 addresses by /64 prefix so privacy-extension rotations stay in the same LAN room
+  if (ip.includes(':') && !ip.startsWith('::ffff:')) {
+    const parts = ip.split(':');
+    const left = ip.includes('::') ? ip.split('::')[0].split(':').filter(Boolean) : parts;
+    return `${left.slice(0, 4).join(':')}::/64`;
+  }
+  return ip.replace(/^::ffff:/, '');
+}
 
 async function sha256Hex(str) {
   const buf = await crypto.subtle.digest('SHA-256', enc.encode(str));
@@ -143,8 +156,24 @@ export class KwikrRoom {
     if (!msg || typeof msg !== 'object') return;
 
     if (msg.type === 'ping') {
-      att.lastSeen = Date.now();
+      const now = Date.now();
+      att.lastSeen = now;
       try { ws.serializeAttachment(att); } catch (_) {}
+      // Sweep stale zombie sockets left behind by silent proxy/TUN drops
+      if (!this._lastSweepAt || now - this._lastSweepAt > 15000) {
+        this._lastSweepAt = now;
+        for (const other of this.ctx.getWebSockets()) {
+          let oAtt;
+          try { oAtt = other.deserializeAttachment(); } catch (_) { continue; }
+          if (!oAtt || oAtt.peerId === att.peerId || !oAtt.ready) continue;
+          if (now - (oAtt.lastSeen || oAtt.joinedAt || 0) > STALE_PEER_MS) {
+            oAtt.ready = false;
+            try { other.serializeAttachment(oAtt); } catch (_) {}
+            this._broadcast(oAtt.peerId, { type: 'peer-leave', id: oAtt.peerId });
+            try { other.close(4008, 'stale'); } catch (_) {}
+          }
+        }
+      }
       try { ws.send(JSON.stringify({ type: 'pong', t: msg.t })); } catch (_) {}
       return;
     }
@@ -165,8 +194,9 @@ export class KwikrRoom {
         let oAtt;
         try { oAtt = other.deserializeAttachment(); } catch (_) { continue; }
         if (!oAtt || oAtt.peerId === att.peerId || !oAtt.ready) continue;
-        const sameInstance = att.deviceId && oAtt.deviceId && oAtt.deviceId === att.deviceId && oAtt.name === att.name;
-        const isStale = now - (oAtt.lastSeen || oAtt.joinedAt || 0) > 300000;
+        // Deduplicate strictly by persistent deviceId (even after rename) and reap stale sockets fast
+        const sameInstance = !!(att.deviceId && oAtt.deviceId && oAtt.deviceId === att.deviceId);
+        const isStale = now - (oAtt.lastSeen || oAtt.joinedAt || 0) > STALE_PEER_MS;
         if (sameInstance || isStale) {
           oAtt.ready = false;
           try { other.serializeAttachment(oAtt); } catch (_) {}
@@ -242,7 +272,7 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === '/api/health') {
-      return jsonResponse({ ok: true, protocol: 'KTP/1', edge: true, version: '3.8.0' });
+      return jsonResponse({ ok: true, protocol: 'KTP/1', edge: true, version: '3.9.0' });
     }
 
     if (url.pathname === '/ws') {
@@ -255,10 +285,11 @@ export default {
         rt = 'space';
         rh = space;
       } else {
-        const ip =
+        const rawIp =
           request.headers.get('CF-Connecting-IP') ||
           (request.headers.get('X-Forwarded-For') || '').split(',')[0].trim() ||
           'local';
+        const ip = normalizeLanIp(rawIp);
         const hash = await sha256Hex(`kwikr-lan-v1:${ip}`);
         roomName = `lan:${hash}`;
         rt = 'lan';

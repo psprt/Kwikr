@@ -18,6 +18,18 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
 const ENVELOPE_MAGIC = 0x12;
+const STALE_PEER_MS = 45000;
+
+function normalizeLanIp(raw) {
+  const ip = String(raw || '').trim().toLowerCase();
+  if (!ip) return 'local';
+  if (ip.includes(':') && !ip.startsWith('::ffff:')) {
+    const parts = ip.split(':');
+    const left = ip.includes('::') ? ip.split('::')[0].split(':').filter(Boolean) : parts;
+    return `${left.slice(0, 4).join(':')}::/64`;
+  }
+  return ip.replace(/^::ffff:/, '');
+}
 
 const args = process.argv.slice(2);
 function getArg(flag, fallback) {
@@ -210,7 +222,7 @@ const server = http.createServer((req, res) => {
       ok: true,
       protocol: 'KTP/1',
       edge: false,
-      version: '3.8.0',
+      version: '3.9.0',
       capabilities: { tcp: true, proxy: true, lanTcp: true }
     }));
     return;
@@ -390,13 +402,14 @@ server.on('upgrade', (req, socket) => {
     roomType = 'space';
     roomHint = space;
   } else {
-    const ip =
+    const rawIp =
       url.searchParams.get('simIp') ||
       req.headers['x-simulated-ip'] ||
       req.headers['cf-connecting-ip'] ||
       (req.headers['x-forwarded-for'] || '').toString().split(',')[0].trim() ||
       req.socket.remoteAddress ||
       'local';
+    const ip = normalizeLanIp(rawIp);
     const hash = sha256Hex(`kwikr-lan-v1:${ip}`);
     roomName = `lan:${hash}`;
     roomType = 'lan';
@@ -451,7 +464,17 @@ server.on('upgrade', (req, socket) => {
       if (!msg || typeof msg !== 'object') return;
 
       if (msg.type === 'ping') {
-        peer.lastSeen = Date.now();
+        const now = Date.now();
+        peer.lastSeen = now;
+        for (const other of Array.from(room.values())) {
+          if (other.id === peerId || !other.ready) continue;
+          if (now - (other.lastSeen || 0) > STALE_PEER_MS) {
+            other.ready = false;
+            room.delete(other.id);
+            broadcast(room, other.id, { type: 'peer-leave', id: other.id });
+            try { other.ws.close(); } catch (_) {}
+          }
+        }
         peer.ws.sendText(JSON.stringify({ type: 'pong', t: msg.t }));
         return;
       }
@@ -469,8 +492,8 @@ server.on('upgrade', (req, socket) => {
         const peers = [];
         for (const other of Array.from(room.values())) {
           if (other.id === peerId || !other.ready) continue;
-          const sameInstance = peer.deviceId && other.deviceId && other.deviceId === peer.deviceId && other.name === peer.name;
-          const isStale = now - (other.lastSeen || 0) > 300000;
+          const sameInstance = !!(peer.deviceId && other.deviceId && other.deviceId === peer.deviceId);
+          const isStale = now - (other.lastSeen || 0) > STALE_PEER_MS;
           if (sameInstance || isStale) {
             other.ready = false;
             room.delete(other.id);

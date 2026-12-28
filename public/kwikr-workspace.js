@@ -236,47 +236,81 @@
     applyViewerTransform();
   };
   let relayPipVideo = null;
-  $('btn-viewer-pip').onclick = async () => {
-    const v = $('viewer-video');
+  let relayPipReady = false;
+  function warmRelayPip() {
     const c = $('viewer-canvas');
-    const stage = $('viewer-stage');
-    try {
-      if (document.pictureInPictureElement) {
-        await document.exitPictureInPicture();
-        return;
-      }
-      if (stage?.classList.contains('mode-webrtc') && v.srcObject) {
-        if (typeof v.requestPictureInPicture === 'function') {
-          await v.requestPictureInPicture();
-          return;
-        }
-        if (typeof v.webkitSetPresentationMode === 'function' && v.webkitSupportsPresentationMode?.('picture-in-picture')) {
-          v.webkitSetPresentationMode('picture-in-picture');
-          return;
-        }
-      } else if (stage?.classList.contains('mode-relay') && c && typeof c.captureStream === 'function') {
-        if (!relayPipVideo) {
-          relayPipVideo = document.createElement('video');
-          relayPipVideo.muted = true;
-          relayPipVideo.playsInline = true;
-          relayPipVideo.style.cssText = 'position:fixed;left:-9999px;width:2px;height:2px;opacity:0;';
-          document.body.appendChild(relayPipVideo);
-        }
-        relayPipVideo.srcObject = c.captureStream(15);
-        await relayPipVideo.play().catch(() => {});
-        if (typeof relayPipVideo.requestPictureInPicture === 'function') {
-          await relayPipVideo.requestPictureInPicture();
-          return;
-        }
-        if (typeof relayPipVideo.webkitSetPresentationMode === 'function' && relayPipVideo.webkitSupportsPresentationMode?.('picture-in-picture')) {
-          relayPipVideo.webkitSetPresentationMode('picture-in-picture');
-          return;
-        }
-      }
-      toast(t('当前浏览器不支持原生画中画 PiP', 'Picture-in-Picture is not supported in this browser'));
-    } catch (_) {
-      toast(t('PiP 切换失败，请先点击画面激活', 'Failed to toggle PiP — tap video first'));
+    if (!c || !c.width || !c.height || typeof c.captureStream !== 'function') return;
+    if (!relayPipVideo) {
+      relayPipVideo = document.createElement('video');
+      relayPipVideo.muted = true;
+      relayPipVideo.playsInline = true;
+      relayPipVideo.setAttribute('playsinline', '');
+      relayPipVideo.setAttribute('webkit-playsinline', '');
+      relayPipVideo.autoplay = true;
+      // Keep inside viewport with near-zero opacity (iPadOS Safari ignores off-screen left:-9999px videos)
+      relayPipVideo.style.cssText = 'position:fixed;right:0;bottom:0;width:2px;height:2px;opacity:0.002;pointer-events:none;z-index:-1;';
+      document.body.appendChild(relayPipVideo);
     }
+    if (!relayPipVideo.srcObject) {
+      try {
+        relayPipVideo.srcObject = c.captureStream(15);
+        const pr = relayPipVideo.play();
+        if (pr && typeof pr.catch === 'function') pr.catch(() => {});
+        relayPipReady = true;
+      } catch (_) {}
+    }
+  }
+  function isWebkitPipActive(el) {
+    return !!(el && el.webkitPresentationMode === 'picture-in-picture');
+  }
+  function tryEnterPipSync(el, isRelay) {
+    if (!el) return false;
+    // CRITICAL for iPadOS/iOS Safari: call webkitSetPresentationMode SYNCHRONOUSLY inside user gesture (no await before it!)
+    if (typeof el.webkitSetPresentationMode === 'function') {
+      try {
+        if (typeof el.webkitSupportsPresentationMode !== 'function' || el.webkitSupportsPresentationMode('picture-in-picture')) {
+          el.webkitSetPresentationMode('picture-in-picture');
+          return true;
+        }
+      } catch (_) {}
+    }
+    if (typeof el.requestPictureInPicture === 'function') {
+      el.requestPictureInPicture().catch(() => {
+        if (typeof el.webkitSetPresentationMode === 'function') {
+          try { el.webkitSetPresentationMode('picture-in-picture'); return; } catch (_) {}
+        }
+        toast(isRelay
+          ? t('当前为中继画布模式，iPadOS Safari 仅支持 WebRTC 直连画面的原生画中画', 'In relay canvas mode, iPadOS Safari only supports native PiP for WebRTC streams')
+          : t('PiP 切换失败，请先轻点视频画面并确认已开始播放', 'Failed to toggle PiP — tap video first and ensure playback started'));
+      });
+      return true;
+    }
+    return false;
+  }
+  $('btn-viewer-pip').onclick = () => {
+    const v = $('viewer-video');
+    const stage = $('viewer-stage');
+    if (document.pictureInPictureElement) {
+      document.exitPictureInPicture().catch(() => {});
+      return;
+    }
+    if (isWebkitPipActive(v)) {
+      try { v.webkitSetPresentationMode('inline'); } catch (_) {}
+      return;
+    }
+    if (isWebkitPipActive(relayPipVideo)) {
+      try { relayPipVideo.webkitSetPresentationMode('inline'); } catch (_) {}
+      return;
+    }
+    if (stage?.classList.contains('mode-webrtc') && v && v.srcObject) {
+      if (tryEnterPipSync(v, false)) return;
+    } else if (stage?.classList.contains('mode-relay')) {
+      warmRelayPip();
+      if (relayPipReady && relayPipVideo && tryEnterPipSync(relayPipVideo, true)) return;
+      toast(t('当前为中继画布模式，iPadOS Safari 暂不支持对中继画布启用原生画中画', 'In relay canvas mode, iPadOS Safari does not support native PiP on canvas streams'));
+      return;
+    }
+    toast(t('当前浏览器或播放状态暂不支持原生画中画 PiP', 'Picture-in-Picture is not supported for this stream/browser'));
   };
 
   /* ---------------- 4. KTP/1 Encrypted Voice / Intercom + PCM Jitter Player ---------------- */
@@ -404,12 +438,38 @@
   const btnAudioDn = $('btn-call-audio-dn');
   const btnVideoDn = $('btn-call-video-dn');
   const btnVbg = $('btn-call-vbg');
-  const btnCallLayout = $('btn-call-layout');
   const btnCallFit = $('btn-call-fit');
   const btnCallFloat = $('btn-call-float');
   const btnCallUnfloat = $('btn-call-unfloat');
   const btnCallFloatHangup = $('btn-call-float-hangup');
   const LOCK_SVG_WS = '<svg class="lock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+
+  // Free PiP coordinates stored as fraction of container [0..1]
+  let callPipPos = null; // normalized { rx, ry }
+  const applyCallPipPos = () => {
+    const wrap = $('call-video-wrap');
+    if (!wrap) return;
+    const targets = [$('call-local-video'), $('call-remote-video'), $('call-remote-canvas')];
+    targets.forEach((el) => {
+      if (!el) return;
+      el.style.left = ''; el.style.top = ''; el.style.right = ''; el.style.bottom = '';
+    });
+    if (callLayout !== 'pip' || !callPipPos) return;
+    const pipEl = callSwapped
+      ? (wrap.classList.contains('mode-relay') ? $('call-remote-canvas') : $('call-remote-video'))
+      : $('call-local-video');
+    if (!pipEl) return;
+    const wr = wrap.getBoundingClientRect();
+    if (!wr.width || !wr.height) return;
+    const pw = pipEl.offsetWidth || Math.min(wr.width * 0.28, 180);
+    const ph = pipEl.offsetHeight || Math.min(wr.height * 0.40, 120);
+    const left = Math.max(6, Math.min(wr.width - pw - 6, callPipPos.rx * (wr.width - pw)));
+    const top = Math.max(6, Math.min(wr.height - ph - 6, callPipPos.ry * (wr.height - ph)));
+    pipEl.style.left = `${Math.round(left)}px`;
+    pipEl.style.top = `${Math.round(top)}px`;
+    pipEl.style.right = 'auto';
+    pipEl.style.bottom = 'auto';
+  };
 
   const syncFxUi = () => {
     if (btnAudioDn) btnAudioDn.classList.toggle('active', audioDnEnabled);
@@ -418,12 +478,11 @@
     const wrap = $('call-video-wrap');
     if (wrap) {
       wrap.classList.toggle('layout-lr', callLayout === 'lr');
+      wrap.classList.toggle('layout-lr-rev', callLayout === 'lr-rev');
       wrap.classList.toggle('layout-tb', callLayout === 'tb');
+      wrap.classList.toggle('layout-tb-rev', callLayout === 'tb-rev');
       wrap.classList.toggle('fit-cover', callFitCover);
       wrap.classList.toggle('swapped', callLayout === 'pip' && callSwapped);
-    }
-    if (btnCallLayout) {
-      btnCallLayout.textContent = callLayout === 'lr' ? t('左右分屏', 'Side-by-Side') : (callLayout === 'tb' ? t('上下分屏', 'Top-Bottom') : t('画中画', 'PiP'));
     }
     if (btnCallFit) btnCallFit.textContent = callFitCover ? t('填满', 'Cover') : t('适应', 'Fit');
     const stEl = $('call-stage');
@@ -432,9 +491,11 @@
       if (!callFloating) { stEl.style.left = ''; stEl.style.top = ''; stEl.style.right = ''; stEl.style.bottom = ''; }
     }
     if (btnCallFloat) btnCallFloat.textContent = callFloating ? t('归位', 'Dock') : t('悬浮', 'Float');
+    requestAnimationFrame(applyCallPipPos);
   };
   function refreshVbgLabels() { syncFxUi(); }
   syncFxUi();
+  window.addEventListener('resize', () => { if (callLayout === 'pip' && callPipPos) applyCallPipPos(); });
 
   function setCallFloating(flag) {
     callFloating = !!flag;
@@ -447,13 +508,6 @@
     syncVoiceBanner(client.voiceSession);
     $('call-stage')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
-  if (btnCallLayout) btnCallLayout.onclick = () => {
-    const order = ['pip', 'lr', 'tb'];
-    callLayout = order[(order.indexOf(callLayout) + 1) % order.length];
-    if (callLayout !== 'pip') callSwapped = false;
-    lsWrite('kwikr_call_layout', callLayout);
-    syncFxUi();
-  };
   if (btnCallFit) btnCallFit.onclick = () => {
     callFitCover = !callFitCover;
     lsWrite('kwikr_call_fit', callFitCover ? 'cover' : 'contain');
@@ -462,19 +516,142 @@
   if (btnCallFloat) btnCallFloat.onclick = () => setCallFloating(!callFloating);
   if (btnCallUnfloat) btnCallUnfloat.onclick = () => setCallFloating(false);
   if (btnCallFloatHangup) btnCallFloatHangup.onclick = () => client.stopVoice('user');
+
+  // WeChat-style PiP tap-to-swap, free drag anywhere, and edge drag-to-snap (left/right -> side-by-side, top/bottom -> top-bottom)
   const localVidEl = $('call-local-video');
   const remoteVidEl = $('call-remote-video');
   const remoteCanvasEl = $('call-remote-canvas');
-  const trySwapPip = () => {
-    if (callLayout !== 'pip') return;
+  const snapHintEl = $('call-snap-hint');
+
+  const canSwapCallViews = () => {
     const v = client.voiceSession;
-    if (!v || !v.videoEnabled || !v.remoteVideoEnabled) return;
-    callSwapped = !callSwapped;
-    syncFxUi();
+    if (!v) return false;
+    const hasLocal = !!v.videoEnabled;
+    const hasRemote = !!(v.remoteVideoEnabled || (remoteVidEl && remoteVidEl.srcObject) || (v.route === 'relay' && remoteCanvasEl && remoteCanvasEl.width > 0));
+    return hasLocal && hasRemote;
   };
-  if (localVidEl) localVidEl.addEventListener('click', trySwapPip);
-  if (remoteVidEl) remoteVidEl.addEventListener('click', () => { if (callSwapped) trySwapPip(); });
-  if (remoteCanvasEl) remoteCanvasEl.addEventListener('click', () => { if (callSwapped) trySwapPip(); });
+  const showSnapZone = (zone) => {
+    if (!snapHintEl) return;
+    if (!zone) {
+      snapHintEl.classList.remove('show');
+      snapHintEl.removeAttribute('data-zone');
+    } else {
+      snapHintEl.dataset.zone = zone;
+      snapHintEl.classList.add('show');
+    }
+  };
+  const detectSnapZone = (cx, cy, wr) => {
+    if (!wr || wr.width < 120 || wr.height < 90) return null;
+    const nx = (cx - wr.left) / wr.width;
+    const ny = (cy - wr.top) / wr.height;
+    const edge = 0.18;
+    const dl = nx, dr = 1 - nx, dt = ny, db = 1 - ny;
+    const m = Math.min(dl, dr, dt, db);
+    if (m > edge) return null;
+    if (m === dl) return 'left';
+    if (m === dr) return 'right';
+    if (m === dt) return 'top';
+    return 'bottom';
+  };
+  const bindCallTileDrag = (el, role) => {
+    if (!el) return;
+    let drag = null;
+    el.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      const wrap = $('call-video-wrap');
+      if (!wrap || !canSwapCallViews()) return;
+      const isSplit = callLayout !== 'pip';
+      const isPipTile = callLayout === 'pip' && ((role === 'local' && !callSwapped) || (role === 'remote' && callSwapped));
+      if (!isSplit && !isPipTile) return;
+      const wr = wrap.getBoundingClientRect();
+      const er = el.getBoundingClientRect();
+      drag = {
+        pid: e.pointerId,
+        sx: e.clientX, sy: e.clientY,
+        ox: er.left - wr.left, oy: er.top - wr.top,
+        ew: er.width, eh: er.height,
+        moved: false, zone: null, isPipTile
+      };
+      try { el.setPointerCapture(e.pointerId); } catch (_) {}
+      e.stopPropagation();
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.pid) return;
+      const dx = e.clientX - drag.sx;
+      const dy = e.clientY - drag.sy;
+      if (!drag.moved && Math.hypot(dx, dy) < 6) return;
+      drag.moved = true;
+      e.preventDefault();
+      const wrap = $('call-video-wrap');
+      if (!wrap) return;
+      const wr = wrap.getBoundingClientRect();
+      wrap.classList.add('pip-dragging');
+      el.classList.add('pip-drag-active');
+      if (drag.isPipTile) {
+        const left = Math.max(4, Math.min(wr.width - drag.ew - 4, drag.ox + dx));
+        const top = Math.max(4, Math.min(wr.height - drag.eh - 4, drag.oy + dy));
+        el.style.left = `${Math.round(left)}px`;
+        el.style.top = `${Math.round(top)}px`;
+        el.style.right = 'auto';
+        el.style.bottom = 'auto';
+      }
+      drag.zone = detectSnapZone(e.clientX, e.clientY, wr);
+      showSnapZone(drag.zone);
+    });
+    const finishDrag = (e) => {
+      if (!drag || (e && e.pointerId !== drag.pid)) return;
+      const wrap = $('call-video-wrap');
+      try { if (e && el.hasPointerCapture && el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId); } catch (_) {}
+      if (wrap) wrap.classList.remove('pip-dragging');
+      el.classList.remove('pip-drag-active');
+      showSnapZone(null);
+      const d = drag;
+      drag = null;
+      if (!d.moved) {
+        if (callLayout === 'pip') {
+          callSwapped = !callSwapped;
+          callPipPos = null;
+          syncFxUi();
+        }
+        return;
+      }
+      if (d.zone) {
+        if (d.zone === 'left') callLayout = role === 'local' ? 'lr-rev' : 'lr';
+        else if (d.zone === 'right') callLayout = role === 'local' ? 'lr' : 'lr-rev';
+        else if (d.zone === 'top') callLayout = role === 'local' ? 'tb-rev' : 'tb';
+        else if (d.zone === 'bottom') callLayout = role === 'local' ? 'tb' : 'tb-rev';
+        callSwapped = false;
+        callPipPos = null;
+        lsWrite('kwikr_call_layout', callLayout);
+        syncFxUi();
+        return;
+      }
+      if (wrap) {
+        const wr = wrap.getBoundingClientRect();
+        const er = el.getBoundingClientRect();
+        if (d.isPipTile && wr.width > er.width && wr.height > er.height) {
+          callPipPos = {
+            rx: Math.max(0, Math.min(1, (er.left - wr.left) / (wr.width - er.width))),
+            ry: Math.max(0, Math.min(1, (er.top - wr.top) / (wr.height - er.height)))
+          };
+        } else {
+          callLayout = 'pip';
+          callSwapped = role === 'remote';
+          const rx = wr.width > 0 ? Math.max(0, Math.min(1, (e.clientX - wr.left) / wr.width)) : 1;
+          const ry = wr.height > 0 ? Math.max(0, Math.min(1, (e.clientY - wr.top) / wr.height)) : 1;
+          callPipPos = { rx, ry };
+          lsWrite('kwikr_call_layout', callLayout);
+        }
+        syncFxUi();
+      }
+    };
+    el.addEventListener('pointerup', finishDrag);
+    el.addEventListener('pointercancel', finishDrag);
+    el.addEventListener('lostpointercapture', finishDrag);
+  };
+  bindCallTileDrag(localVidEl, 'local');
+  bindCallTileDrag(remoteVidEl, 'remote');
+  bindCallTileDrag(remoteCanvasEl, 'remote');
 
   // Draggable floating call window
   const floatHead = $('call-float-head');
@@ -2518,6 +2695,7 @@
     Object.assign(window.kwikrDebug, {
       switchTab,
       openPeerDrive,
+      warmRelayPip,
       createDrop,
       pullDrop,
       getDropMeta: () => (dropHost ? dropHost._dropMeta : null),

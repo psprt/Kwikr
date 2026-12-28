@@ -23,16 +23,16 @@
   const FLAG_FIRST = 0x01;
   const FLAG_LAST = 0x02;
   const HEADER_LEN = 28;       // [magic(1), ver(1), type(1), flags(1), txId(8), chunkIdx(4), iv(12)]
-  const CHUNK_SIZE = 48 * 1024;
-  const WINDOW_SIZE = 16;
-  const P2P_TIMEOUT_MS = 3500;
+  const CHUNK_SIZE = 64 * 1024;
+  const WINDOW_SIZE = 24;
+  const P2P_TIMEOUT_MS = 4000;
   const MEDIA_P2P_TIMEOUT_MS = 7000;
   const VOICE_P2P_TIMEOUT_MS = 4000;
   const MEDIA_RELAY_INTERVAL_MS = 100;
   const MEDIA_MAX_WIDTH = 1440;
   const HEARTBEAT_MS = 10000;
   const SESSION_GRACE_MS = 25000;
-  const ICE_DISCONNECT_GRACE_MS = 1500;
+  const ICE_DISCONNECT_GRACE_MS = 2800;
   const ICE_RESTART_BACKOFFS = [2500, 7000, 16000];
   const AUDIO_SAMPLE_RATE = 16000;
   const AUDIO_FRAME_SAMPLES = 640; // 40ms @ 16kHz mono
@@ -48,7 +48,7 @@
     smooth: { maxWidth: 1280, idealFps: 30, relayMaxWidth: 1280, relayInterval: 100, quality: 0.72, maxBitrate: 2200000 },
     eco:    { maxWidth: 960,  idealFps: 15, relayMaxWidth: 960,  relayInterval: 165, quality: 0.58, maxBitrate: 900000 }
   };
-  const ACK_EVERY = 4;
+  const ACK_EVERY = 6;
 
   /* Background-immune timer via inline Blob Worker (avoids 1fps tab throttling) */
   let _bgWorker = null;
@@ -383,6 +383,7 @@
       this.rttMs = null;
       this.connected = false;
       this.destroyed = false;
+      this.replaced = false;
       this.reconnectAttempt = 0;
       this.reconnectTimer = null;
       this.pingTimer = null;
@@ -507,6 +508,7 @@
 
     async connect() {
       this.destroyed = false;
+      this.replaced = false;
       const seq = ++this._connectSeq;
       await this.initCrypto();
       if (this.destroyed || seq !== this._connectSeq) return;
@@ -543,9 +545,13 @@
         }));
         clearBgInterval(this.pingTimer);
         this.pingTimer = createBgInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            try { ws.send(JSON.stringify({ type: 'ping', t: performance.now() })); } catch (_) {}
+          if (ws.readyState !== WebSocket.OPEN) return;
+          // Actively detect silent proxy/TUN half-open drops
+          if (this._lastRxAt && Date.now() - this._lastRxAt > 24000) {
+            try { ws.close(); } catch (_) {}
+            return;
           }
+          try { ws.send(JSON.stringify({ type: 'ping', t: performance.now() })); } catch (_) {}
         }, HEARTBEAT_MS);
       });
 
@@ -573,17 +579,17 @@
           if (this.incomingShare) this._scheduleSessionGrace('media-in', this.incomingShare);
           if (this.voiceSession) this._scheduleSessionGrace('voice', this.voiceSession);
         }
-        this._emit('status', { state: 'disconnected' });
         if (!this.destroyed) {
           if (ev && (ev.code === 4009 || ev.reason === 'replaced')) {
-            this.opts.deviceId = (crypto.randomUUID
-              ? crypto.randomUUID().replace(/-/g, '')
-              : (Math.random().toString(36).slice(2) + Date.now().toString(36) + Math.random().toString(36).slice(2))
-            ).slice(0, 16);
-            this._scheduleReconnect(2500);
-          } else {
+            // Stop duplicate reconnect loop — another tab on this same browser profile took over
+            this.replaced = true;
+            this._emit('status', { state: 'replaced' });
+          } else if (!this.replaced) {
+            this._emit('status', { state: 'disconnected' });
             this._scheduleReconnect();
           }
+        } else {
+          this._emit('status', { state: 'disconnected' });
         }
       });
 
@@ -644,7 +650,7 @@
     }
 
     ensureAlive() {
-      if (this.destroyed) return;
+      if (this.destroyed || this.replaced) return;
       if (this.ws && this.ws.readyState === WebSocket.CONNECTING) return;
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
         this.reconnectAttempt = 0;
@@ -775,11 +781,11 @@
 
     async _registerPeer(raw) {
       if (!raw || !raw.id || raw.id === this.selfId) return;
-      if (raw.deviceId && this.opts.deviceId && raw.deviceId === this.opts.deviceId && raw.name === this.opts.name) return;
-      // Deduplicate any stale socket belonging to the same instance (deviceId + name)
+      if (raw.deviceId && this.opts.deviceId && raw.deviceId === this.opts.deviceId) return;
+      // Deduplicate any stale socket belonging to the same deviceId (even after rename)
       if (raw.deviceId) {
         for (const [oldId, oldPeer] of Array.from(this.peers.entries())) {
-          if (oldId !== raw.id && oldPeer.deviceId === raw.deviceId && oldPeer.name === raw.name) {
+          if (oldId !== raw.id && oldPeer.deviceId === raw.deviceId) {
             this._teardownPeer(oldPeer, true);
             this.peers.delete(oldId);
             this._emit('peer-leave', { id: oldId });
@@ -1040,8 +1046,24 @@
           clearTimeout(peer.p2pDownTimer);
           peer.p2pDownTimer = null;
           peer.p2pRestartAttempt = 0;
+          // Restore P2P badge if DataChannel survived a brief proxy/Wi-Fi disconnected blip
+          if (peer.dc && peer.dc.readyState === 'open' && peer.route !== 'p2p') {
+            clearTimeout(peer.p2pTimer);
+            peer.route = 'p2p';
+            this.diag.iceProbe = 'p2p-direct';
+            pc.getStats().then((stats) => {
+              for (const s of stats.values()) {
+                if (s.type === 'candidate-pair' && s.state === 'succeeded') {
+                  const local = stats.get(s.localCandidateId);
+                  if (local && local.candidateType) peer.candidateType = local.candidateType;
+                  break;
+                }
+              }
+              this._emit('peer-update', this._peerPublic(peer));
+            }).catch(() => {});
+          }
         } else if (st === 'disconnected') {
-          // 1.8s grace before flapping peer.route from p2p -> relay on brief hiccups
+          // 2.8s hysteresis before flipping peer.route from p2p -> relay on brief proxy/Wi-Fi jitter
           if (peer.route === 'p2p' && !peer.p2pDownTimer) {
             peer.p2pDownTimer = setTimeout(() => {
               peer.p2pDownTimer = null;
@@ -1050,7 +1072,7 @@
                 this.diag.iceProbe = 'relay-fallback';
                 this._emit('peer-update', this._peerPublic(peer));
               }
-            }, 1800);
+            }, ICE_DISCONNECT_GRACE_MS);
           }
         } else if (st === 'failed') {
           clearTimeout(peer.p2pDownTimer);
