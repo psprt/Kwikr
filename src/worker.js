@@ -5,7 +5,7 @@
  */
 
 const ENVELOPE_MAGIC = 0x12;
-const STALE_PEER_MS = 90000;
+const STALE_PEER_MS = 120000;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
@@ -190,18 +190,26 @@ export class KwikrRoom {
       ws.serializeAttachment(att);
 
       const peers = [];
+      let replacedId = '';
       for (const other of this.ctx.getWebSockets()) {
         let oAtt;
         try { oAtt = other.deserializeAttachment(); } catch (_) { continue; }
         if (!oAtt || oAtt.peerId === att.peerId || !oAtt.ready) continue;
-        // Deduplicate strictly by persistent deviceId (even after rename) and reap stale sockets fast
+        // Deduplicate strictly by persistent deviceId (even after rename) and hand off seamlessly without peer-leave flicker
         const sameInstance = !!(att.deviceId && oAtt.deviceId && oAtt.deviceId === att.deviceId);
         const isStale = now - (oAtt.lastSeen || oAtt.joinedAt || 0) > STALE_PEER_MS;
-        if (sameInstance || isStale) {
+        if (sameInstance) {
+          replacedId = oAtt.peerId;
+          oAtt.ready = false;
+          try { other.serializeAttachment(oAtt); } catch (_) {}
+          try { other.close(4009, 'replaced'); } catch (_) {}
+          continue;
+        }
+        if (isStale) {
           oAtt.ready = false;
           try { other.serializeAttachment(oAtt); } catch (_) {}
           this._broadcast(oAtt.peerId, { type: 'peer-leave', id: oAtt.peerId });
-          try { other.close(sameInstance ? 4009 : 4008, sameInstance ? 'replaced' : 'stale'); } catch (_) {}
+          try { other.close(4008, 'stale'); } catch (_) {}
           continue;
         }
         peers.push(this._publicPeer(oAtt));
@@ -217,7 +225,9 @@ export class KwikrRoom {
         }));
       } catch (_) {}
 
-      this._broadcast(att.peerId, { type: 'peer-join', peer: this._publicPeer(att) });
+      const joinMsg = { type: 'peer-join', peer: this._publicPeer(att) };
+      if (replacedId) joinMsg.replacedId = replacedId;
+      this._broadcast(att.peerId, joinMsg);
       return;
     }
 
@@ -272,7 +282,7 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === '/api/health') {
-      return jsonResponse({ ok: true, protocol: 'KTP/1', edge: true, version: '4.1.0' });
+      return jsonResponse({ ok: true, protocol: 'KTP/1', edge: true, version: '4.2.0' });
     }
 
     if (url.pathname === '/ws') {

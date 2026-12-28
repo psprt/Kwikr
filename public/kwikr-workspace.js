@@ -740,11 +740,15 @@
   let callFloatClean = false;
   let callFloatTimer = 0;
   let callFloatResizing = false;
-  let floatSize = null;
+  let floatBox = { w: 300, h: 0, customAspect: false };
   try {
     const saved = JSON.parse(lsRead('kwikr_float_size', 'null'));
-    if (saved && Number.isFinite(saved.w) && Number.isFinite(saved.h)) {
-      floatSize = { w: Math.max(160, saved.w), h: Math.max(110, saved.h) };
+    if (saved && Number.isFinite(saved.w)) {
+      floatBox = {
+        w: Math.max(140, saved.w),
+        h: Number.isFinite(saved.h) && saved.h >= 84 ? saved.h : 0,
+        customAspect: !!saved.customAspect
+      };
     }
   } catch (_) {}
   let audioProc = null;
@@ -769,7 +773,6 @@
   const btnVideoDn = $('btn-call-video-dn');
   const btnCallFit = $('btn-call-fit');
   const btnCallFloat = $('btn-call-float');
-  const btnCallFloatSwap = $('btn-call-float-swap');
   const btnCallUnfloat = $('btn-call-unfloat');
   const btnCallFloatHangup = $('btn-call-float-hangup');
   const LOCK_SVG_WS = '<svg class="lock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
@@ -822,11 +825,12 @@
       if (!callFloating) {
         stEl.style.left = ''; stEl.style.top = ''; stEl.style.right = ''; stEl.style.bottom = '';
         stEl.style.width = ''; stEl.style.height = '';
+        if (wrap) wrap.style.height = '';
       }
     }
     if (btnCallFloat) btnCallFloat.textContent = callFloating ? t('归位', 'Dock') : t('悬浮', 'Float');
-    if (btnCallFloatSwap) btnCallFloatSwap.textContent = callPrimaryLocal ? t('看对方', 'Peer') : t('看我方', 'Me');
     updateGroupFloatFocusTile();
+    if (callFloating) layoutFloatingWindow();
     requestAnimationFrame(applyCallPipPos);
   };
   function updateGroupFloatFocusTile() {
@@ -843,6 +847,59 @@
       tl.classList.toggle('float-focus-tile', tl.dataset.tileId === targetId);
     }
   }
+  function getActiveFloatVideoAspect() {
+    const wrap = $('call-video-wrap');
+    let el = null;
+    if (wrap && wrap.classList.contains('group-mode')) {
+      const focusTile = wrap.querySelector('.call-tile.float-focus-tile');
+      if (focusTile) {
+        el = focusTile.classList.contains('has-canvas')
+          ? focusTile.querySelector('canvas.tile-cvs')
+          : focusTile.querySelector('video.tile-vid');
+      }
+    } else if (callPrimaryLocal || (wrap && wrap.classList.contains('local-only'))) {
+      el = $('call-local-video');
+    } else {
+      el = (wrap && wrap.classList.contains('mode-relay')) ? $('call-remote-canvas') : $('call-remote-video');
+    }
+    if (el) {
+      const nw = el.tagName === 'VIDEO' ? el.videoWidth : el.width;
+      const nh = el.tagName === 'VIDEO' ? el.videoHeight : el.height;
+      if (nw > 0 && nh > 0) return Math.max(0.45, Math.min(2.4, nw / nh));
+    }
+    return 16 / 9;
+  }
+  function clampFloatPosToViewport() {
+    const stEl = $('call-stage');
+    if (!stEl || !callFloating || !stEl.style.left || stEl.style.left === 'auto') return;
+    const r = stEl.getBoundingClientRect();
+    const nx = Math.max(8, Math.min(window.innerWidth - r.width - 8, r.left));
+    const ny = Math.max(8, Math.min(window.innerHeight - r.height - 8, r.top));
+    stEl.style.left = `${Math.round(nx)}px`;
+    stEl.style.top = `${Math.round(ny)}px`;
+  }
+  function layoutFloatingWindow() {
+    const stEl = $('call-stage');
+    const wrapEl = $('call-video-wrap');
+    if (!stEl || !wrapEl || !callFloating) return;
+    const maxW = Math.max(140, window.innerWidth - 16);
+    const maxH = Math.max(84, window.innerHeight - 16);
+    const vidW = Math.min(maxW, Math.max(140, Math.round(floatBox.w || 300)));
+    const aspect = getActiveFloatVideoAspect();
+    const vidH = (floatBox.customAspect && floatBox.h >= 84)
+      ? Math.min(maxH, Math.round(floatBox.h))
+      : Math.min(maxH, Math.max(84, Math.round(vidW / aspect)));
+    if (callFloatClean) {
+      stEl.style.width = `${vidW}px`;
+      stEl.style.height = `${vidH}px`;
+      wrapEl.style.height = '';
+    } else {
+      stEl.style.width = `${Math.min(maxW, Math.max(vidW, 276))}px`;
+      stEl.style.height = 'auto';
+      wrapEl.style.height = `${Math.min(Math.max(110, vidH), Math.max(120, maxH - 150))}px`;
+    }
+    requestAnimationFrame(clampFloatPosToViewport);
+  }
   function setCallFloatClean(clean) {
     callFloatClean = !!clean;
     const stEl = $('call-stage');
@@ -850,6 +907,7 @@
     const wrap = $('call-video-wrap');
     if (wrap) wrap.classList.toggle('float-primary-local', !!callPrimaryLocal);
     updateGroupFloatFocusTile();
+    if (callFloating) layoutFloatingWindow();
     requestAnimationFrame(applyCallPipPos);
   }
   function scheduleCallFloatAutoHide(delayMs = 3800) {
@@ -862,19 +920,19 @@
     }, delayMs);
   }
   function applySavedFloatSize() {
-    const stEl = $('call-stage');
-    if (!stEl || !callFloating) return;
-    const maxW = Math.max(160, window.innerWidth - 16);
-    const maxH = Math.max(110, window.innerHeight - 16);
-    const w = floatSize ? Math.min(maxW, Math.max(160, Math.round(floatSize.w))) : Math.min(320, maxW);
-    const h = floatSize ? Math.min(maxH, Math.max(110, Math.round(floatSize.h))) : Math.min(240, maxH);
-    stEl.style.width = `${w}px`;
-    stEl.style.height = `${h}px`;
+    layoutFloatingWindow();
   }
+  ['call-local-video', 'call-remote-video'].forEach((id) => {
+    const vel = $(id);
+    if (!vel) return;
+    const onMeta = () => { if (callFloating && !floatBox.customAspect) layoutFloatingWindow(); };
+    vel.addEventListener('loadedmetadata', onMeta);
+    vel.addEventListener('resize', onMeta);
+  });
   syncFxUi();
   window.addEventListener('resize', () => {
     if (callLayout === 'pip' && callPipPos) applyCallPipPos();
-    if (callFloating) applySavedFloatSize();
+    if (callFloating) layoutFloatingWindow();
   });
 
   let callTileOrder = []; // ordered list of 'local' | peerId for group grid drag-to-reorder
@@ -930,26 +988,6 @@
     if (callFloating && !callFloatClean) scheduleCallFloatAutoHide(4000);
   };
   if (btnCallFloat) btnCallFloat.onclick = () => setCallFloating(!callFloating);
-  if (btnCallFloatSwap) btnCallFloatSwap.onclick = () => {
-    callPrimaryLocal = !callPrimaryLocal;
-    if (callLayout === 'pip') callSwapped = callPrimaryLocal;
-    else if (callLayout === 'lr') callLayout = 'lr-rev';
-    else if (callLayout === 'lr-rev') callLayout = 'lr';
-    else if (callLayout === 'tb') callLayout = 'tb-rev';
-    else if (callLayout === 'tb-rev') callLayout = 'tb';
-    if (client.voiceSession?.participants?.size >= 2) {
-      const tiles = Array.from($('call-group-grid')?.querySelectorAll('.call-tile') || []);
-      if (callPrimaryLocal) {
-        callSpotlightId = 'local';
-      } else {
-        const remoteTile = tiles.find((tl) => tl.dataset.tileId && tl.dataset.tileId !== 'local');
-        if (remoteTile) callSpotlightId = remoteTile.dataset.tileId;
-      }
-    }
-    syncFxUi();
-    toast(callPrimaryLocal ? t('主视角已切换为：我方', 'Primary view: Me') : t('主视角已切换为：对方', 'Primary view: Peer'));
-    if (callFloating && !callFloatClean) scheduleCallFloatAutoHide(4000);
-  };
   if (btnCallUnfloat) btnCallUnfloat.onclick = () => setCallFloating(false);
   if (btnCallFloatHangup) btnCallFloatHangup.onclick = () => client.stopVoice('user');
   if (btnCallLayoutMode) {
@@ -1046,6 +1084,7 @@
         e.stopPropagation();
         callSwapped = !callSwapped;
         callPrimaryLocal = callSwapped;
+        floatBox.customAspect = false;
         callPipPos = null;
         syncFxUi();
         if (callFloating && !callFloatClean) scheduleCallFloatAutoHide(4000);
@@ -1108,10 +1147,12 @@
         if (callLayout === 'pip') {
           callSwapped = !callSwapped;
           callPrimaryLocal = callSwapped;
+          floatBox.customAspect = false;
           callPipPos = null;
           syncFxUi();
         } else {
           callPrimaryLocal = (role === 'local');
+          floatBox.customAspect = false;
           syncFxUi();
           toast(callPrimaryLocal ? t('主视角已切换为：我方', 'Primary view: Me') : t('主视角已切换为：对方', 'Primary view: Peer'));
         }
@@ -1195,6 +1236,7 @@
     let cfDrag = null;
     callWrapEl.addEventListener('pointerdown', (e) => {
       if (!callFloating || !callFloatClean) return;
+      if (e.target.closest('.call-resize-handle')) return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       e.stopPropagation();
       const r = callStageEl.getBoundingClientRect();
@@ -1237,72 +1279,141 @@
       }
     }, { passive: true });
 
-    // Free corner resize handles (nw / ne / sw / se)
+    // Bulletproof 4-corner resize handles (window-level listeners work in BOTH clean & revealed modes)
     callStageEl.querySelectorAll('.call-resize-handle').forEach((handle) => {
-      let rs = null;
       handle.addEventListener('pointerdown', (e) => {
         if (!callFloating) return;
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
         e.stopPropagation();
         e.preventDefault();
         callFloatResizing = true;
         clearTimeout(callFloatTimer);
         callFloatTimer = 0;
         const r = callStageEl.getBoundingClientRect();
-        callStageEl.style.left = `${r.left}px`;
-        callStageEl.style.top = `${r.top}px`;
+        const wr = callWrapEl.getBoundingClientRect();
+        const chromeH = callFloatClean ? 0 : Math.max(0, r.height - wr.height);
+        callStageEl.style.left = `${Math.round(r.left)}px`;
+        callStageEl.style.top = `${Math.round(r.top)}px`;
         callStageEl.style.right = 'auto';
         callStageEl.style.bottom = 'auto';
-        rs = {
+        const rs = {
           pid: e.pointerId,
           dir: handle.dataset.dir || 'se',
           sx: e.clientX, sy: e.clientY,
-          sl: r.left, st: r.top, sw: r.width, sh: r.height
+          sl: r.left, st: r.top, sw: r.width, sh: r.height,
+          chromeH
         };
-        try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+        const onMove = (ev) => {
+          if (ev.pointerId !== rs.pid) return;
+          ev.preventDefault();
+          const dx = ev.clientX - rs.sx;
+          const dy = ev.clientY - rs.sy;
+          const minW = 140;
+          const minH = callFloatClean ? 84 : 110 + rs.chromeH;
+          const maxW = Math.max(minW, window.innerWidth - 16);
+          const maxH = Math.max(minH, window.innerHeight - 16);
+          let left = rs.sl, top = rs.st, w = rs.sw, h = rs.sh;
+          if (rs.dir.includes('e')) w = Math.max(minW, Math.min(maxW, rs.sw + dx));
+          if (rs.dir.includes('s')) h = Math.max(minH, Math.min(maxH, rs.sh + dy));
+          if (rs.dir.includes('w')) {
+            const nw = Math.max(minW, Math.min(maxW, rs.sw - dx));
+            left = Math.max(8, rs.sl + (rs.sw - nw));
+            w = nw;
+          }
+          if (rs.dir.includes('n')) {
+            const nh = Math.max(minH, Math.min(maxH, rs.sh - dy));
+            top = Math.max(8, rs.st + (rs.sh - nh));
+            h = nh;
+          }
+          if (left + w > window.innerWidth - 8) left = Math.max(8, window.innerWidth - 8 - w);
+          if (top + h > window.innerHeight - 8) top = Math.max(8, window.innerHeight - 8 - h);
+          callStageEl.style.left = `${Math.round(left)}px`;
+          callStageEl.style.top = `${Math.round(top)}px`;
+          callStageEl.style.width = `${Math.round(w)}px`;
+          if (callFloatClean) {
+            callStageEl.style.height = `${Math.round(h)}px`;
+            callWrapEl.style.height = '';
+          } else {
+            callStageEl.style.height = 'auto';
+            callWrapEl.style.height = `${Math.max(84, Math.round(h - rs.chromeH))}px`;
+          }
+        };
+        const onUp = (ev) => {
+          if (ev.pointerId !== rs.pid) return;
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onUp);
+          callFloatResizing = false;
+          const cr = callStageEl.getBoundingClientRect();
+          const wwr = callWrapEl.getBoundingClientRect();
+          const saveW = Math.round(cr.width);
+          const saveH = Math.round(callFloatClean ? cr.height : wwr.height);
+          if (saveW >= 140 && saveH >= 84) {
+            floatBox = { w: saveW, h: saveH, customAspect: true };
+            lsWrite('kwikr_float_size', JSON.stringify(floatBox));
+          }
+          if (!callFloatClean) scheduleCallFloatAutoHide(3800);
+        };
+        window.addEventListener('pointermove', onMove, { passive: false });
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
       });
-      handle.addEventListener('pointermove', (e) => {
-        if (!rs || e.pointerId !== rs.pid) return;
-        e.preventDefault();
-        const dx = e.clientX - rs.sx;
-        const dy = e.clientY - rs.sy;
-        const minW = 160, minH = 110;
-        const maxW = Math.max(minW, window.innerWidth - 16);
-        const maxH = Math.max(minH, window.innerHeight - 16);
-        let left = rs.sl, top = rs.st, w = rs.sw, h = rs.sh;
-        if (rs.dir.includes('e')) w = Math.max(minW, Math.min(maxW, rs.sw + dx));
-        if (rs.dir.includes('s')) h = Math.max(minH, Math.min(maxH, rs.sh + dy));
-        if (rs.dir.includes('w')) {
-          const nw = Math.max(minW, Math.min(maxW, rs.sw - dx));
-          left = Math.max(8, rs.sl + (rs.sw - nw));
-          w = nw;
-        }
-        if (rs.dir.includes('n')) {
-          const nh = Math.max(minH, Math.min(maxH, rs.sh - dy));
-          top = Math.max(8, rs.st + (rs.sh - nh));
-          h = nh;
-        }
-        if (left + w > window.innerWidth - 8) left = Math.max(8, window.innerWidth - 8 - w);
-        if (top + h > window.innerHeight - 8) top = Math.max(8, window.innerHeight - 8 - h);
-        callStageEl.style.left = `${Math.round(left)}px`;
-        callStageEl.style.top = `${Math.round(top)}px`;
-        callStageEl.style.width = `${Math.round(w)}px`;
-        callStageEl.style.height = `${Math.round(h)}px`;
-      });
-      const endResize = (e) => {
-        if (!rs || (e && e.pointerId !== rs.pid)) return;
-        try { if (e && handle.hasPointerCapture?.(e.pointerId)) handle.releasePointerCapture(e.pointerId); } catch (_) {}
-        rs = null;
-        callFloatResizing = false;
-        const r = callStageEl.getBoundingClientRect();
-        if (r.width >= 160 && r.height >= 110) {
-          floatSize = { w: Math.round(r.width), h: Math.round(r.height) };
-          lsWrite('kwikr_float_size', JSON.stringify(floatSize));
-        }
-        scheduleCallFloatAutoHide(3800);
-      };
-      handle.addEventListener('pointerup', endResize);
-      handle.addEventListener('pointercancel', endResize);
     });
+
+    // Two-finger pinch-to-resize for mobile/tablet touchscreens
+    let pinch = null;
+    callStageEl.addEventListener('touchstart', (e) => {
+      if (!callFloating || e.touches.length !== 2) return;
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const r = callStageEl.getBoundingClientRect();
+      const wr = callWrapEl.getBoundingClientRect();
+      pinch = {
+        d0: Math.max(10, Math.hypot(dx, dy)),
+        w0: r.width,
+        h0: callFloatClean ? r.height : wr.height,
+        cx: r.left + r.width / 2,
+        cy: r.top + r.height / 2
+      };
+      callFloatResizing = true;
+      clearTimeout(callFloatTimer);
+      callFloatTimer = 0;
+    }, { passive: true });
+    callStageEl.addEventListener('touchmove', (e) => {
+      if (!pinch || !callFloating || e.touches.length !== 2) return;
+      e.preventDefault();
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const ratio = Math.hypot(dx, dy) / pinch.d0;
+      const maxW = Math.max(140, window.innerWidth - 16);
+      const maxH = Math.max(84, window.innerHeight - 16);
+      const nw = Math.max(140, Math.min(maxW, Math.round(pinch.w0 * ratio)));
+      const nh = Math.max(84, Math.min(maxH, Math.round(pinch.h0 * ratio)));
+      callStageEl.style.width = `${nw}px`;
+      if (callFloatClean) {
+        callStageEl.style.height = `${nh}px`;
+        callWrapEl.style.height = '';
+      } else {
+        callStageEl.style.height = 'auto';
+        callWrapEl.style.height = `${Math.min(nh, Math.max(120, maxH - 150))}px`;
+      }
+      callStageEl.style.right = 'auto';
+      callStageEl.style.bottom = 'auto';
+      callStageEl.style.left = `${Math.round(Math.max(8, Math.min(window.innerWidth - nw - 8, pinch.cx - nw / 2)))}px`;
+      callStageEl.style.top = `${Math.round(Math.max(8, Math.min(window.innerHeight - nh - 8, pinch.cy - nh / 2)))}px`;
+    }, { passive: false });
+    const endPinch = () => {
+      if (!pinch) return;
+      pinch = null;
+      callFloatResizing = false;
+      const cr = callStageEl.getBoundingClientRect();
+      const wr = callWrapEl.getBoundingClientRect();
+      floatBox = { w: Math.round(cr.width), h: Math.round(callFloatClean ? cr.height : wr.height), customAspect: true };
+      lsWrite('kwikr_float_size', JSON.stringify(floatBox));
+      if (!callFloatClean) scheduleCallFloatAutoHide(3800);
+    };
+    callStageEl.addEventListener('touchend', endPinch);
+    callStageEl.addEventListener('touchcancel', endPinch);
   }
 
   const cleanupAvProcs = () => {
@@ -1959,6 +2070,7 @@
       wrap.classList.remove('mode-webrtc');
       wrap.classList.add('mode-relay');
       if (empty) empty.style.display = 'none';
+      if (callFloating && !floatBox.customAspect) layoutFloatingWindow();
     } catch (_) {}
     finally {
       if (bmp && typeof bmp.close === 'function') { try { bmp.close(); } catch (_) {} }
@@ -2004,7 +2116,10 @@
     $('modal-call-invite-more')?.classList.remove('open');
     callPanelMode = 'auto';
     callSwapped = false;
+    callPrimaryLocal = false;
     callFloating = false;
+    callFloatClean = false;
+    clearTimeout(callFloatTimer); callFloatTimer = 0;
     callTileOrder = [];
     callSpotlightId = '';
     groupRemoteStreams.clear();
@@ -2369,8 +2484,13 @@
       return;
     }
     const d = pipWin.document;
-    d.head.innerHTML = '<title>Kwikr Laser HUD</title><style>body{margin:0;background:#090D14;overflow:hidden;font-family:system-ui,sans-serif;}#wrap{position:relative;width:100vw;height:100vh;}video{width:100%;height:100%;object-fit:contain;display:block;}canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;}#bar{position:absolute;left:8px;right:8px;bottom:8px;display:flex;justify-content:space-between;align-items:center;pointer-events:auto;}button{border:1px solid rgba(255,255,255,.25);background:rgba(15,23,42,.82);color:#F8FAFC;border-radius:8px;padding:4px 10px;font-size:11.5px;font-weight:600;cursor:pointer;}span{font-size:11px;color:#E2E8F0;background:rgba(15,23,42,.72);padding:3px 8px;border-radius:999px;}</style>';
-    d.body.innerHTML = '<div id="wrap"><video id="pv" playsinline autoplay muted></video><canvas id="pl"></canvas><div id="bar"><span>Kwikr Laser HUD</span><button id="pstop">停止共享</button></div></div>';
+    const vTrack = share.stream.getVideoTracks ? share.stream.getVideoTracks()[0] : null;
+    const dispSurface = vTrack && typeof vTrack.getSettings === 'function' ? (vTrack.getSettings().displaySurface || '') : '';
+    const visTip = (dispSurface === 'window' || dispSurface === 'browser')
+      ? t('✓ 仅本机可见', '✓ Local only')
+      : t('整屏共享建议拖至副屏或用桌面激光', 'Full screen: drag to 2nd screen or use OS Laser');
+    d.head.innerHTML = '<title>Kwikr Laser HUD</title><style>body{margin:0;background:#090D14;overflow:hidden;font-family:system-ui,sans-serif;}#wrap{position:relative;width:100vw;height:100vh;}video{width:100%;height:100%;object-fit:contain;display:block;}canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;}#bar{position:absolute;left:8px;right:8px;bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:6px;pointer-events:auto;}button{border:1px solid rgba(255,255,255,.25);background:rgba(15,23,42,.82);color:#F8FAFC;border-radius:8px;padding:4px 10px;font-size:11.5px;font-weight:600;cursor:pointer;white-space:nowrap;}span{font-size:10.5px;color:#E2E8F0;background:rgba(15,23,42,.72);padding:3px 8px;border-radius:999px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}</style>';
+    d.body.innerHTML = `<div id="wrap"><video id="pv" playsinline autoplay muted></video><canvas id="pl"></canvas><div id="bar"><span>${visTip}</span><button id="pstop">${t('停止共享', 'Stop')}</button></div></div>`;
     const pv = d.getElementById('pv');
     pv.srcObject = share.stream;
     pv.play().catch(() => {});

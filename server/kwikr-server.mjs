@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
 const ENVELOPE_MAGIC = 0x12;
-const STALE_PEER_MS = 90000;
+const STALE_PEER_MS = 120000;
 
 function normalizeLanIp(raw) {
   const ip = String(raw || '').trim().toLowerCase();
@@ -111,10 +111,17 @@ function attachWsDecoder(socket, onMessage, onClose) {
     if (closed || socket.destroyed) return;
     try { socket.write(encodeWsFrame(0x2, Buffer.isBuffer(bin) ? bin : Buffer.from(bin))); } catch (_) { close(); }
   };
-  const close = () => {
+  const close = (code, reason = '') => {
     if (closed) return;
     closed = true;
-    try { socket.write(encodeWsFrame(0x8, Buffer.alloc(0))); } catch (_) {}
+    let closePayload = Buffer.alloc(0);
+    if (typeof code === 'number' && code >= 1000) {
+      const rBuf = Buffer.from(String(reason || ''), 'utf8');
+      closePayload = Buffer.allocUnsafe(2 + rBuf.length);
+      closePayload.writeUInt16BE(code, 0);
+      if (rBuf.length) rBuf.copy(closePayload, 2);
+    }
+    try { socket.write(encodeWsFrame(0x8, closePayload)); } catch (_) {}
     try { socket.end(); } catch (_) {}
     onClose();
   };
@@ -222,7 +229,7 @@ const server = http.createServer((req, res) => {
       ok: true,
       protocol: 'KTP/1',
       edge: false,
-      version: '4.1.0',
+      version: '4.2.0',
       capabilities: { tcp: true, proxy: true, lanTcp: true }
     }));
     return;
@@ -490,11 +497,19 @@ server.on('upgrade', (req, socket) => {
         peer.lastSeen = now;
 
         const peers = [];
+        let replacedId = '';
         for (const other of Array.from(room.values())) {
           if (other.id === peerId || !other.ready) continue;
           const sameInstance = !!(peer.deviceId && other.deviceId && other.deviceId === peer.deviceId);
           const isStale = now - (other.lastSeen || 0) > STALE_PEER_MS;
-          if (sameInstance || isStale) {
+          if (sameInstance) {
+            replacedId = other.id;
+            other.ready = false;
+            room.delete(other.id);
+            try { other.ws.close(4009, 'replaced'); } catch (_) {}
+            continue;
+          }
+          if (isStale) {
             other.ready = false;
             room.delete(other.id);
             broadcast(room, other.id, { type: 'peer-leave', id: other.id });
@@ -511,7 +526,9 @@ server.on('upgrade', (req, socket) => {
           roomHint,
           peers
         }));
-        broadcast(room, peerId, { type: 'peer-join', peer: publicPeer(peer) });
+        const joinMsg = { type: 'peer-join', peer: publicPeer(peer) };
+        if (replacedId) joinMsg.replacedId = replacedId;
+        broadcast(room, peerId, joinMsg);
         return;
       }
 

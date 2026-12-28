@@ -39,7 +39,10 @@
   const VOICE_P2P_TIMEOUT_MS = 1500;
   const MEDIA_RELAY_INTERVAL_MS = 100;
   const MEDIA_MAX_WIDTH = 1440;
-  const HEARTBEAT_MS = 10000;
+  const HEARTBEAT_MS = 20000;
+  const HB_PONG_TIMEOUT_MS = 12000;
+  const PEER_LEAVE_GRACE_MS = 3500;
+  const IDLE_DC_CLOSE_MS = 90000;
   const SESSION_GRACE_MS = 25000;
   const ICE_DISCONNECT_GRACE_MS = 4000;
   const ICE_RESTART_BACKOFFS = [2500, 7000, 16000];
@@ -438,6 +441,7 @@
       }, opts || {});
 
       this._pongTimer = null;
+      this._hbPongTimer = null;
       this._pongRetried = false;
       this._connectSeq = 0;
       this._lastRxAt = 0;
@@ -677,18 +681,26 @@
         clearBgInterval(this.pingTimer);
         this.pingTimer = createBgInterval(() => {
           if (ws.readyState !== WebSocket.OPEN) return;
-          // Actively detect silent proxy/TUN half-open drops (generous window to avoid jitter churn)
-          if (this._lastRxAt && Date.now() - this._lastRxAt > 38000) {
-            try { ws.close(); } catch (_) {}
-            return;
+          // Sleep-safe ping -> pong deadline heartbeat (no wall-clock drift kill after mobile sleep!)
+          try { ws.send(JSON.stringify({ type: 'ping', t: performance.now() })); } catch (_) { return; }
+          if (!this._hbPongTimer) {
+            this._hbPongTimer = setTimeout(() => {
+              this._hbPongTimer = null;
+              if (this.ws === ws) {
+                try { ws.close(); } catch (_) {}
+              }
+            }, HB_PONG_TIMEOUT_MS);
           }
-          try { ws.send(JSON.stringify({ type: 'ping', t: performance.now() })); } catch (_) {}
         }, HEARTBEAT_MS);
       });
 
       ws.addEventListener('message', async (e) => {
         if (this.ws !== ws) return;
         this._lastRxAt = Date.now();
+        if (this._hbPongTimer) {
+          clearTimeout(this._hbPongTimer);
+          this._hbPongTimer = null;
+        }
         if (e.data instanceof ArrayBuffer) {
           const env = unwrapRelayEnvelope(e.data);
           if (env) this._handleBinaryFrame(env.fromId, env.inner, 'relay');
@@ -733,9 +745,11 @@
     _cleanupSocket(preserveSessions = false) {
       clearTimeout(this.reconnectTimer);
       clearTimeout(this._pongTimer);
+      clearTimeout(this._hbPongTimer);
       clearBgInterval(this.pingTimer);
       this.pingTimer = null;
       this._pongTimer = null;
+      this._hbPongTimer = null;
       this._pongRetried = false;
       if (this.ws) {
         try { this.ws.close(); } catch (_) {}
@@ -864,10 +878,48 @@
           this._teardownP2P(peer);
           peer.route = 'relay';
           this._emit('peer-update', this._peerPublic(peer));
-        } else if (peer.route !== 'p2p' && (!peer.pc || peer.iceState === 'failed')) {
-          this._startP2P(peer);
+        } else {
+          const hasActiveTx = this._peerHasActiveTx(peer.id);
+          if (hasActiveTx && peer.route !== 'p2p' && (!peer.pc || peer.iceState === 'failed')) {
+            this._startP2P(peer);
+          } else if (!hasActiveTx && peer.route !== 'p2p' && !peer.pc) {
+            peer.route = 'ready';
+            this._emit('peer-update', this._peerPublic(peer));
+          }
         }
       }
+    }
+
+    _peerHasActiveTx(peerId) {
+      for (const tx of this.outgoing.values()) {
+        if (tx.peerId === peerId && !tx.cancelled) return true;
+      }
+      for (const tx of this.incoming.values()) {
+        if (tx.peerId === peerId && !tx.cancelled) return true;
+      }
+      return false;
+    }
+
+    _ensureDataP2P(peer) {
+      if (!peer || this.opts.transportMode === 'relay' || !this.diag.p2pSupported) return;
+      if (peer.pc || (peer.p2pCooldownUntil && Date.now() < peer.p2pCooldownUntil)) return;
+      clearTimeout(peer.idleP2PTimer);
+      peer.idleP2PTimer = null;
+      this._startP2P(peer);
+    }
+
+    _scheduleIdleP2PClose(peer) {
+      if (!peer || !peer.pc) return;
+      clearTimeout(peer.idleP2PTimer);
+      peer.idleP2PTimer = setTimeout(() => {
+        peer.idleP2PTimer = null;
+        if (this.peers.get(peer.id) !== peer || this._peerHasActiveTx(peer.id)) return;
+        this._teardownP2P(peer);
+        peer.route = this.opts.transportMode === 'relay' ? 'relay' : 'ready';
+        peer.iceState = 'idle';
+        this._refreshDiagIceProbe();
+        this._emit('peer-update', this._peerPublic(peer));
+      }, IDLE_DC_CLOSE_MS);
     }
 
     updateName(name) {
@@ -963,21 +1015,53 @@
       }, delay);
     }
 
-    async _registerPeer(raw) {
+    async _registerPeer(raw, replacedId = '') {
       if (!raw || !raw.id || raw.id === this.selfId) return;
       if (raw.deviceId && this.opts.deviceId && raw.deviceId === this.opts.deviceId) return;
-      // Deduplicate any stale socket belonging to the same deviceId (even after rename)
-      if (raw.deviceId) {
-        for (const [oldId, oldPeer] of Array.from(this.peers.entries())) {
-          if (oldId !== raw.id && oldPeer.deviceId === raw.deviceId) {
+      // Seamless in-place migration when same device reconnects (ZERO vanish/reappear flicker!)
+      let migratedFromId = '';
+      let migratedPeer = null;
+      for (const [oldId, oldPeer] of Array.from(this.peers.entries())) {
+        if (oldId === raw.id) continue;
+        const matchReplaced = !!(replacedId && oldId === replacedId);
+        const matchDevice = !!(raw.deviceId && oldPeer.deviceId && oldPeer.deviceId === raw.deviceId);
+        if (matchReplaced || matchDevice) {
+          clearTimeout(oldPeer.leaveGraceTimer);
+          oldPeer.leaveGraceTimer = null;
+          clearTimeout(oldPeer.idleP2PTimer);
+          oldPeer.idleP2PTimer = null;
+          this._teardownP2P(oldPeer);
+          this.peers.delete(oldId);
+          if (!migratedPeer) {
+            migratedFromId = oldId;
+            migratedPeer = oldPeer;
+          } else {
             this._teardownPeer(oldPeer, true);
-            this.peers.delete(oldId);
             this._emit('peer-leave', { id: oldId });
           }
         }
       }
+      if (migratedPeer) {
+        migratedPeer.id = raw.id;
+        migratedPeer.deviceId = raw.deviceId || migratedPeer.deviceId;
+        migratedPeer.name = raw.name || migratedPeer.name;
+        migratedPeer.os = raw.os || migratedPeer.os;
+        migratedPeer.browser = raw.browser || migratedPeer.browser;
+        migratedPeer.pubKey = raw.pubKey || migratedPeer.pubKey;
+        migratedPeer.aesKey = null;
+        migratedPeer.route = this.opts.transportMode === 'relay' ? 'relay' : 'ready';
+        migratedPeer.iceState = 'idle';
+        this.peers.set(raw.id, migratedPeer);
+        await this._derivePeerKey(migratedPeer);
+        if (this.peers.get(raw.id) !== migratedPeer) return;
+        this._emit('peer-rebound', { oldId: migratedFromId, peer: this._peerPublic(migratedPeer) });
+        this._emit('peer-update', this._peerPublic(migratedPeer));
+        return;
+      }
       const existing = this.peers.get(raw.id);
       if (existing) {
+        clearTimeout(existing.leaveGraceTimer);
+        existing.leaveGraceTimer = null;
         existing.deviceId = raw.deviceId || existing.deviceId;
         existing.name = raw.name || existing.name;
         existing.os = raw.os || existing.os;
@@ -999,7 +1083,7 @@
         pubKey: raw.pubKey || null,
         aesKey: null,
         sas: null,
-        route: this.opts.transportMode === 'relay' ? 'relay' : 'probing',
+        route: this.opts.transportMode === 'relay' ? 'relay' : 'ready',
         iceState: 'idle',
         candidateType: 'none',
         pc: null,
@@ -1008,6 +1092,8 @@
         p2pDownTimer: null,
         p2pStartTimer: null,
         p2pRestartTimer: null,
+        idleP2PTimer: null,
+        leaveGraceTimer: null,
         p2pRestartAttempt: 0,
         p2pFlapTimes: [],
         p2pCooldownUntil: 0,
@@ -1034,10 +1120,7 @@
         }
         this._pendingStops = remain;
       }
-
-      if (this.opts.transportMode !== 'relay' && this.diag.p2pSupported) {
-        this._scheduleP2PStart(peer);
-      }
+      // PairDrop-style Lazy WebRTC: DataChannel PCs are created strictly on-demand inside sendFiles()!
     }
 
     async _derivePeerKey(peer) {
@@ -1129,6 +1212,8 @@
       peer.p2pStartTimer = null;
       clearTimeout(peer.p2pRestartTimer);
       peer.p2pRestartTimer = null;
+      clearTimeout(peer.idleP2PTimer);
+      peer.idleP2PTimer = null;
       peer.pendingIce = [];
       peer.makingOffer = false;
       peer.ignoreOffer = false;
@@ -1167,6 +1252,8 @@
     }
 
     _teardownPeer(peer, preserveSessions = false) {
+      clearTimeout(peer.leaveGraceTimer);
+      peer.leaveGraceTimer = null;
       this._teardownP2P(peer);
       this.peerDrives.delete(peer.id);
       if (this.roomPresenter && this.roomPresenter.peerId === peer.id && !preserveSessions) {
@@ -1275,6 +1362,7 @@
           } catch (_) {}
           this._emit('peer-update', this._peerPublic(peer));
           this._startP2PPing(peer);
+          if (!this._peerHasActiveTx(peer.id)) this._scheduleIdleP2PClose(peer);
         });
         dc.addEventListener('close', () => {
           if (peer.dc === dc) peer.dc = null;
@@ -1466,7 +1554,7 @@
         return;
       }
       if (msg.type === 'peer-join') {
-        await this._registerPeer(msg.peer);
+        await this._registerPeer(msg.peer, msg.replacedId || '');
         return;
       }
       if (msg.type === 'peer-update') {
@@ -1479,12 +1567,28 @@
       }
       if (msg.type === 'peer-leave') {
         const peer = this.peers.get(msg.id);
-        if (peer) {
+        if (!peer || peer.leaveGraceTimer) return;
+        // Immediately place any active call/share into reconnect grace while keeping the device card steady
+        if (this._hasActiveMediaSessions()) {
+          if (this.outgoingShare && ((this.outgoingShare.viewers && this.outgoingShare.viewers.has(peer.id)) || this.outgoingShare.peerId === peer.id)) {
+            this._scheduleSessionGrace('media-out', this.outgoingShare);
+          }
+          if (this.incomingShare && this.incomingShare.peerId === peer.id) {
+            this._scheduleSessionGrace('media-in', this.incomingShare);
+          }
+          if (this.voiceSession && this.voiceSession.participants && this.voiceSession.participants.has(peer.id)) {
+            this._scheduleCallPeerGrace(this.voiceSession, peer.id);
+          }
+        }
+        peer.leaveGraceTimer = setTimeout(() => {
+          peer.leaveGraceTimer = null;
+          const cur = this.peers.get(msg.id);
+          if (cur !== peer) return;
           this._teardownPeer(peer, this._hasActiveMediaSessions());
           this.peers.delete(msg.id);
           this._refreshDiagIceProbe();
           this._emit('peer-leave', { id: msg.id });
-        }
+        }, PEER_LEAVE_GRACE_MS);
         return;
       }
       if (msg.type === 'signal') {
@@ -1665,6 +1769,7 @@
           dropCode: extraMeta.dropCode || ''
         });
         this._sendSignal(peerId, 'ktp-offer', { txId, metaCipher });
+        this._ensureDataP2P(peer);
         this._emit('tx-update', this._txSummary(tx));
         txIds.push(txId);
       }
@@ -2376,6 +2481,7 @@
         tx.status = 'rejected';
         this._emit('tx-update', this._txSummary(tx));
         this.outgoing.delete(tx.txId);
+        this._scheduleIdleP2PClose(peer);
         return;
       }
 
@@ -2418,6 +2524,7 @@
         this._emit('tx-update', this._txSummary(tx));
         this._emit('tx-complete', this._txSummary(tx));
         this.outgoing.delete(tx.txId);
+        this._scheduleIdleP2PClose(peer);
         return;
       }
 
@@ -2438,6 +2545,7 @@
           this._emit('tx-update', this._txSummary(out));
           this.outgoing.delete(payload.txId);
         }
+        this._scheduleIdleP2PClose(peer);
         return;
       }
 
@@ -3126,10 +3234,22 @@
           if (typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
             throw new Error('getDisplayMedia is not supported on this browser');
           }
-          stream = await navigator.mediaDevices.getDisplayMedia({
+          const displayOpts = {
             video: { frameRate: { ideal: preset.idealFps, max: 60 } },
             audio
-          });
+          };
+          if (mode === 'assist') displayOpts.selfBrowserSurface = 'exclude';
+          try {
+            stream = await navigator.mediaDevices.getDisplayMedia(displayOpts);
+          } catch (dmErr) {
+            if (dmErr && dmErr.name === 'NotAllowedError') throw dmErr;
+            if (mode === 'assist') {
+              delete displayOpts.selfBrowserSurface;
+              stream = await navigator.mediaDevices.getDisplayMedia(displayOpts);
+            } else {
+              throw dmErr;
+            }
+          }
         } else {
           const camW = preset.maxWidth || 1920;
           const isPortrait = typeof window !== 'undefined' && window.innerHeight > window.innerWidth;
@@ -5813,7 +5933,6 @@
               .catch(() => {});
           } else if (kind === 0x02) {
             peer.p2pRttMs = Math.max(1, Math.round(performance.now() - ts));
-            this._emit('peer-update', this._peerPublic(peer));
           }
         }
         return;
@@ -5986,6 +6105,7 @@
       }
       tx.parts = [];
       this._emit('tx-update', this._txSummary(tx));
+      this._scheduleIdleP2PClose(peer);
     }
   }
 
