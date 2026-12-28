@@ -3943,7 +3943,7 @@
         updateViewerMeta(inc);
         $('modal-viewer').classList.add('open');
         if (window.kwikrWorkspace?.syncCallFloatBtn) window.kwikrWorkspace.syncCallFloatBtn();
-        if (client.voiceSession && window.kwikrWorkspace?.setCallFloating) {
+        if (client.voiceSession && window.kwikrWorkspace?.hasActiveCallVideo?.() && window.kwikrWorkspace?.setCallFloating) {
           window.kwikrWorkspace.setCallFloating(true);
         }
         if (window.kwikrWorkspace?.syncViewerOrientation) {

@@ -1426,8 +1426,16 @@
     syncFxUi();
   };
 
+  function hasActiveCallVideo(v = client.voiceSession) {
+    if (!v) return false;
+    if (v.videoEnabled || v.remoteVideoEnabled || v.anyRemoteVideo) return true;
+    const parts = Array.isArray(v.participants)
+      ? v.participants
+      : (v.participants instanceof Map ? Array.from(v.participants.values()) : []);
+    return parts.some((p) => p && p.remoteVideoEnabled);
+  }
   function autoFloatCallIfViewing() {
-    if ($('modal-viewer')?.classList.contains('open') && client.voiceSession) {
+    if ($('modal-viewer')?.classList.contains('open') && client.voiceSession && hasActiveCallVideo(client.voiceSession)) {
       setCallFloating(true);
     }
   }
@@ -1741,7 +1749,7 @@
         const isLocal = id === 'local';
         if (isLocal) tile.classList.add('mirror');
         tile.innerHTML = `
-          <video class="tile-vid" playsinline autoplay ${isLocal ? 'muted' : ''}></video>
+          <video class="tile-vid" playsinline autoplay muted></video>
           <canvas class="tile-cvs"></canvas>
           <div class="call-tile-empty"><strong class="tile-ename"></strong><span class="tile-esub" style="font-size:10.5px;color:#94A3B8;"></span></div>
           <div class="call-tile-bar">
@@ -1870,9 +1878,12 @@
           tile.classList.remove('has-video', 'has-canvas');
         }
       } else {
-        const rs = groupRemoteStreams.get(id);
+        const rs = groupRemoteStreams.get(id) || client.voiceSession?.participants?.get(id)?.remoteVideoStream;
         if (rs && vid && p?.remoteVideoEnabled) {
-          if (vid.srcObject !== rs) { vid.srcObject = rs; vid.play().catch(() => {}); }
+          vid.muted = true;
+          vid.playsInline = true;
+          if (vid.srcObject !== rs) vid.srcObject = rs;
+          if (vid.paused) vid.play().catch(() => {});
           tile.classList.add('has-video');
           tile.classList.remove('has-canvas');
         } else if (!p?.remoteVideoEnabled) {
@@ -1930,7 +1941,8 @@
     b.classList.add('active');
     const rttTxt = client.rttMs ? ` · ${client.rttMs}ms` : '';
     const count = v.participantCount || ((v.participants ? v.participants.length : 0) + 1);
-    const kind = (v.videoEnabled || v.remoteVideoEnabled)
+    const anyVideo = hasActiveCallVideo(v);
+    const kind = anyVideo
       ? (count >= 3 ? t(`多人视频通话 (${count}人) ·`, `Group Video (${count}) ·`) : t('视频通话中 ·', 'Video call ·'))
       : (count >= 3 ? t(`多人语音通话 (${count}人) ·`, `Group Voice (${count}) ·`) : t('通话中 ·', 'On call ·'));
     if (v.status === 'reconnecting') {
@@ -1981,6 +1993,18 @@
       if (!v.remoteVideoEnabled && count < 3) {
         wrap.classList.remove('mode-webrtc', 'mode-relay', 'swapped');
         if (emptyBox) emptyBox.style.display = v.videoEnabled ? 'none' : 'flex';
+      } else if (v.remoteVideoEnabled && count < 3) {
+        const rs = groupRemoteStreams.get(v.peerId) || client.voiceSession?.participants?.get(v.peerId)?.remoteVideoStream;
+        const rv = $('call-remote-video');
+        if (rs && rv) {
+          rv.muted = true;
+          rv.playsInline = true;
+          if (rv.srcObject !== rs) rv.srcObject = rs;
+          if (rv.paused) rv.play().catch(() => {});
+          wrap.classList.remove('mode-relay');
+          wrap.classList.add('mode-webrtc');
+          if (emptyBox) emptyBox.style.display = 'none';
+        }
       }
     }
     const floatTitle = $('call-float-title');
@@ -1988,9 +2012,12 @@
     if (btnCallUnfloat) {
       btnCallUnfloat.textContent = $('modal-viewer')?.classList.contains('open') ? t('收起', 'Hide') : t('还原', 'Dock');
     }
-    const showStage = callPanelMode === 'collapsed'
+    const viewerOpenNow = !!$('modal-viewer')?.classList.contains('open');
+    const showStage = (viewerOpenNow && !callFloating && !anyVideo)
       ? false
-      : (callPanelMode === 'open' || !!(v.videoEnabled || v.remoteVideoEnabled || count >= 3));
+      : (callPanelMode === 'collapsed'
+        ? false
+        : (callPanelMode === 'open' || !!(anyVideo || count >= 3)));
     if (stage) stage.classList.toggle('open', !!showStage);
     if (btnVoicePanel) btnVoicePanel.textContent = showStage ? t('收起面板', 'Hide Video') : t('视频面板', 'Video Panel');
     syncCallFloatBtn();
@@ -3992,7 +4019,7 @@
     switchTab, openPeerDrive, openCloudProfile, openSftpDir, connectSsh, vncClient,
     startTermBroadcast, stopTermBroadcast, broadcastFilesToAll, renderAssistPeers, refreshLang,
     handlePresenterPointer, drawViewerLaser, drawViewerLaserBatch, startCallWithEffects,
-    focusCallPanel, setCallFloating, setCallFloatClean, syncCallFloatBtn, applyViewerTransform, resetViewerTransform,
+    focusCallPanel, setCallFloating, setCallFloatClean, hasActiveCallVideo, syncCallFloatBtn, applyViewerTransform, resetViewerTransform,
     syncViewerOrientation, computeAutoRotation, toggleViewerFullscreen, exitViewerFullscreen,
     warmRelayPip, pushRelayPipFrame, exitViewerPipIfActive,
     getViewerRotation: () => viewerRotation

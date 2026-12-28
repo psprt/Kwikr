@@ -35,7 +35,7 @@
   const TX_BATCH = 6;
   const RX_PARALLEL_MAX = 6;
   const P2P_TIMEOUT_MS = 4000;
-  const MEDIA_P2P_TIMEOUT_MS = 1800;
+  const MEDIA_P2P_TIMEOUT_MS = 3200;
   const VOICE_P2P_TIMEOUT_MS = 1500;
   const MEDIA_RELAY_INTERVAL_MS = 100;
   const MEDIA_MAX_WIDTH = 1440;
@@ -44,7 +44,7 @@
   const PEER_LEAVE_GRACE_MS = 3500;
   const IDLE_DC_CLOSE_MS = 90000;
   const SESSION_GRACE_MS = 25000;
-  const ICE_DISCONNECT_GRACE_MS = 4000;
+  const ICE_DISCONNECT_GRACE_MS = 5500;
   const ICE_RESTART_BACKOFFS = [2500, 7000, 16000];
   const AUDIO_SAMPLE_RATE = 16000;
   const AUDIO_FRAME_SAMPLES = 640; // 40ms @ 16kHz mono
@@ -114,6 +114,24 @@
 
   const enc = new TextEncoder();
   const dec = new TextDecoder();
+
+  let _webpEncodeSupported = null;
+  function canEncodeWebp() {
+    if (_webpEncodeSupported !== null) return _webpEncodeSupported;
+    try {
+      if (typeof document === 'undefined' || !document.createElement) {
+        _webpEncodeSupported = false;
+        return false;
+      }
+      const c = document.createElement('canvas');
+      c.width = 2;
+      c.height = 2;
+      _webpEncodeSupported = typeof c.toDataURL === 'function' && c.toDataURL('image/webp').startsWith('data:image/webp');
+    } catch (_) {
+      _webpEncodeSupported = false;
+    }
+    return _webpEncodeSupported;
+  }
 
   /* Pure-JS Streaming SHA-256 (FIPS 180-4) */
   const K256 = new Uint32Array([
@@ -2198,6 +2216,7 @@
           cp.status = 'connecting';
           this._syncVoicePrimary(v);
           this._broadcastCallAnnounce(v, true);
+          this._sendVoiceAvState(v, peer.id);
           this._emit('voice-peer-joined', { sessionId: v.sessionId, peerId: peer.id, peerName: peer.name });
           this._emit('voice-state', this._voiceSummary());
           if (this.selfId && this.selfId < peer.id) {
@@ -2290,7 +2309,7 @@
         }
         const cp = this._findCallParticipant(v, peer);
         if (!cp) {
-          this._sendThrottledNack(peer.id, 'ktp-voice-stop', payload?.sessionId);
+          // Do NOT NACK with ktp-voice-stop when sessionId matches — ktp-call-join may still be decrypting!
           return;
         }
         clearTimeout(cp._acceptRetryTimer); cp._acceptRetryTimer = null;
@@ -2323,12 +2342,34 @@
           }
           const cp = this._findCallParticipant(v, peer);
           if (!cp) {
-            this._sendThrottledNack(peer.id, 'ktp-voice-stop', st.sessionId);
+            // Do NOT NACK with ktp-voice-stop when sessionId matches — ktp-call-join may still be decrypting!
             return;
           }
           if (typeof st.muted === 'boolean') cp.remoteMuted = st.muted;
           if (typeof st.videoEnabled === 'boolean') cp.remoteVideoEnabled = st.videoEnabled;
           if (typeof st.allowRemoteControl === 'boolean') cp.remoteAllowControl = st.allowRemoteControl;
+          // Self-healing full mesh: auto-connect to any active call member missing from our participant map
+          if (Array.isArray(st.memberIds) && v.status !== 'invited') {
+            for (const mid of st.memberIds) {
+              if (!mid || mid === this.selfId || v.participants.has(mid)) continue;
+              if (v._leftIds && v._leftIds.has(mid) && Date.now() < v._leftIds.get(mid)) continue;
+              const mPeer = this.peers.get(mid);
+              if (!mPeer || !mPeer.aesKey) continue;
+              const mcp = this._ensureCallParticipant(v, mPeer, 'out');
+              mcp.status = 'connecting';
+              const jCipher = await encryptJson(mPeer.aesKey, {
+                sessionId: v.sessionId,
+                video: !!v.videoEnabled,
+                allowRemoteControl: !!v.allowRemoteControl
+              });
+              this._sendSignal(mPeer.id, 'ktp-call-join', { cipher: jCipher });
+              if (this.selfId && this.selfId < mPeer.id) {
+                this._beginCallPeerLeg(mPeer, v, mcp);
+              } else {
+                this._scheduleCallMeshRetry(v, mcp, mPeer.id, true);
+              }
+            }
+          }
           this._syncVoicePrimary(v);
           this._emit('voice-state', this._voiceSummary());
         } catch (_) {}
@@ -2367,7 +2408,7 @@
         }
         const cp = this._findCallParticipant(v, peer);
         if (!cp) {
-          this._sendThrottledNack(peer.id, 'ktp-voice-stop', payload?.sessionId);
+          // Session matches; participant join may still be in flight
           return;
         }
         cp.peerId = peer.id;
@@ -2746,6 +2787,19 @@
         clearTimeout(inc._acceptRetryTimer); inc._acceptRetryTimer = null;
         clearTimeout(inc._acceptFallbackTimer); inc._acceptFallbackTimer = null;
         if (payload.route === 'relay' || payload.route === 'webrtc') {
+          // Never let a delayed relay fallback signal clobber an already-connected WebRTC viewer!
+          if (
+            payload.route === 'relay' &&
+            inc.mediaPc &&
+            inc.stream &&
+            (inc.mediaPc.iceConnectionState === 'connected' || inc.mediaPc.iceConnectionState === 'completed' || inc.mediaPc.connectionState === 'connected')
+          ) {
+            inc.route = 'webrtc';
+            inc.status = 'live';
+            inc.stalled = false;
+            this._emit('media-in-state', this._mediaInSummary());
+            return;
+          }
           const prevRoute = inc.route;
           inc.route = payload.route;
           inc.status = 'live';
@@ -3386,11 +3440,12 @@
       const scaleDown = (preset.maxWidth > 0 && nativeW > preset.maxWidth)
         ? Math.max(1, nativeW / preset.maxWidth)
         : 1;
+      const callConcurrentFactor = this.voiceSession ? 0.65 : 1.0;
       for (const item of pcList) {
         if (typeof item.pc.getSenders !== 'function') continue;
         const sender = item.pc.getSenders().find((sd) => sd.track && sd.track.kind === 'video');
         if (!sender || typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') continue;
-        const effBitrate = Math.max(350000, Math.round(preset.maxBitrate * item.factor));
+        const effBitrate = Math.max(350000, Math.round(preset.maxBitrate * item.factor * callConcurrentFactor));
         try {
           const p = sender.getParameters();
           p.degradationPreference = share.source === 'screen' ? 'maintain-resolution' : 'balanced';
@@ -3906,6 +3961,7 @@
       mediaPc.addEventListener('connectionstatechange', handleMediaConnChange);
 
       if (!fastRelay) {
+        const timeoutMs = this.opts.transportMode === 'p2p' ? 5500 : MEDIA_P2P_TIMEOUT_MS;
         vc.fallbackTimer = setTimeout(() => {
           vc.fallbackTimer = null;
           if (share.stopped || vc.route === 'webrtc') return;
@@ -3916,8 +3972,11 @@
           this._sendSignal(peer.id, 'ktp-media-mode', { sessionId: share.sessionId, route: 'relay' });
           this._startMediaRelayPump(activePeer, share);
           if (share.audio) this._startScreenAudioRelay(activePeer, share);
+          if (vc.mediaPc && vc.mediaPc.iceConnectionState !== 'connected' && vc.mediaPc.iceConnectionState !== 'completed') {
+            this._scheduleMediaIceRestart(activePeer, share, false, vc);
+          }
           this._emit('media-out-state', this._mediaOutSummary());
-        }, MEDIA_P2P_TIMEOUT_MS);
+        }, timeoutMs);
       }
 
       try {
@@ -4201,7 +4260,8 @@
 
       const preset = SHARE_PRESETS[share.qualityKey] || SHARE_PRESETS.smooth;
       const baseInterval = preset.relayInterval || MEDIA_RELAY_INTERVAL_MS;
-      share.relayTimer = createBgInterval(async () => {
+      const useWebp = canEncodeWebp();
+      const pumpTick = async () => {
         if (share.stopped || !share.relayActive || share.relayBusy) return;
         const activePeer = this.peers.get(share.peerId);
         if (!activePeer || !activePeer.aesKey) return;
@@ -4209,15 +4269,16 @@
 
         const buf = this.ws.bufferedAmount || 0;
         const now = Date.now();
+        const isBootstrap = (share.seq || 0) < 2;
         // Voice-over-video QoS backoff (stricter when a call is running concurrently)
         const concurrent = !!this.voiceSession;
         const dropBuf = concurrent ? 140 * 1024 : 384 * 1024;
         const softBuf = concurrent ? 96 * 1024 : 220 * 1024;
-        if (buf > dropBuf) return;
+        if (!isBootstrap && buf > dropBuf) return;
         const rtt = this.rttMs || 0;
         const effBase = concurrent ? Math.max(160, baseInterval) : baseInterval;
         const effInterval = buf > softBuf || rtt > 260 ? effBase * 2 : effBase;
-        if (now - share.lastSentAt < effInterval - 12 && !share._forceKeyframe) return;
+        if (!isBootstrap && now - share.lastSentAt < effInterval - 12 && !share._forceKeyframe) return;
 
         const vw = video.videoWidth;
         const vh = video.videoHeight;
@@ -4229,7 +4290,7 @@
         share.relayBusy = true;
         try {
           // Fast 64-pixel static-frame deduplication (sends periodic keyframe every 1500ms)
-          let changed = !!share._forceKeyframe;
+          let changed = isBootstrap || !!share._forceKeyframe;
           if (!changed && sigCtx) {
             sigCtx.drawImage(video, 0, 0, 8, 8);
             const data = sigCtx.getImageData(0, 0, 8, 8).data;
@@ -4251,7 +4312,7 @@
           share._forceKeyframe = false;
 
           const capW = concurrent ? Math.min(960, preset.relayMaxWidth || 960) : (preset.relayMaxWidth || MEDIA_MAX_WIDTH);
-          const maxW = buf > softBuf ? Math.min(854, capW) : capW;
+          const maxW = isBootstrap ? Math.min(854, capW) : (buf > softBuf ? Math.min(854, capW) : capW);
           const scale = vw > maxW ? maxW / vw : 1;
           const tw = Math.max(2, Math.round(vw * scale));
           const th = Math.max(2, Math.round(vh * scale));
@@ -4261,14 +4322,23 @@
           }
           ctx.drawImage(video, 0, 0, tw, th);
 
-          const dynQ = (buf > 220 * 1024 || rtt > 260)
-            ? Math.max(0.46, (preset.quality || 0.72) - 0.18)
-            : (buf > softBuf ? Math.max(0.54, (preset.quality || 0.72) - 0.08) : (preset.quality || 0.72));
-          let blob = await canvasToBlob('image/webp', dynQ);
-          let isWebp = !!(blob && blob.type === 'image/webp');
-          if (!blob || !blob.size) {
-            blob = await canvasToBlob('image/jpeg', Math.min(0.85, dynQ + 0.04));
+          let blob = null;
+          let isWebp = false;
+          if (isBootstrap) {
+            blob = await canvasToBlob('image/jpeg', 0.56);
             isWebp = false;
+          } else {
+            const dynQ = (buf > 220 * 1024 || rtt > 260)
+              ? Math.max(0.46, (preset.quality || 0.72) - 0.18)
+              : (buf > softBuf ? Math.max(0.54, (preset.quality || 0.72) - 0.08) : (preset.quality || 0.72));
+            if (useWebp) {
+              blob = await canvasToBlob('image/webp', dynQ);
+              isWebp = !!(blob && blob.type === 'image/webp');
+            }
+            if (!blob || !blob.size) {
+              blob = await canvasToBlob('image/jpeg', Math.min(0.85, dynQ + 0.04));
+              isWebp = false;
+            }
           }
           if (!blob || !blob.size || share.stopped || !share.relayActive) return;
 
@@ -4299,7 +4369,13 @@
         } finally {
           share.relayBusy = false;
         }
-      }, baseInterval);
+      };
+      if (video.readyState >= 2) pumpTick();
+      if (typeof video.addEventListener === 'function') {
+        video.addEventListener('loadeddata', () => { pumpTick(); }, { once: true });
+        video.addEventListener('playing', () => { pumpTick(); }, { once: true });
+      }
+      share.relayTimer = createBgInterval(pumpTick, baseInterval);
     }
 
     /* KTP/1 Virtual Shared Folder (LAN Drive) + Controlled Write */
@@ -4752,6 +4828,7 @@
         v.remoteAllowControl = !!first.remoteAllowControl;
         const anyWebrtc = Array.from(v.participants.values()).some((cp) => cp.route === 'webrtc');
         const anyRelay = Array.from(v.participants.values()).some((cp) => cp.route === 'relay');
+        v.anyRemoteVideo = Array.from(v.participants.values()).some((cp) => !!cp.remoteVideoEnabled);
         v.route = anyWebrtc ? 'webrtc' : (anyRelay ? 'relay' : 'probing');
         const anyLive = Array.from(v.participants.values()).some((cp) => cp.status === 'live');
         if (anyLive && v.status !== 'reconnecting') v.status = 'live';
@@ -4789,6 +4866,7 @@
         muted: !!v.muted,
         videoEnabled: !!v.videoEnabled,
         remoteVideoEnabled: !!v.remoteVideoEnabled,
+        anyRemoteVideo: !!v.anyRemoteVideo,
         remoteMuted: !!v.remoteMuted,
         remoteAllowControl: !!v.remoteAllowControl,
         allowRemoteControl: !!v.allowRemoteControl,
@@ -4829,6 +4907,7 @@
 
     async _sendVoiceAvState(v, targetPeerId = null) {
       if (!v || this.voiceSession !== v) return;
+      const memberIds = [this.selfId, ...(v.participants ? Array.from(v.participants.keys()) : [])].filter(Boolean);
       const ids = targetPeerId
         ? [targetPeerId]
         : (v.participants ? Array.from(v.participants.keys()) : [v.peerId]);
@@ -4840,7 +4919,8 @@
             sessionId: v.sessionId,
             muted: !!v.muted,
             videoEnabled: !!v.videoEnabled,
-            allowRemoteControl: !!v.allowRemoteControl
+            allowRemoteControl: !!v.allowRemoteControl,
+            memberIds
           });
           this._sendSignal(peer.id, 'ktp-voice-av-state', { cipher });
         } catch (_) {}
@@ -4934,6 +5014,8 @@
         this._sendSignal(peer.id, 'ktp-call-join', { cipher });
         if (this.selfId && this.selfId < peer.id) {
           await this._beginCallPeerLeg(peer, v, cp);
+        } else {
+          this._scheduleCallMeshRetry(v, cp, peer.id, true);
         }
       }
       this._syncVoicePrimary(v);
@@ -5101,6 +5183,8 @@
         this._sendSignal(mPeer.id, 'ktp-call-join', { cipher });
         if (this.selfId && this.selfId < mPeer.id) {
           await this._beginCallPeerLeg(mPeer, v, mcp);
+        } else {
+          this._scheduleCallMeshRetry(v, mcp, mPeer.id, true);
         }
       }
       this._syncVoicePrimary(v);
@@ -5153,22 +5237,36 @@
       const totalCount = v.participants.size + 1;
       for (const cp of v.participants.values()) {
         if (cp.voicePc) {
-          if (cp.videoSender) {
-            try { await cp.videoSender.replaceTrack(nextTrack); } catch (_) {}
+          let sender = cp.videoSender;
+          let matchedTransceiver = null;
+          if (!sender && typeof cp.voicePc.getTransceivers === 'function') {
+            matchedTransceiver = cp.voicePc.getTransceivers().find((tr) =>
+              (tr.receiver && tr.receiver.track && tr.receiver.track.kind === 'video') ||
+              (tr.sender && tr.sender.track && tr.sender.track.kind === 'video')
+            ) || null;
+            if (matchedTransceiver) sender = matchedTransceiver.sender;
+          }
+          if (!sender && typeof cp.voicePc.getSenders === 'function') {
+            sender = cp.voicePc.getSenders().find((sd) => sd.track && sd.track.kind === 'video') || null;
+          }
+          if (sender) {
+            cp.videoSender = sender;
+            if (matchedTransceiver && matchedTransceiver.direction !== 'sendrecv') {
+              try { matchedTransceiver.direction = 'sendrecv'; } catch (_) {}
+            }
+            try { await sender.replaceTrack(nextTrack); } catch (_) {}
             this._tuneVoiceVideoSender(cp.videoSender, totalCount);
           } else {
-            const vs = cp.voicePc.getSenders().find((sd) => sd.track && sd.track.kind === 'video');
-            if (vs) {
-              cp.videoSender = vs;
-              try { await vs.replaceTrack(nextTrack); } catch (_) {}
-              this._tuneVoiceVideoSender(cp.videoSender, totalCount);
-            } else {
-              try {
+            try {
+              if (typeof cp.voicePc.addTransceiver === 'function') {
+                const vt = cp.voicePc.addTransceiver(nextTrack, { direction: 'sendrecv', streams: [new MediaStream([nextTrack])] });
+                cp.videoSender = vt.sender;
+              } else {
                 cp.videoSender = cp.voicePc.addTrack(nextTrack, new MediaStream([nextTrack]));
-                this._tuneVoiceVideoSender(cp.videoSender, totalCount);
-                await this._renegotiateCallPeer(v, cp);
-              } catch (_) {}
-            }
+              }
+              this._tuneVoiceVideoSender(cp.videoSender, totalCount);
+              await this._renegotiateCallPeer(v, cp);
+            } catch (_) {}
           }
         }
         if (cp.route === 'relay') {
@@ -5254,7 +5352,11 @@
 
     async _renegotiateCallPeer(v, cp) {
       if (!v || this.voiceSession !== v || !cp || !cp.voicePc || this.opts.transportMode === 'relay') return;
-      if (cp.voicePc.signalingState !== 'stable') return;
+      if (cp.voicePc.signalingState !== 'stable') {
+        cp._pendingRenegotiate = true;
+        return;
+      }
+      cp._pendingRenegotiate = false;
       try {
         cp.makingOffer = true;
         const offer = await cp.voicePc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
@@ -5264,6 +5366,67 @@
       } catch (_) {}
       finally {
         cp.makingOffer = false;
+      }
+    }
+
+    _scheduleCallMeshRetry(v, cp, targetId, isJoin = false) {
+      clearTimeout(cp._acceptRetryTimer);
+      clearTimeout(cp._acceptFallbackTimer);
+      cp._acceptRetryTimer = setTimeout(async () => {
+        cp._acceptRetryTimer = null;
+        if (this.voiceSession !== v || cp.voicePc || cp.route === 'webrtc') return;
+        const mPeer = this.peers.get(targetId);
+        if (!mPeer || !mPeer.aesKey) return;
+        if (isJoin) {
+          try {
+            const cipher = await encryptJson(mPeer.aesKey, {
+              sessionId: v.sessionId,
+              video: !!v.videoEnabled,
+              allowRemoteControl: !!v.allowRemoteControl
+            });
+            this._sendSignal(mPeer.id, 'ktp-call-join', { cipher });
+          } catch (_) {}
+        }
+        cp._acceptFallbackTimer = setTimeout(() => {
+          cp._acceptFallbackTimer = null;
+          if (this.voiceSession !== v || cp.voicePc || cp.route === 'webrtc') return;
+          const activePeer = this.peers.get(targetId);
+          if (!activePeer) return;
+          cp.route = 'relay';
+          cp.status = 'live';
+          this._syncVoicePrimary(v);
+          this._sendSignal(targetId, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
+          this._startVoiceRelayPump(activePeer, v);
+          if (v.videoEnabled) this._startVoiceVideoRelayPump(activePeer, v);
+          this._emit('voice-state', this._voiceSummary());
+        }, 1600);
+      }, 2200);
+    }
+
+    _attachCallMediaTracks(pc, v, cp) {
+      if (v.localStream && v.localStream.getAudioTracks().length) {
+        for (const tr of v.localStream.getAudioTracks()) {
+          cp.audioSender = pc.addTrack(tr, v.localStream);
+        }
+      } else if (typeof pc.addTransceiver === 'function') {
+        try {
+          const at = pc.addTransceiver('audio', { direction: 'sendrecv' });
+          cp.audioSender = at.sender;
+        } catch (_) {}
+      }
+      if (typeof pc.addTransceiver === 'function') {
+        try {
+          const vt = (v.videoEnabled && v.localVideoTrack)
+            ? pc.addTransceiver(v.localVideoTrack, { direction: 'sendrecv', streams: [new MediaStream([v.localVideoTrack])] })
+            : pc.addTransceiver('video', { direction: 'sendrecv' });
+          cp.videoSender = vt.sender;
+          this._tuneVoiceVideoSender(cp.videoSender, v.participants.size + 1);
+          return;
+        } catch (_) {}
+      }
+      if (v.videoEnabled && v.localVideoTrack) {
+        cp.videoSender = pc.addTrack(v.localVideoTrack, new MediaStream([v.localVideoTrack]));
+        this._tuneVoiceVideoSender(cp.videoSender, v.participants.size + 1);
       }
     }
 
@@ -5296,6 +5459,8 @@
       const cp = v.participants.get(peerId);
       if (!cp) return;
       v.participants.delete(peerId);
+      if (!v._leftIds) v._leftIds = new Map();
+      v._leftIds.set(peerId, Date.now() + 12000);
       clearTimeout(cp._acceptRetryTimer); cp._acceptRetryTimer = null;
       clearTimeout(cp._acceptFallbackTimer); cp._acceptFallbackTimer = null;
       clearTimeout(cp.fallbackTimer); cp.fallbackTimer = null;
@@ -5443,15 +5608,12 @@
         return;
       }
       cp.voicePc = pc;
-      if (v.localStream) {
-        for (const tr of v.localStream.getTracks()) {
-          cp.audioSender = pc.addTrack(tr, v.localStream);
+      this._attachCallMediaTracks(pc, v, cp);
+      pc.addEventListener('signalingstatechange', () => {
+        if (this.voiceSession === v && cp.voicePc === pc && pc.signalingState === 'stable' && cp._pendingRenegotiate) {
+          this._renegotiateCallPeer(v, cp);
         }
-      }
-      if (v.videoEnabled && v.localVideoTrack) {
-        cp.videoSender = pc.addTrack(v.localVideoTrack, new MediaStream([v.localVideoTrack]));
-        this._tuneVoiceVideoSender(cp.videoSender, v.participants.size + 1);
-      }
+      });
       pc.addEventListener('icecandidate', (ev) => {
         if (ev.candidate && this.voiceSession === v) {
           this._sendSignal(peer.id, 'ktp-voice-ice', { sessionId: v.sessionId, candidate: ev.candidate.toJSON() });
@@ -5462,12 +5624,22 @@
         const st = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
         if (ev.track.kind === 'video') {
           cp.remoteVideoStream = st;
-          cp.remoteVideoEnabled = true;
+          if (!ev.track.muted) cp.remoteVideoEnabled = true;
           cp.route = 'webrtc';
           cp.status = 'live';
           this._syncVoicePrimary(v);
-          this._emit('voice-video-stream', { ...this._voiceSummary(), peerId: peer.id, peerName: peer.name, stream: st });
+          if (cp.remoteVideoEnabled) {
+            this._emit('voice-video-stream', { ...this._voiceSummary(), peerId: peer.id, peerName: peer.name, stream: st });
+          }
           this._emit('voice-state', this._voiceSummary());
+          ev.track.addEventListener('unmute', () => {
+            if (this.voiceSession !== v || !v.participants.has(peer.id)) return;
+            cp.remoteVideoStream = st;
+            cp.remoteVideoEnabled = true;
+            this._syncVoicePrimary(v);
+            this._emit('voice-video-stream', { ...this._voiceSummary(), peerId: peer.id, peerName: peer.name, stream: st });
+            this._emit('voice-state', this._voiceSummary());
+          });
         } else {
           cp.remoteStream = st;
           cp.route = 'webrtc';
@@ -5580,12 +5752,13 @@
           const pc = new RTCPeerConnection(this._getRtcConfig());
           cp.voicePc = pc;
           if (v.localStream) {
-            for (const tr of v.localStream.getTracks()) cp.audioSender = pc.addTrack(tr, v.localStream);
+            for (const tr of v.localStream.getAudioTracks()) cp.audioSender = pc.addTrack(tr, v.localStream);
           }
-          if (v.videoEnabled && v.localVideoTrack) {
-            cp.videoSender = pc.addTrack(v.localVideoTrack, new MediaStream([v.localVideoTrack]));
-            this._tuneVoiceVideoSender(cp.videoSender, v.participants.size + 1);
-          }
+          pc.addEventListener('signalingstatechange', () => {
+            if (this.voiceSession === v && cp.voicePc === pc && pc.signalingState === 'stable' && cp._pendingRenegotiate) {
+              this._renegotiateCallPeer(v, cp);
+            }
+          });
           pc.addEventListener('icecandidate', (ev) => {
             if (ev.candidate && this.voiceSession === v) {
               this._sendSignal(peer.id, 'ktp-voice-ice', { sessionId: v.sessionId, candidate: ev.candidate.toJSON() });
@@ -5596,12 +5769,22 @@
             const st = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
             if (ev.track.kind === 'video') {
               cp.remoteVideoStream = st;
-              cp.remoteVideoEnabled = true;
+              if (!ev.track.muted) cp.remoteVideoEnabled = true;
               cp.route = 'webrtc';
               cp.status = 'live';
               this._syncVoicePrimary(v);
-              this._emit('voice-video-stream', { ...this._voiceSummary(), peerId: peer.id, peerName: peer.name, stream: st });
+              if (cp.remoteVideoEnabled) {
+                this._emit('voice-video-stream', { ...this._voiceSummary(), peerId: peer.id, peerName: peer.name, stream: st });
+              }
               this._emit('voice-state', this._voiceSummary());
+              ev.track.addEventListener('unmute', () => {
+                if (this.voiceSession !== v || !v.participants.has(peer.id)) return;
+                cp.remoteVideoStream = st;
+                cp.remoteVideoEnabled = true;
+                this._syncVoicePrimary(v);
+                this._emit('voice-video-stream', { ...this._voiceSummary(), peerId: peer.id, peerName: peer.name, stream: st });
+                this._emit('voice-state', this._voiceSummary());
+              });
             } else {
               cp.remoteStream = st;
               cp.route = 'webrtc';
@@ -5666,6 +5849,27 @@
           await cp.voicePc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
           for (const c of cp.pendingIce || []) { try { await cp.voicePc.addIceCandidate(new RTCIceCandidate(c)); } catch (_) {} }
           cp.pendingIce = [];
+          // Reuse negotiated video transceiver as sendrecv so both sides can toggle camera at 0ms
+          if (typeof cp.voicePc.getTransceivers === 'function') {
+            const vt = cp.voicePc.getTransceivers().find((tr) =>
+              (tr.receiver && tr.receiver.track && tr.receiver.track.kind === 'video') ||
+              (tr.sender && tr.sender.track && tr.sender.track.kind === 'video')
+            );
+            if (vt) {
+              try { vt.direction = 'sendrecv'; } catch (_) {}
+              cp.videoSender = vt.sender;
+              if (v.videoEnabled && v.localVideoTrack) {
+                try { await cp.videoSender.replaceTrack(v.localVideoTrack); } catch (_) {}
+              }
+              this._tuneVoiceVideoSender(cp.videoSender, v.participants.size + 1);
+            } else if (v.videoEnabled && v.localVideoTrack) {
+              cp.videoSender = cp.voicePc.addTrack(v.localVideoTrack, new MediaStream([v.localVideoTrack]));
+              this._tuneVoiceVideoSender(cp.videoSender, v.participants.size + 1);
+            }
+          } else if (v.videoEnabled && v.localVideoTrack && !cp.videoSender) {
+            cp.videoSender = cp.voicePc.addTrack(v.localVideoTrack, new MediaStream([v.localVideoTrack]));
+            this._tuneVoiceVideoSender(cp.videoSender, v.participants.size + 1);
+          }
           const ans = await cp.voicePc.createAnswer();
           await cp.voicePc.setLocalDescription(ans);
           this._sendSignal(peer.id, 'ktp-voice-sdp', { sessionId: v.sessionId, sdp: cp.voicePc.localDescription.toJSON() });
@@ -5960,6 +6164,11 @@
         if (v && v.sessionId === decoded.txId && v.participants && v.participants.has(peer.id)) {
           const cp = v.participants.get(peer.id);
           if (cp.route !== 'webrtc') {
+            if (!cp.remoteVideoEnabled) {
+              cp.remoteVideoEnabled = true;
+              this._syncVoicePrimary(v);
+              this._emit('voice-state', this._voiceSummary());
+            }
             const mime = decoded.flags === 1 ? 'image/webp' : 'image/jpeg';
             const blob = new Blob([decoded.plain], { type: mime });
             this._emit('voice-video-frame', { sessionId: v.sessionId, peerId: peer.id, peerName: peer.name, blob, seq: decoded.chunkIndex });
