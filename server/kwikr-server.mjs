@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
 const ENVELOPE_MAGIC = 0x12;
-const STALE_PEER_MS = 45000;
+const STALE_PEER_MS = 90000;
 
 function normalizeLanIp(raw) {
   const ip = String(raw || '').trim().toLowerCase();
@@ -222,7 +222,7 @@ const server = http.createServer((req, res) => {
       ok: true,
       protocol: 'KTP/1',
       edge: false,
-      version: '3.10.0',
+      version: '3.10.1',
       capabilities: { tcp: true, proxy: true, lanTcp: true }
     }));
     return;

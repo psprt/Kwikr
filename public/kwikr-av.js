@@ -22,12 +22,24 @@
   const MP_MODULE_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}/vision_bundle.mjs`;
   const MP_WASM_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}/wasm`;
   const MP_MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite';
+  const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+  const isAppleWebKit = /iPhone|iPad|iPod/i.test(ua)
+    || (/Macintosh/i.test(ua) && ((typeof navigator !== 'undefined' && navigator.maxTouchPoints) || 0) > 1)
+    || (/Safari/i.test(ua) && !/Chrome|Chromium|Edg|CriOS|FxiOS/i.test(ua));
   let _segPromise = null;
   let _segInstance = null;
+  let _segDelegate = '';
   let _segFailed = false;
 
-  function loadSelfieSegmenter() {
-    if (_segInstance) return Promise.resolve(_segInstance);
+  function loadSelfieSegmenter(forceCpu = false) {
+    if (forceCpu && _segInstance && _segDelegate === 'GPU') {
+      try { if (typeof _segInstance.close === 'function') _segInstance.close(); } catch (_) {}
+      _segInstance = null;
+      _segDelegate = '';
+      _segPromise = null;
+      _segFailed = false;
+    }
+    if (_segInstance && (!forceCpu || _segDelegate === 'CPU')) return Promise.resolve(_segInstance);
     if (_segFailed) return Promise.resolve(null);
     if (_segPromise) return _segPromise;
     _segPromise = (async () => {
@@ -38,26 +50,39 @@
         if (!FilesetResolver || !ImageSegmenter) throw new Error('MediaPipe exports missing');
         const vision = await FilesetResolver.forVisionTasks(MP_WASM_URL);
         let seg = null;
-        try {
-          seg = await ImageSegmenter.createFromOptions(vision, {
-            baseOptions: { modelAssetPath: MP_MODEL_URL, delegate: 'GPU' },
-            runningMode: 'VIDEO',
-            outputCategoryMask: false,
-            outputConfidenceMasks: true
-          });
-        } catch (_) {
+        if (isAppleWebKit || forceCpu) {
           seg = await ImageSegmenter.createFromOptions(vision, {
             baseOptions: { modelAssetPath: MP_MODEL_URL, delegate: 'CPU' },
             runningMode: 'VIDEO',
             outputCategoryMask: false,
             outputConfidenceMasks: true
           });
+          _segDelegate = 'CPU';
+        } else {
+          try {
+            seg = await ImageSegmenter.createFromOptions(vision, {
+              baseOptions: { modelAssetPath: MP_MODEL_URL, delegate: 'GPU' },
+              runningMode: 'VIDEO',
+              outputCategoryMask: false,
+              outputConfidenceMasks: true
+            });
+            _segDelegate = 'GPU';
+          } catch (_) {
+            seg = await ImageSegmenter.createFromOptions(vision, {
+              baseOptions: { modelAssetPath: MP_MODEL_URL, delegate: 'CPU' },
+              runningMode: 'VIDEO',
+              outputCategoryMask: false,
+              outputConfidenceMasks: true
+            });
+            _segDelegate = 'CPU';
+          }
         }
         _segInstance = seg;
         return seg;
       } catch (err) {
         console.warn('[KwikrAv] MediaPipe segmenter unavailable, using fallback blur:', err && err.message ? err.message : err);
         _segFailed = true;
+        _segDelegate = '';
         _segPromise = null;
         return null;
       }
@@ -239,9 +264,15 @@
     }
 
     const video = document.createElement('video');
+    video.setAttribute('playsinline', '');
+    video.setAttribute('webkit-playsinline', '');
+    video.setAttribute('muted', '');
     video.muted = true;
     video.playsInline = true;
     video.autoplay = true;
+    // Keep video mounted offscreen so iOS/iPadOS Safari actively decodes camera frames
+    video.style.cssText = 'position:fixed;left:-4px;top:-4px;width:2px;height:2px;opacity:0.001;pointer-events:none;z-index:-1;';
+    if (document.body) document.body.appendChild(video);
     video.srcObject = new MediaStream([rawTrack]);
     video.play().catch(() => {});
 
@@ -261,6 +292,12 @@
     const b1Ctx = blurStep1.getContext('2d', { alpha: false });
     const b2Ctx = blurStep2.getContext('2d', { alpha: false });
 
+    // Dedicated 256px inference canvas (matches selfie_segmenter native size & cuts CPU loop ~8x)
+    const segCanvas = document.createElement('canvas');
+    segCanvas.width = 256;
+    segCanvas.height = 144;
+    const segCtx = segCanvas.getContext('2d', { alpha: false });
+
     // AI segmentation matte canvas (full mask resolution, bilinear smoothed)
     const maskCanvas = document.createElement('canvas');
     const maskCtx = maskCanvas.getContext('2d', { willReadFrequently: true });
@@ -275,13 +312,21 @@
     let aiPrevAlpha = null;
     let aiImgData = null;
     let lastSegTs = -1;
+    let aiFailStreak = 0;
     let segMode = 'idle'; // 'idle' | 'loading' | 'ai' | 'fallback'
     let segmenter = _segInstance;
     let destroyed = false;
     let timer = 0;
 
     const triggerModelLoad = () => {
-      if (segmenter || segMode === 'loading' || segMode === 'fallback') return;
+      if (segmenter) {
+        if (segMode !== 'ai') {
+          segMode = 'ai';
+          if (onBlurStatus) onBlurStatus('ai');
+        }
+        return;
+      }
+      if (segMode === 'loading' || segMode === 'fallback') return;
       segMode = 'loading';
       if (onBlurStatus) onBlurStatus('loading');
       loadSelfieSegmenter().then((seg) => {
@@ -289,6 +334,7 @@
         if (seg) {
           segmenter = seg;
           segMode = 'ai';
+          aiFailStreak = 0;
           if (onBlurStatus) onBlurStatus('ai');
         } else {
           segMode = 'fallback';
@@ -317,6 +363,9 @@
         bgCanvas.height = h;
         fgCanvas.width = w;
         fgCanvas.height = h;
+        const segScale = Math.min(1, 256 / Math.max(1, w));
+        segCanvas.width = Math.max(2, Math.round((w * segScale) / 2) * 2);
+        segCanvas.height = Math.max(2, Math.round((h * segScale) / 2) * 2);
         prevPixels = null;
       }
       if (!segmenter) {
@@ -335,7 +384,7 @@
       if (supportsFilter) {
         bgCtx.save();
         bgCtx.filter = 'blur(15px)';
-        bgCtx.drawImage(video, -24, -24, w + 48, h + 48);
+        bgCtx.drawImage(canvas, -24, -24, w + 48, h + 48);
         bgCtx.restore();
         return;
       }
@@ -351,7 +400,7 @@
         blurStep2.width = s2w; blurStep2.height = s2h;
       }
       b1Ctx.imageSmoothingEnabled = true;
-      b1Ctx.drawImage(video, 0, 0, s1w, s1h);
+      b1Ctx.drawImage(canvas, 0, 0, s1w, s1h);
       b2Ctx.imageSmoothingEnabled = true;
       b2Ctx.drawImage(blurStep1, 0, 0, s2w, s2h);
       b1Ctx.drawImage(blurStep2, 0, 0, s1w, s1h);
@@ -365,8 +414,11 @@
       lastSegTs = ts;
       let res = null;
       try {
-        res = segmenter.segmentForVideo(canvas, ts);
-        if (!res || !res.confidenceMasks || !res.confidenceMasks.length) return false;
+        segCtx.drawImage(canvas, 0, 0, segCanvas.width, segCanvas.height);
+        res = segmenter.segmentForVideo(segCanvas, ts);
+        if (!res || !res.confidenceMasks || !res.confidenceMasks.length) {
+          throw new Error('empty confidenceMasks');
+        }
         let maskIdx = 0;
         if (res.confidenceMasks.length > 1) {
           try {
@@ -381,7 +433,10 @@
         const mw = maskObj.width;
         const mh = maskObj.height;
         const probs = maskObj.getAsFloat32Array();
-        if (!probs || probs.length < mw * mh) return false;
+        if (!probs || probs.length < mw * mh) {
+          throw new Error('invalid mask buffer');
+        }
+        aiFailStreak = 0;
 
         if (maskCanvas.width !== mw || maskCanvas.height !== mh || !aiImgData) {
           maskCanvas.width = mw;
@@ -425,6 +480,23 @@
         }
         return true;
       } catch (_) {
+        aiFailStreak++;
+        if (aiFailStreak >= 5 && _segDelegate === 'GPU') {
+          aiFailStreak = 0;
+          segmenter = null;
+          segMode = 'loading';
+          loadSelfieSegmenter(true).then((seg) => {
+            if (destroyed) return;
+            if (seg) {
+              segmenter = seg;
+              segMode = 'ai';
+              if (onBlurStatus) onBlurStatus('ai');
+            } else {
+              segMode = 'fallback';
+              if (onBlurStatus) onBlurStatus('fallback');
+            }
+          });
+        }
         return false;
       } finally {
         if (res && typeof res.close === 'function') {
@@ -506,7 +578,7 @@
       if (destroyed) return;
       const vw = video.videoWidth;
       const vh = video.videoHeight;
-      if (!vw || !vh) return;
+      if (video.readyState < 2 || !vw || !vh) return;
       const maxW = 720;
       const scale = vw > maxW ? maxW / vw : 1;
       const w = Math.max(2, Math.round((vw * scale) / 2) * 2);
@@ -587,6 +659,7 @@
         destroyed = true;
         clearInterval(timer);
         try { video.pause(); video.srcObject = null; } catch (_) {}
+        try { if (video.parentNode) video.parentNode.removeChild(video); } catch (_) {}
         try { outTrack.stop(); } catch (_) {}
       }
     };

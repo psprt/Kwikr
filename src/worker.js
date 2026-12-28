@@ -5,7 +5,7 @@
  */
 
 const ENVELOPE_MAGIC = 0x12;
-const STALE_PEER_MS = 45000;
+const STALE_PEER_MS = 90000;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
@@ -272,7 +272,7 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === '/api/health') {
-      return jsonResponse({ ok: true, protocol: 'KTP/1', edge: true, version: '3.10.0' });
+      return jsonResponse({ ok: true, protocol: 'KTP/1', edge: true, version: '3.10.1' });
     }
 
     if (url.pathname === '/ws') {

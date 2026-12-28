@@ -2316,20 +2316,23 @@
       /* Detect OS & Browser for clean device naming */
       function detectPlatform() {
         const ua = navigator.userAgent || '';
-        const isIpadDesktopUa = /Macintosh|Mac OS X/i.test(ua) && ((navigator.maxTouchPoints || 0) > 1 || 'ontouchend' in document);
+        const isIphone = /iPhone|iPod/i.test(ua);
+        const isMacTouch = !isIphone && /Macintosh/i.test(ua) && ((navigator.maxTouchPoints || 0) > 1 || 'ontouchend' in document);
+        const shortSide = (typeof screen !== 'undefined') ? Math.min(screen.width || 0, screen.height || 0) : 0;
         let os = 'Web';
-        if (isIpadDesktopUa || /iPad/i.test(ua)) os = 'iPadOS';
-        else if (/iPhone|iPod/i.test(ua)) os = 'iOS';
+        if (isIphone) os = 'iOS';
+        else if (/iPad/i.test(ua)) os = 'iPadOS';
+        else if (isMacTouch) os = (shortSide > 0 && shortSide < 600) ? 'iOS' : 'iPadOS';
         else if (/Android/i.test(ua)) os = 'Android';
         else if (/CrOS/i.test(ua)) os = 'ChromeOS';
         else if (/Macintosh|Mac OS X/i.test(ua)) os = 'macOS';
         else if (/Windows/i.test(ua)) os = 'Windows';
         else if (/Linux/i.test(ua)) os = 'Linux';
         let browser = 'Browser';
-        if (/Edg\//i.test(ua)) browser = 'Edge';
-        else if (/Chrome\//i.test(ua) && !/Edg/i.test(ua)) browser = 'Chrome';
-        else if (/Safari\//i.test(ua) && !/Chrome/i.test(ua)) browser = 'Safari';
-        else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+        if (/Edg\/|EdgiOS\//i.test(ua)) browser = 'Edge';
+        else if (/CriOS\/|Chrome\//i.test(ua) && !/Edg/i.test(ua)) browser = 'Chrome';
+        else if (/FxiOS\/|Firefox\//i.test(ua)) browser = 'Firefox';
+        else if (/Safari\//i.test(ua) && !/Chrome|CriOS|FxiOS/i.test(ua)) browser = 'Safari';
         return { os, browser };
       }
 
@@ -2387,6 +2390,10 @@
         viewerLastBlobUrl: '',
         lastPointer: null
       };
+      if (platform.os === 'iOS' && /^iPadOS · [A-Z0-9]{3}$/.test(state.name)) {
+        state.name = state.name.replace(/^iPadOS/, 'iOS');
+        lsSet('kwikr_name', state.name);
+      }
 
       const isMac = platform.os === 'macOS' || platform.os === 'iPadOS' || platform.os === 'iOS';
       const isZh = () => document.documentElement.getAttribute('data-lang') !== 'en';
@@ -2578,7 +2585,8 @@
           ? `<span class="tag" style="display:inline-flex;align-items:center;gap:4px;">${LOCK_SVG}${p.sas}</span>`
           : `<span class="tag">…</span>`;
 
-        for (const p of list) {
+        for (let idx = 0; idx < list.length; idx++) {
+          const p = list[idx];
           const pref = prefs[p.name] || {};
           const displayName = pref.alias || p.name;
           const hasDrive = !!(client.peerDrives && client.peerDrives.has(p.id));
@@ -2608,7 +2616,8 @@
             } else if (!hasDrive && existingDrv) {
               existingDrv.remove();
             }
-            grid.appendChild(card);
+            const curAtSlot = grid.children[idx];
+            if (curAtSlot !== card) grid.insertBefore(card, curAtSlot || null);
             continue;
           }
 
@@ -2720,7 +2729,8 @@
               client.sendFiles(p.id, e.dataTransfer.files).catch((err) => toast(err.message));
             }
           });
-          grid.appendChild(card);
+          const curAtSlot = grid.children[idx];
+          if (curAtSlot !== card) grid.insertBefore(card, curAtSlot || null);
         }
       }
 
@@ -3533,11 +3543,26 @@
           lbl.textContent = t('重连中…', 'Reconnecting…');
         }
       }
+      const dedupPeerInUi = (p) => {
+        if (!p || !p.deviceId) return;
+        for (const [oldId, oldPeer] of Array.from(state.peers.entries())) {
+          if (oldId !== p.id && oldPeer.deviceId === p.deviceId) state.peers.delete(oldId);
+        }
+      };
       client.on('status', (s) => { updateConnBadge(s); updateDiagnostics(); });
-      client.on('peers-reset', () => { state.peers.clear(); renderPeers(); updateDiagnostics(); });
+      client.on('peers-reset', () => { state.peers.clear(); renderPeers(); updateDiagnostics(); if (window.kwikrWorkspace?.renderAssistPeers) window.kwikrWorkspace.renderAssistPeers(); });
+      client.on('peers-sync', ({ ids }) => {
+        const keep = new Set(ids || []);
+        for (const id of Array.from(state.peers.keys())) {
+          if (!keep.has(id)) state.peers.delete(id);
+        }
+        renderPeers();
+        updateDiagnostics();
+        if (window.kwikrWorkspace?.renderAssistPeers) window.kwikrWorkspace.renderAssistPeers();
+      });
       client.on('rtt', () => updateDiagnostics());
-      client.on('peer-join', (p) => { state.peers.set(p.id, p); renderPeers(); updateDiagnostics(); if (window.kwikrWorkspace?.renderAssistPeers) window.kwikrWorkspace.renderAssistPeers(); });
-      client.on('peer-update', (p) => { state.peers.set(p.id, p); renderPeers(); updateDiagnostics(); if (window.kwikrWorkspace?.renderAssistPeers) window.kwikrWorkspace.renderAssistPeers(); });
+      client.on('peer-join', (p) => { dedupPeerInUi(p); state.peers.set(p.id, p); renderPeers(); updateDiagnostics(); if (window.kwikrWorkspace?.renderAssistPeers) window.kwikrWorkspace.renderAssistPeers(); });
+      client.on('peer-update', (p) => { dedupPeerInUi(p); state.peers.set(p.id, p); renderPeers(); updateDiagnostics(); if (window.kwikrWorkspace?.renderAssistPeers) window.kwikrWorkspace.renderAssistPeers(); });
       client.on('peer-leave', ({ id }) => { state.peers.delete(id); renderPeers(); updateDiagnostics(); if (window.kwikrWorkspace?.renderAssistPeers) window.kwikrWorkspace.renderAssistPeers(); });
       document.addEventListener('visibilitychange', () => {
         if (!document.hidden) client.ensureAlive();

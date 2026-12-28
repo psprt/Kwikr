@@ -61,7 +61,9 @@
     if (tag === 'input' || tag === 'textarea') return;
     const peers = client.getPeers();
     if (!peers.length) return;
-    const targetPeer = peers[0];
+    let prefs = {};
+    try { prefs = JSON.parse(localStorage.getItem('kwikr_peer_prefs') || '{}'); } catch (_) {}
+    const targetPeer = peers.find((p) => prefs[p.name]?.pinned) || peers[0];
     const items = Array.from(e.clipboardData?.items || []);
     const imgItem = items.find((it) => it.kind === 'file' && it.type.startsWith('image/'));
     if (imgItem) {
@@ -718,6 +720,12 @@
     syncFxUi();
   };
 
+  const onBlurStatus = (st) => {
+    if (st === 'loading') toast(t('正在加载 AI 人像分割模型…', 'Loading AI portrait segmentation model…'));
+    else if (st === 'ai') toast(t('AI 人像背景虚化已启用', 'AI portrait blur enabled'));
+    else if (st === 'fallback') toast(t('离线模式：已使用柔焦虚化', 'Offline: using soft bokeh fallback'));
+  };
+
   async function ensureVideoEffectPipeline() {
     const v = client.voiceSession;
     if (!v || !v.videoEnabled) return;
@@ -726,11 +734,6 @@
     if (!rawStream) return;
     if (needFx && window.KwikrAv) {
       if (!videoProc) {
-        const onBlurStatus = (st) => {
-          if (st === 'loading') toast(t('正在加载 AI 人像分割模型…', 'Loading AI portrait segmentation model…'));
-          else if (st === 'ai') toast(t('AI 人像背景虚化已启用', 'AI portrait blur enabled'));
-          else if (st === 'fallback') toast(t('离线模式：已使用柔焦虚化', 'Offline: using soft bokeh fallback'));
-        };
         videoProc = KwikrAv.createVideoProcessor(rawStream, { denoise: videoDnEnabled, blur: vbgBlur, onBlurStatus });
         await client.replaceVoiceVideoTrack(videoProc.track, true);
       } else {
@@ -763,11 +766,6 @@
       let outTrack = rawStream.getVideoTracks()[0];
       if ((videoDnEnabled || vbgBlur) && window.KwikrAv) {
         if (videoProc) { try { videoProc.destroy(); } catch (_) {} }
-        const onBlurStatus = (st) => {
-          if (st === 'loading') toast(t('正在加载 AI 人像分割模型…', 'Loading AI portrait segmentation model…'));
-          else if (st === 'ai') toast(t('AI 人像背景虚化已启用', 'AI portrait blur enabled'));
-          else if (st === 'fallback') toast(t('离线模式：已使用柔焦虚化', 'Offline: using soft bokeh fallback'));
-        };
         videoProc = KwikrAv.createVideoProcessor(rawStream, { denoise: videoDnEnabled, blur: vbgBlur, onBlurStatus });
         outTrack = videoProc.track;
       }
@@ -809,7 +807,7 @@
         videoTrack = rawVideoStream.getVideoTracks()[0] || null;
         if ((videoDnEnabled || vbgBlur) && window.KwikrAv) {
           if (videoProc) { try { videoProc.destroy(); } catch (_) {} }
-          videoProc = KwikrAv.createVideoProcessor(rawVideoStream, { denoise: videoDnEnabled, blur: vbgBlur });
+          videoProc = KwikrAv.createVideoProcessor(rawVideoStream, { denoise: videoDnEnabled, blur: vbgBlur, onBlurStatus });
           videoTrack = videoProc.track;
         }
         callPanelMode = 'open';
@@ -845,7 +843,7 @@
         });
         videoTrack = rawVideoStream.getVideoTracks()[0] || null;
         if ((videoDnEnabled || vbgBlur) && window.KwikrAv) {
-          videoProc = KwikrAv.createVideoProcessor(rawVideoStream, { denoise: videoDnEnabled, blur: vbgBlur });
+          videoProc = KwikrAv.createVideoProcessor(rawVideoStream, { denoise: videoDnEnabled, blur: vbgBlur, onBlurStatus });
           videoTrack = videoProc.track;
         }
         callPanelMode = 'open';
@@ -892,7 +890,7 @@
   client.on('voice-camera-flipped', ({ rawStream }) => {
     if (videoProc && rawStream) {
       videoProc.destroy();
-      videoProc = KwikrAv.createVideoProcessor(rawStream, { denoise: videoDnEnabled, blur: vbgBlur });
+      videoProc = KwikrAv.createVideoProcessor(rawStream, { denoise: videoDnEnabled, blur: vbgBlur, onBlurStatus });
       client.replaceVoiceVideoTrack(videoProc.track, true);
     }
     const lv = $('call-local-video');
@@ -2205,6 +2203,9 @@
     if (!sel) return;
     const prev = sel.value;
     const peers = client.getPeers();
+    const sig = peers.map((p) => `${p.id}|${p.name}|${p.os}|${p.e2eeReady ? 1 : 0}`).join('\n');
+    if (sel.dataset.sig === sig && sel.options.length > 0) return;
+    sel.dataset.sig = sig;
     sel.innerHTML = '';
     if (!peers.length) {
       const opt = document.createElement('option');

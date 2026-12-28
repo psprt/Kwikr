@@ -463,7 +463,7 @@
       }
       return {
         iceServers: list,
-        iceCandidatePoolSize: 4,
+        iceCandidatePoolSize: this.peers.size >= 2 ? 1 : 2,
         bundlePolicy: 'max-bundle',
         rtcpMuxPolicy: 'require'
       };
@@ -539,6 +539,7 @@
       ws.addEventListener('open', () => {
         if (this.ws !== ws) return;
         this.reconnectAttempt = 0;
+        this._lastRxAt = Date.now();
         this.diag.wsState = 'open';
         this.diag.lastError = '';
         ws.send(JSON.stringify({
@@ -785,6 +786,58 @@
       return Array.from(this.peers.values()).map((p) => this._peerPublic(p));
     }
 
+    _refreshDiagIceProbe() {
+      if (!this.diag.p2pSupported) {
+        this.diag.iceProbe = 'unavailable';
+        return;
+      }
+      const total = this.peers.size;
+      if (!total) {
+        this.diag.iceProbe = 'idle';
+        return;
+      }
+      let p2p = 0;
+      let probing = 0;
+      for (const p of this.peers.values()) {
+        if (p.route === 'p2p') p2p++;
+        else if (p.route === 'probing') probing++;
+      }
+      if (p2p > 0) {
+        this.diag.iceProbe = p2p === total ? 'p2p-direct' : `p2p-direct (${p2p}/${total})`;
+      } else if (probing > 0) {
+        this.diag.iceProbe = 'probing';
+      } else {
+        this.diag.iceProbe = 'relay-fallback';
+      }
+    }
+
+    _recordP2PFlap(peer) {
+      const now = Date.now();
+      const arr = Array.isArray(peer.p2pFlapTimes) ? peer.p2pFlapTimes : [];
+      const kept = arr.filter((t) => now - t < 30000);
+      kept.push(now);
+      peer.p2pFlapTimes = kept;
+      if (kept.length >= 2) {
+        peer.p2pCooldownUntil = now + 60000;
+      }
+    }
+
+    _scheduleP2PStart(peer) {
+      if (this.opts.transportMode === 'relay' || !this.diag.p2pSupported || peer.pc) return;
+      clearTimeout(peer.p2pStartTimer);
+      const delay = this.peers.size > 1 ? Math.min(1800, (this.peers.size - 1) * 350) : 0;
+      if (delay <= 0) {
+        this._startP2P(peer);
+        return;
+      }
+      peer.p2pStartTimer = setTimeout(() => {
+        peer.p2pStartTimer = null;
+        if (!this.destroyed && this.opts.transportMode !== 'relay' && this.peers.has(peer.id) && !peer.pc) {
+          this._startP2P(peer);
+        }
+      }, delay);
+    }
+
     async _registerPeer(raw) {
       if (!raw || !raw.id || raw.id === this.selfId) return;
       if (raw.deviceId && this.opts.deviceId && raw.deviceId === this.opts.deviceId) return;
@@ -827,8 +880,12 @@
         pc: null,
         dc: null,
         p2pTimer: null,
+        p2pDownTimer: null,
+        p2pStartTimer: null,
         p2pRestartTimer: null,
         p2pRestartAttempt: 0,
+        p2pFlapTimes: [],
+        p2pCooldownUntil: 0,
         pendingIce: [],
         makingOffer: false,
         ignoreOffer: false
@@ -852,7 +909,7 @@
       }
 
       if (this.opts.transportMode !== 'relay' && this.diag.p2pSupported) {
-        this._startP2P(peer);
+        this._scheduleP2PStart(peer);
       }
     }
 
@@ -932,6 +989,10 @@
     _teardownP2P(peer) {
       clearTimeout(peer.p2pTimer);
       peer.p2pTimer = null;
+      clearTimeout(peer.p2pDownTimer);
+      peer.p2pDownTimer = null;
+      clearTimeout(peer.p2pStartTimer);
+      peer.p2pStartTimer = null;
       clearTimeout(peer.p2pRestartTimer);
       peer.p2pRestartTimer = null;
       peer.pendingIce = [];
@@ -977,12 +1038,12 @@
       }
     }
 
-    /* Happy-Eyeballs WebRTC P2P negotiation with strict 3.5s fallback timer */
+    /* Happy-Eyeballs WebRTC P2P negotiation with strict 4.0s fallback timer */
     _startP2P(peer) {
       if (!this.diag.p2pSupported || peer.pc) return;
-      this.diag.iceProbe = 'probing';
       peer.route = 'probing';
       peer.iceState = 'checking';
+      this._refreshDiagIceProbe();
 
       let pc;
       try {
@@ -990,7 +1051,7 @@
       } catch (_) {
         peer.route = 'relay';
         peer.iceState = 'failed';
-        this.diag.iceProbe = 'unavailable';
+        this._refreshDiagIceProbe();
         this._emit('peer-update', this._peerPublic(peer));
         return;
       }
@@ -999,7 +1060,7 @@
       peer.p2pTimer = setTimeout(() => {
         if (peer.route !== 'p2p') {
           peer.route = 'relay';
-          this.diag.iceProbe = 'relay-fallback';
+          this._refreshDiagIceProbe();
           this._emit('peer-update', this._peerPublic(peer));
         }
       }, P2P_TIMEOUT_MS);
@@ -1020,9 +1081,12 @@
         peer.dc = dc;
         dc.addEventListener('open', async () => {
           clearTimeout(peer.p2pTimer);
+          if (peer.p2pCooldownUntil && Date.now() < peer.p2pCooldownUntil) {
+            return;
+          }
           peer.route = 'p2p';
           peer.iceState = 'connected';
-          this.diag.iceProbe = 'p2p-direct';
+          this._refreshDiagIceProbe();
           try {
             const stats = await pc.getStats();
             for (const s of stats.values()) {
@@ -1039,6 +1103,7 @@
           if (peer.dc === dc) peer.dc = null;
           if (peer.route === 'p2p') {
             peer.route = 'relay';
+            this._refreshDiagIceProbe();
             this._emit('peer-update', this._peerPublic(peer));
           }
         });
@@ -1067,11 +1132,11 @@
           clearTimeout(peer.p2pDownTimer);
           peer.p2pDownTimer = null;
           peer.p2pRestartAttempt = 0;
-          // Restore P2P badge if DataChannel survived a brief proxy/Wi-Fi disconnected blip
-          if (peer.dc && peer.dc.readyState === 'open' && peer.route !== 'p2p') {
+          // Restore P2P badge if DataChannel survived a brief blip (skip during flap cooldown)
+          if (peer.dc && peer.dc.readyState === 'open' && peer.route !== 'p2p' && !(peer.p2pCooldownUntil && Date.now() < peer.p2pCooldownUntil)) {
             clearTimeout(peer.p2pTimer);
             peer.route = 'p2p';
-            this.diag.iceProbe = 'p2p-direct';
+            this._refreshDiagIceProbe();
             pc.getStats().then((stats) => {
               for (const s of stats.values()) {
                 if (s.type === 'candidate-pair' && s.state === 'succeeded') {
@@ -1090,7 +1155,8 @@
               peer.p2pDownTimer = null;
               if (peer.pc === pc && pc.iceConnectionState === 'disconnected' && peer.route !== 'relay') {
                 peer.route = 'relay';
-                this.diag.iceProbe = 'relay-fallback';
+                this._recordP2PFlap(peer);
+                this._refreshDiagIceProbe();
                 this._emit('peer-update', this._peerPublic(peer));
               }
             }, ICE_DISCONNECT_GRACE_MS);
@@ -1100,9 +1166,11 @@
           peer.p2pDownTimer = null;
           if (peer.route !== 'relay') {
             peer.route = 'relay';
-            this.diag.iceProbe = 'relay-fallback';
+            this._recordP2PFlap(peer);
+            this._refreshDiagIceProbe();
           }
-          if (this.opts.transportMode !== 'relay' && (peer.p2pRestartAttempt || 0) < 2) {
+          const inCooldown = !!(peer.p2pCooldownUntil && Date.now() < peer.p2pCooldownUntil);
+          if (!inCooldown && this.opts.transportMode !== 'relay' && (peer.p2pRestartAttempt || 0) < 2) {
             peer.p2pRestartAttempt = (peer.p2pRestartAttempt || 0) + 1;
             clearTimeout(peer.p2pRestartTimer);
             peer.p2pRestartTimer = setTimeout(() => {
@@ -1209,6 +1277,7 @@
             this._emit('peer-leave', { id: oldId });
           }
         }
+        this._emit('peers-sync', { ids: Array.from(incomingIds) });
         this._emit('status', {
           state: 'connected',
           selfId: this.selfId,
@@ -1216,6 +1285,7 @@
           roomHint: this.roomHint
         });
         for (const p of incomingPeers) await this._registerPeer(p);
+        this._refreshDiagIceProbe();
         return;
       }
       if (msg.type === 'peer-join') {
@@ -1235,6 +1305,7 @@
         if (peer) {
           this._teardownPeer(peer, this._hasActiveMediaSessions());
           this.peers.delete(msg.id);
+          this._refreshDiagIceProbe();
           this._emit('peer-leave', { id: msg.id });
         }
         return;
