@@ -655,6 +655,8 @@
       justify-content: center;
       padding: 16px;
     }
+    /* All action/approval/invite modals MUST stack above #modal-viewer (100) and #call-stage.floating (130) */
+    .modal-backdrop:not(.viewer-backdrop) { z-index: 180; }
     .modal-backdrop.open { display: flex; }
     .modal-card {
       width: 100%; max-width: 420px; max-height: 86dvh;
@@ -725,7 +727,7 @@
       box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
       opacity: 0; pointer-events: none;
       transition: opacity 0.18s, transform 0.18s;
-      z-index: 200; white-space: nowrap;
+      z-index: 240; white-space: nowrap;
     }
     .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
@@ -1621,7 +1623,6 @@
           <button type="button" class="call-btn" id="btn-call-float"><span data-zh>悬浮</span><span data-en>Float</span></button>
           <button type="button" class="call-btn" id="btn-call-audio-dn"><span data-zh>音频降噪</span><span data-en>Audio DN</span></button>
           <button type="button" class="call-btn" id="btn-call-video-dn"><span data-zh>视频降噪</span><span data-en>Video DN</span></button>
-          <button type="button" class="call-btn" id="btn-call-vbg"><span data-zh>背景虚化</span><span data-en>Blur BG</span></button>
         </div>
         <div class="call-ctrl-group">
           <button type="button" class="call-btn" id="btn-remote-mute"><span data-zh>静音对方</span><span data-en>Mute Peer</span></button>
@@ -3925,27 +3926,27 @@
           lbl.textContent = t('重连中…', 'Reconnecting…');
         }
       }
-      const dedupPeerInUi = (p) => {
-        if (!p || !p.deviceId) return;
-        for (const [oldId, oldPeer] of Array.from(state.peers.entries())) {
-          if (oldId !== p.id && oldPeer.deviceId === p.deviceId) state.peers.delete(oldId);
-        }
-      };
-      client.on('status', (s) => { updateConnBadge(s); updateDiagnostics(); });
-      client.on('peers-reset', () => { state.peers.clear(); renderPeers(); updateDiagnostics(); if (window.kwikrWorkspace?.renderAssistPeers) window.kwikrWorkspace.renderAssistPeers(); });
-      client.on('peers-sync', ({ ids }) => {
-        const keep = new Set(ids || []);
-        for (const id of Array.from(state.peers.keys())) {
-          if (!keep.has(id)) state.peers.delete(id);
+      const syncPeersFromClient = () => {
+        state.peers.clear();
+        const seenDev = new Set();
+        for (const p of client.getPeers()) {
+          if (!p || !p.id) continue;
+          const dk = p.deviceId || p.id;
+          if (seenDev.has(dk)) continue;
+          seenDev.add(dk);
+          state.peers.set(p.id, p);
         }
         renderPeers();
         updateDiagnostics();
         if (window.kwikrWorkspace?.renderAssistPeers) window.kwikrWorkspace.renderAssistPeers();
-      });
+      };
+      client.on('status', (s) => { updateConnBadge(s); updateDiagnostics(); });
+      client.on('peers-reset', syncPeersFromClient);
+      client.on('peers-sync', syncPeersFromClient);
       client.on('rtt', () => updateDiagnostics());
-      client.on('peer-join', (p) => { dedupPeerInUi(p); state.peers.set(p.id, p); renderPeers(); updateDiagnostics(); if (window.kwikrWorkspace?.renderAssistPeers) window.kwikrWorkspace.renderAssistPeers(); });
-      client.on('peer-update', (p) => { dedupPeerInUi(p); state.peers.set(p.id, p); renderPeers(); updateDiagnostics(); if (window.kwikrWorkspace?.renderAssistPeers) window.kwikrWorkspace.renderAssistPeers(); });
-      client.on('peer-leave', ({ id }) => { state.peers.delete(id); renderPeers(); updateDiagnostics(); if (window.kwikrWorkspace?.renderAssistPeers) window.kwikrWorkspace.renderAssistPeers(); });
+      client.on('peer-join', syncPeersFromClient);
+      client.on('peer-update', syncPeersFromClient);
+      client.on('peer-leave', syncPeersFromClient);
       document.addEventListener('visibilitychange', () => {
         if (!document.hidden) client.ensureAlive();
       });

@@ -584,9 +584,9 @@
   /* ---------------- 4b. Video Call, A/V Effects (Denoise + Virtual BG) & Remote Control ---------------- */
   const lsRead = (k, d) => { try { const v = localStorage.getItem(k); return v !== null ? v : d; } catch (_) { return d; } };
   const lsWrite = (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} };
+  try { localStorage.removeItem('kwikr_vbg_blur'); } catch (_) {}
   let audioDnEnabled = lsRead('kwikr_audio_dn', '0') === '1';
   let videoDnEnabled = lsRead('kwikr_video_dn', '0') === '1';
-  let vbgBlur = lsRead('kwikr_vbg_blur', '0') === '1';
   let allowRemoteAv = lsRead('kwikr_remote_av', '0') === '1';
   let callPanelMode = 'auto'; // 'auto' | 'open' | 'collapsed'
   let callLayout = ['pip', 'lr', 'tb'].includes(lsRead('kwikr_call_layout', 'pip')) ? lsRead('kwikr_call_layout', 'pip') : 'pip';
@@ -613,7 +613,6 @@
 
   const btnAudioDn = $('btn-call-audio-dn');
   const btnVideoDn = $('btn-call-video-dn');
-  const btnVbg = $('btn-call-vbg');
   const btnCallFit = $('btn-call-fit');
   const btnCallFloat = $('btn-call-float');
   const btnCallUnfloat = $('btn-call-unfloat');
@@ -650,7 +649,6 @@
   const syncFxUi = () => {
     if (btnAudioDn) btnAudioDn.classList.toggle('active', audioDnEnabled);
     if (btnVideoDn) btnVideoDn.classList.toggle('active', videoDnEnabled);
-    if (btnVbg) btnVbg.classList.toggle('active', vbgBlur);
     const wrap = $('call-video-wrap');
     if (wrap) {
       wrap.classList.toggle('layout-lr', callLayout === 'lr');
@@ -669,7 +667,6 @@
     if (btnCallFloat) btnCallFloat.textContent = callFloating ? t('归位', 'Dock') : t('悬浮', 'Float');
     requestAnimationFrame(applyCallPipPos);
   };
-  function refreshVbgLabels() { syncFxUi(); }
   syncFxUi();
   window.addEventListener('resize', () => { if (callLayout === 'pip' && callPipPos) applyCallPipPos(); });
 
@@ -954,26 +951,25 @@
     syncFxUi();
   };
 
-  const onBlurStatus = (st) => {
-    if (st === 'loading') toast(t('正在加载 AI 人像分割模型…', 'Loading AI portrait segmentation model…'));
-    else if (st === 'ai') toast(t('AI 人像背景虚化已启用', 'AI portrait blur enabled'));
-    else if (st === 'fallback') toast(t('离线模式：已使用柔焦虚化', 'Offline: using soft bokeh fallback'));
-  };
+  function autoFloatCallIfViewing() {
+    if ($('modal-viewer')?.classList.contains('open') && client.voiceSession) {
+      setCallFloating(true);
+    }
+  }
 
   async function ensureVideoEffectPipeline() {
     const v = client.voiceSession;
     if (!v || !v.videoEnabled) return;
-    const needFx = videoDnEnabled || vbgBlur;
     const rawStream = v.rawVideoStream;
     if (!rawStream) return;
-    if (needFx && window.KwikrAv) {
+    if (videoDnEnabled && window.KwikrAv) {
       if (!videoProc) {
-        videoProc = KwikrAv.createVideoProcessor(rawStream, { denoise: videoDnEnabled, blur: vbgBlur, onBlurStatus });
+        videoProc = KwikrAv.createVideoProcessor(rawStream, { denoise: true });
         await client.replaceVoiceVideoTrack(videoProc.track, true);
       } else {
-        videoProc.setOptions({ denoise: videoDnEnabled, blur: vbgBlur });
+        videoProc.setOptions({ denoise: true });
       }
-    } else if (!needFx && videoProc) {
+    } else if (!videoDnEnabled && videoProc) {
       const rawTrack = rawStream.getVideoTracks()[0];
       if (rawTrack) await client.replaceVoiceVideoTrack(rawTrack, true);
       videoProc.destroy();
@@ -998,13 +994,14 @@
         audio: false
       });
       let outTrack = rawStream.getVideoTracks()[0];
-      if ((videoDnEnabled || vbgBlur) && window.KwikrAv) {
+      if (videoDnEnabled && window.KwikrAv) {
         if (videoProc) { try { videoProc.destroy(); } catch (_) {} }
-        videoProc = KwikrAv.createVideoProcessor(rawStream, { denoise: videoDnEnabled, blur: vbgBlur, onBlurStatus });
+        videoProc = KwikrAv.createVideoProcessor(rawStream, { denoise: true });
         outTrack = videoProc.track;
       }
       await client.setVoiceVideo(true, { rawVideoStream: rawStream, videoTrack: outTrack });
       if (callPanelMode === 'collapsed') callPanelMode = 'auto';
+      autoFloatCallIfViewing();
       syncFxUi();
     } catch (err) {
       toast(err && err.name === 'NotAllowedError' ? t('已拒绝摄像头权限', 'Camera permission denied') : fmtErr(err));
@@ -1039,15 +1036,16 @@
           audio: false
         });
         videoTrack = rawVideoStream.getVideoTracks()[0] || null;
-        if ((videoDnEnabled || vbgBlur) && window.KwikrAv) {
+        if (videoDnEnabled && window.KwikrAv) {
           if (videoProc) { try { videoProc.destroy(); } catch (_) {} }
-          videoProc = KwikrAv.createVideoProcessor(rawVideoStream, { denoise: videoDnEnabled, blur: vbgBlur, onBlurStatus });
+          videoProc = KwikrAv.createVideoProcessor(rawVideoStream, { denoise: true });
           videoTrack = videoProc.track;
         }
         callPanelMode = 'open';
       } catch (_) {}
     }
     await client.startVoice(peerId, { video: !!videoTrack, audioTrack, rawVideoStream, videoTrack });
+    autoFloatCallIfViewing();
     syncFxUi();
   }
 
@@ -1076,8 +1074,8 @@
           audio: false
         });
         videoTrack = rawVideoStream.getVideoTracks()[0] || null;
-        if ((videoDnEnabled || vbgBlur) && window.KwikrAv) {
-          videoProc = KwikrAv.createVideoProcessor(rawVideoStream, { denoise: videoDnEnabled, blur: vbgBlur, onBlurStatus });
+        if (videoDnEnabled && window.KwikrAv) {
+          videoProc = KwikrAv.createVideoProcessor(rawVideoStream, { denoise: true });
           videoTrack = videoProc.track;
         }
         callPanelMode = 'open';
@@ -1086,6 +1084,7 @@
       }
     }
     await client.acceptVoice(null, { video: !!videoTrack, audioTrack, rawVideoStream, videoTrack }).catch((err) => toast(err?.message || String(err)));
+    autoFloatCallIfViewing();
     syncFxUi();
   }
 
@@ -1124,7 +1123,7 @@
   client.on('voice-camera-flipped', ({ rawStream }) => {
     if (videoProc && rawStream) {
       videoProc.destroy();
-      videoProc = KwikrAv.createVideoProcessor(rawStream, { denoise: videoDnEnabled, blur: vbgBlur, onBlurStatus });
+      videoProc = KwikrAv.createVideoProcessor(rawStream, { denoise: videoDnEnabled });
       client.replaceVoiceVideoTrack(videoProc.track, true);
     }
     const lv = $('call-local-video');
@@ -1157,13 +1156,6 @@
     syncFxUi();
     ensureVideoEffectPipeline();
     toast(videoDnEnabled ? t('已开启视频降噪', 'Video denoise enabled') : t('已关闭视频降噪', 'Video denoise disabled'));
-  };
-  if (btnVbg) btnVbg.onclick = () => {
-    vbgBlur = !vbgBlur;
-    lsWrite('kwikr_vbg_blur', vbgBlur ? '1' : '0');
-    syncFxUi();
-    ensureVideoEffectPipeline();
-    toast(vbgBlur ? t('已开启背景虚化', 'Background blur enabled') : t('已关闭背景虚化', 'Background blur disabled'));
   };
 
   const btnRemoteMute = $('btn-remote-mute');
@@ -1230,9 +1222,19 @@
     const wrap = $('call-video-wrap');
     const grid = $('call-group-grid');
     if (!wrap || !grid) return;
-    const parts = (v && Array.isArray(v.participants))
+    const rawParts = (v && Array.isArray(v.participants))
       ? v.participants
       : (v && v.participants instanceof Map ? Array.from(v.participants.values()) : []);
+    // Defensive dedup by persistent deviceId so reconnecting peers can NEVER create duplicate video tiles
+    const seenDev = new Set();
+    const parts = [];
+    for (const p of rawParts) {
+      if (!p || !p.peerId) continue;
+      const dk = p.peerDeviceId || p.peerId;
+      if (seenDev.has(dk)) continue;
+      seenDev.add(dk);
+      parts.push(p);
+    }
     const isGroup = !!(v && parts.length >= 2);
     wrap.classList.toggle('group-mode', isGroup);
     if (btnCallLayoutMode) {
@@ -1605,6 +1607,20 @@
     screenPcmPlayer.setMuted(!!appState?.viewerMuted);
     screenPcmPlayer.enqueue(payload.bytes, payload.sampleRate);
   });
+  client.on('voice-peer-rebound', ({ oldPeerId, peerId }) => {
+    if (!oldPeerId || !peerId || oldPeerId === peerId) return;
+    if (groupRemoteStreams.has(oldPeerId)) {
+      groupRemoteStreams.set(peerId, groupRemoteStreams.get(oldPeerId));
+      groupRemoteStreams.delete(oldPeerId);
+    }
+    if (remoteAudioMap.has(oldPeerId)) {
+      remoteAudioMap.set(peerId, remoteAudioMap.get(oldPeerId));
+      remoteAudioMap.delete(oldPeerId);
+    }
+    callTileOrder = callTileOrder.map((id) => (id === oldPeerId ? peerId : id));
+    if (callSpotlightId === oldPeerId) callSpotlightId = peerId;
+    if (client.voiceSession) syncGroupCallGrid(client._voiceSummary ? client._voiceSummary() : client.voiceSession);
+  });
   client.on('voice-peer-left', ({ peerId, peerName }) => {
     groupRemoteStreams.delete(peerId);
     const e = remoteAudioMap.get(peerId);
@@ -1674,6 +1690,7 @@
       } catch (_) {}
     }
     await client.joinRoomCall(cid, { video: !!videoTrack, audioTrack, rawVideoStream, videoTrack }).catch((err) => toast(fmtErr(err)));
+    autoFloatCallIfViewing();
     $('room-call-banner')?.classList.remove('active');
   };
   if (btnRoomCallJoin) btnRoomCallJoin.onclick = () => doJoinRoomCall(false);
@@ -2933,11 +2950,17 @@
   };
   const toggleVoiceForPeer = (peerId) => {
     if (client.voiceSession) {
-      if (peerId && client.voiceSession.peerId === peerId) {
-        focusCallPanel();
+      const inCall = (client.voiceSession.participants && peerId && client.voiceSession.participants.has(peerId)) ||
+        client.voiceSession.peerId === peerId;
+      if (!peerId || inCall) {
+        if ($('modal-viewer')?.classList.contains('open')) setCallFloating(true);
+        else focusCallPanel();
         return;
       }
-      toast(t(`当前正在与 ${client.voiceSession.peerName} 通话，请先挂断`, `Busy on a call with ${client.voiceSession.peerName}`));
+      client.inviteToCall(peerId).then(() => {
+        autoFloatCallIfViewing();
+        toast(t('已邀请对方加入当前通话', 'Invited peer to current call'));
+      }).catch((err) => toast(fmtErr(err)));
       return;
     }
     if (!peerId) { toast(t('未找到对方设备', 'No active peer')); return; }
@@ -3367,7 +3390,7 @@
     renderCloudProfiles();
     renderAssistPeers();
     refreshQualityOptionLabels();
-    refreshVbgLabels();
+    syncFxUi();
     syncOsLaserBtn();
     if (client.voiceSession) syncVoiceBanner(client.voiceSession);
     $('btn-viewer-rot').textContent = `${t('旋转', 'Rotate')} ${viewerRotation}°`;

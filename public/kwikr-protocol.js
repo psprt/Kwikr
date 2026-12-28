@@ -41,7 +41,7 @@
   const MEDIA_MAX_WIDTH = 1440;
   const HEARTBEAT_MS = 10000;
   const SESSION_GRACE_MS = 25000;
-  const ICE_DISCONNECT_GRACE_MS = 2800;
+  const ICE_DISCONNECT_GRACE_MS = 4000;
   const ICE_RESTART_BACKOFFS = [2500, 7000, 16000];
   const AUDIO_SAMPLE_RATE = 16000;
   const AUDIO_FRAME_SAMPLES = 640; // 40ms @ 16kHz mono
@@ -627,8 +627,8 @@
         clearBgInterval(this.pingTimer);
         this.pingTimer = createBgInterval(() => {
           if (ws.readyState !== WebSocket.OPEN) return;
-          // Actively detect silent proxy/TUN half-open drops
-          if (this._lastRxAt && Date.now() - this._lastRxAt > 24000) {
+          // Actively detect silent proxy/TUN half-open drops (generous window to avoid jitter churn)
+          if (this._lastRxAt && Date.now() - this._lastRxAt > 38000) {
             try { ws.close(); } catch (_) {}
             return;
           }
@@ -890,12 +890,11 @@
     _recordP2PFlap(peer) {
       const now = Date.now();
       const arr = Array.isArray(peer.p2pFlapTimes) ? peer.p2pFlapTimes : [];
-      const kept = arr.filter((t) => now - t < 30000);
+      const kept = arr.filter((t) => now - t < 90000);
       kept.push(now);
       peer.p2pFlapTimes = kept;
-      if (kept.length >= 2) {
-        peer.p2pCooldownUntil = now + 60000;
-      }
+      // 1st flap -> 45s cooldown; 2nd flap within 90s -> 5 min cooldown locked peacefully on relay
+      peer.p2pCooldownUntil = now + (kept.length >= 2 ? 300000 : 45000);
     }
 
     _scheduleP2PStart(peer) {
@@ -968,6 +967,8 @@
       };
       this.peers.set(peer.id, peer);
       await this._derivePeerKey(peer);
+      // Async guard: if peer was torn down or replaced during await deriveSession, abort cleanly!
+      if (this.peers.get(peer.id) !== peer) return;
       this._emit('peer-join', this._peerPublic(peer));
       // Flush any stop signals queued while disconnected / reconnecting
       if (peer.deviceId && this._pendingStops && this._pendingStops.length) {
@@ -993,6 +994,8 @@
       if (!peer.pubKey || !this.ecdhKeys) return;
       try {
         const { aesKey, sas } = await deriveSession(this.ecdhKeys.privateKey, peer.pubKey);
+        // Async guard: prevent stale replaced peer from emitting phantom peer-update or rebinding sessions
+        if (this.peers.get(peer.id) !== peer) return;
         peer.aesKey = aesKey;
         peer.sas = sas;
         this._emit('peer-update', this._peerPublic(peer));
@@ -1012,33 +1015,32 @@
 
     _tryRebindSessions(peer) {
       if (!peer || !peer.aesKey) return;
-      const match = (s) => s && (
-        s.peerId === peer.id ||
-        (peer.deviceId && s.peerDeviceId && s.peerDeviceId === peer.deviceId)
-      );
-      if (match(this.outgoingShare)) {
+      if (this.outgoingShare) {
         const s = this.outgoingShare;
-        const rebound = s.peerId !== peer.id || s.status === 'reconnecting';
-        s.peerId = peer.id;
-        s.peerName = peer.name;
-        this._clearSessionGrace(s);
-        if (rebound) {
+        const vc = this._findShareViewer(s, peer);
+        if (vc) {
+          this._syncSharePrimary(s);
+          this._clearSessionGrace(s);
           s.status = 'live';
-          this._sendSignal(peer.id, 'ktp-media-resume', { sessionId: s.sessionId, route: s.route });
-          if (s.route === 'relay') {
+          this._sendSignal(peer.id, 'ktp-media-resume', { sessionId: s.sessionId, route: vc.route });
+          if (vc.route === 'relay') {
             this._stopMediaRelayPump(s);
             this._startMediaRelayPump(peer, s);
             if (s.audio) this._startScreenAudioRelay(peer, s);
-          } else if (s.mediaPc && s.mediaPc.iceConnectionState === 'disconnected') {
-            this._scheduleMediaIceRestart(peer, s, true);
+          } else if (vc.mediaPc && vc.mediaPc.iceConnectionState === 'disconnected') {
+            this._scheduleMediaIceRestart(peer, s, true, vc);
           }
           this._emit('media-out-state', this._mediaOutSummary());
         }
       }
-      if (match(this.incomingShare)) {
+      if (this.incomingShare && (
+        this.incomingShare.peerId === peer.id ||
+        (peer.deviceId && this.incomingShare.peerDeviceId && this.incomingShare.peerDeviceId === peer.deviceId)
+      )) {
         const inc = this.incomingShare;
         const rebound = inc.peerId !== peer.id || inc.status === 'reconnecting';
         inc.peerId = peer.id;
+        inc.peerDeviceId = peer.deviceId || inc.peerDeviceId;
         inc.peerName = peer.name;
         inc.sas = peer.sas;
         this._clearSessionGrace(inc);
@@ -1048,21 +1050,20 @@
           this._emit('media-in-state', this._mediaInSummary());
         }
       }
-      if (match(this.voiceSession)) {
+      if (this.voiceSession) {
         const v = this.voiceSession;
-        const rebound = v.peerId !== peer.id || v.status === 'reconnecting';
-        v.peerId = peer.id;
-        v.peerName = peer.name;
-        v.peerSas = peer.sas;
-        this._clearSessionGrace(v);
-        if (rebound) {
+        const cp = this._findCallParticipant(v, peer);
+        if (cp) {
+          this._syncVoicePrimary(v);
+          this._clearSessionGrace(v);
           v.status = 'live';
-          this._sendSignal(peer.id, 'ktp-voice-resume', { sessionId: v.sessionId, route: v.route });
-          if (v.route === 'relay') {
+          this._sendSignal(peer.id, 'ktp-voice-resume', { sessionId: v.sessionId, route: cp.route });
+          if (cp.route === 'relay') {
             this._stopVoiceRelayPump(v);
             this._startVoiceRelayPump(peer, v);
-          } else if (v.voicePc && v.voicePc.iceConnectionState === 'disconnected' && v.direction === 'out') {
-            this._scheduleVoiceIceRestart(peer, v, true);
+            if (v.videoEnabled) this._startVoiceVideoRelayPump(peer, v);
+          } else if (cp.voicePc && cp.voicePc.iceConnectionState === 'disconnected' && cp.direction === 'out') {
+            this._scheduleVoiceIceRestart(peer, v, true, cp);
           }
           this._emit('voice-state', this._voiceSummary());
         }
@@ -1146,7 +1147,7 @@
           this._scheduleSessionGrace('media-in', this.incomingShare);
         }
         if (this.voiceSession && this.voiceSession.participants && this.voiceSession.participants.has(peer.id)) {
-          this._scheduleSessionGrace('voice', this.voiceSession);
+          this._scheduleCallPeerGrace(this.voiceSession, peer.id);
         }
       } else {
         if (this.outgoingShare && this.outgoingShare.viewers && this.outgoingShare.viewers.has(peer.id)) {
@@ -1984,7 +1985,11 @@
           this._sendThrottledNack(peer.id, 'ktp-voice-stop', payload?.sessionId);
           return;
         }
-        const cp = this._ensureCallParticipant(v, peer, 'in');
+        const cp = this._findCallParticipant(v, peer);
+        if (!cp) {
+          this._sendThrottledNack(peer.id, 'ktp-voice-stop', payload?.sessionId);
+          return;
+        }
         if (payload.route === 'relay') {
           cp.route = 'relay';
           cp.status = 'live';
@@ -2011,7 +2016,11 @@
             if (st?.sessionId) this._sendThrottledNack(peer.id, 'ktp-voice-stop', st.sessionId);
             return;
           }
-          const cp = this._ensureCallParticipant(v, peer, 'in');
+          const cp = this._findCallParticipant(v, peer);
+          if (!cp) {
+            this._sendThrottledNack(peer.id, 'ktp-voice-stop', st.sessionId);
+            return;
+          }
           if (typeof st.muted === 'boolean') cp.remoteMuted = st.muted;
           if (typeof st.videoEnabled === 'boolean') cp.remoteVideoEnabled = st.videoEnabled;
           if (typeof st.allowRemoteControl === 'boolean') cp.remoteAllowControl = st.allowRemoteControl;
@@ -2051,7 +2060,11 @@
           this._sendThrottledNack(peer.id, 'ktp-voice-stop', payload?.sessionId);
           return;
         }
-        const cp = this._ensureCallParticipant(v, peer, 'in');
+        const cp = this._findCallParticipant(v, peer);
+        if (!cp) {
+          this._sendThrottledNack(peer.id, 'ktp-voice-stop', payload?.sessionId);
+          return;
+        }
         cp.peerId = peer.id;
         cp.peerDeviceId = peer.deviceId || cp.peerDeviceId;
         this._clearSessionGrace(v);
@@ -2605,15 +2618,33 @@
       };
     }
 
-    _ensureShareViewer(share, peer) {
-      if (!share.viewers) share.viewers = new Map();
+    _findShareViewer(share, peer) {
+      if (!share || !share.viewers || !peer) return null;
       let vc = share.viewers.get(peer.id);
       if (vc) {
         vc.peerName = peer.name || vc.peerName;
         vc.peerDeviceId = peer.deviceId || vc.peerDeviceId;
         return vc;
       }
-      vc = {
+      if (peer.deviceId) {
+        for (const [oldId, existing] of Array.from(share.viewers.entries())) {
+          if (existing.peerDeviceId && existing.peerDeviceId === peer.deviceId) {
+            share.viewers.delete(oldId);
+            existing.peerId = peer.id;
+            existing.peerName = peer.name || existing.peerName;
+            share.viewers.set(peer.id, existing);
+            return existing;
+          }
+        }
+      }
+      return null;
+    }
+
+    _ensureShareViewer(share, peer) {
+      if (!share.viewers) share.viewers = new Map();
+      const found = this._findShareViewer(share, peer);
+      if (found) return found;
+      const vc = {
         peerId: peer.id,
         peerDeviceId: peer.deviceId || '',
         peerName: peer.name || 'Device',
@@ -4024,16 +4055,58 @@
       };
     }
 
+    _scheduleCallPeerGrace(v, peerId) {
+      if (!v || !v.participants) return;
+      const cp = v.participants.get(peerId);
+      if (!cp || cp.graceTimer) return;
+      cp.status = 'reconnecting';
+      cp.graceTimer = setTimeout(() => {
+        cp.graceTimer = null;
+        if (this.voiceSession === v && v.participants.get(peerId) === cp) {
+          this._removeCallParticipant(peerId, 'timeout', false);
+        }
+      }, SESSION_GRACE_MS);
+      this._emit('voice-state', this._voiceSummary());
+    }
+
+    _findCallParticipant(v, peer) {
+      if (!v || !v.participants || !peer) return null;
+      const direct = v.participants.get(peer.id);
+      if (direct) {
+        direct.peerName = peer.name || direct.peerName;
+        direct.peerDeviceId = peer.deviceId || direct.peerDeviceId;
+        direct.peerSas = peer.sas || direct.peerSas;
+        if (direct.graceTimer) { clearTimeout(direct.graceTimer); direct.graceTimer = null; }
+        return direct;
+      }
+      if (peer.deviceId) {
+        for (const [oldId, existing] of Array.from(v.participants.entries())) {
+          if (existing.peerDeviceId && existing.peerDeviceId === peer.deviceId) {
+            v.participants.delete(oldId);
+            if (existing.graceTimer) { clearTimeout(existing.graceTimer); existing.graceTimer = null; }
+            existing.peerId = peer.id;
+            existing.peerName = peer.name || existing.peerName;
+            existing.peerSas = peer.sas || existing.peerSas;
+            v.participants.set(peer.id, existing);
+            this._emit('voice-peer-rebound', {
+              sessionId: v.sessionId,
+              oldPeerId: oldId,
+              peerId: peer.id,
+              peerName: existing.peerName,
+              peerDeviceId: existing.peerDeviceId
+            });
+            return existing;
+          }
+        }
+      }
+      return null;
+    }
+
     _ensureCallParticipant(v, peer, direction = 'out') {
       if (!v.participants) v.participants = new Map();
-      let cp = v.participants.get(peer.id);
-      if (cp) {
-        cp.peerName = peer.name || cp.peerName;
-        cp.peerDeviceId = peer.deviceId || cp.peerDeviceId;
-        cp.peerSas = peer.sas || cp.peerSas;
-        return cp;
-      }
-      cp = {
+      const found = this._findCallParticipant(v, peer);
+      if (found) return found;
+      const cp = {
         peerId: peer.id,
         peerDeviceId: peer.deviceId || '',
         peerName: peer.name || 'Device',
@@ -4052,13 +4125,14 @@
         fallbackTimer: null,
         disconnectTimer: null,
         iceRestartTimer: null,
+        graceTimer: null,
         iceRestartAttempt: 0,
         makingOffer: false,
         ignoreOffer: false,
         pendingIce: []
       };
       v.participants.set(peer.id, cp);
-      if (v.participants.size >= 2) v.isGroup = true;
+      v.isGroup = v.participants.size >= 2;
       return cp;
     }
 
@@ -4083,7 +4157,7 @@
         v.voicePc = first.voicePc || null;
         v.videoSender = first.videoSender || null;
       }
-      if (v.participants.size >= 2) v.isGroup = true;
+      v.isGroup = v.participants.size >= 2;
     }
 
     _voiceSummary() {
@@ -4092,6 +4166,7 @@
       const participants = v.participants
         ? Array.from(v.participants.values()).map((cp) => ({
             peerId: cp.peerId,
+            peerDeviceId: cp.peerDeviceId || '',
             peerName: cp.peerName,
             peerSas: cp.peerSas || '----',
             route: cp.route,
@@ -4117,7 +4192,7 @@
         remoteAllowControl: !!v.remoteAllowControl,
         allowRemoteControl: !!v.allowRemoteControl,
         facingMode: v.facingMode || 'user',
-        isGroup: participants.length >= 2 || !!v.isGroup,
+        isGroup: participants.length >= 2,
         participantCount: participants.length + 1,
         participants
       };
@@ -4599,6 +4674,7 @@
       clearTimeout(cp.fallbackTimer); cp.fallbackTimer = null;
       clearTimeout(cp.disconnectTimer); cp.disconnectTimer = null;
       clearTimeout(cp.iceRestartTimer); cp.iceRestartTimer = null;
+      clearTimeout(cp.graceTimer); cp.graceTimer = null;
       if (cp.voicePc) { try { cp.voicePc.close(); } catch (_) {} cp.voicePc = null; }
       if (notify && this.ws && this.ws.readyState === WebSocket.OPEN) {
         this._sendSignal(peerId, 'ktp-voice-stop', { sessionId: v.sessionId, reason });
@@ -4632,6 +4708,7 @@
           clearTimeout(cp.fallbackTimer);
           clearTimeout(cp.disconnectTimer);
           clearTimeout(cp.iceRestartTimer);
+          clearTimeout(cp.graceTimer);
           if (cp.voicePc) { try { cp.voicePc.close(); } catch (_) {} cp.voicePc = null; }
         }
         v.participants.clear();
@@ -4830,7 +4907,8 @@
     async _handleVoiceSdp(peer, payload) {
       const v = this.voiceSession;
       if (!v || v.sessionId !== payload?.sessionId || !payload.sdp) return;
-      const cp = this._ensureCallParticipant(v, peer, 'in');
+      const cp = this._findCallParticipant(v, peer);
+      if (!cp) return;
       if (payload.sdp.type === 'answer' && cp.voicePc) {
         try {
           await cp.voicePc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
@@ -4939,7 +5017,8 @@
     async _handleVoiceIce(peer, payload) {
       const v = this.voiceSession;
       if (!v || v.sessionId !== payload?.sessionId || !payload.candidate) return;
-      const cp = this._ensureCallParticipant(v, peer, 'in');
+      const cp = this._findCallParticipant(v, peer);
+      if (!cp) return;
       if (cp.voicePc && cp.voicePc.remoteDescription) {
         try { await cp.voicePc.addIceCandidate(new RTCIceCandidate(payload.candidate)); } catch (_) {}
       } else {
