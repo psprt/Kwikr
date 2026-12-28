@@ -181,6 +181,10 @@
       if (!u8 || u8.byteLength < 2) return;
       this.unlock();
       if (!this.ctx || !this.gain) return;
+      if (this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+        return;
+      }
       const rate = sr || this.sampleRate;
       const view = new Int16Array(u8.buffer, u8.byteOffset, Math.floor(u8.byteLength / 2));
       const f32 = new Float32Array(view.length);
@@ -197,8 +201,8 @@
       src.buffer = buf;
       src.connect(this.gain);
       const now = this.ctx.currentTime;
-      if (this.nextPlayTime < now + 0.015 || this.nextPlayTime > now + 0.40) {
-        this.nextPlayTime = now + 0.10; // 100ms target jitter buffer
+      if (this.nextPlayTime < now + 0.012 || this.nextPlayTime > now + 0.45) {
+        this.nextPlayTime = now + 0.12; // 120ms target jitter buffer
       }
       try {
         src.start(this.nextPlayTime);
@@ -208,6 +212,14 @@
     }
     reset() {
       this.nextPlayTime = 0;
+      if (this.ctx && this.gain) {
+        try {
+          this.gain.disconnect();
+          this.gain = this.ctx.createGain();
+          this.gain.gain.value = this.muted ? 0 : 1;
+          this.gain.connect(this.ctx.destination);
+        } catch (_) {}
+      }
     }
   }
   const voicePcmPlayer = new PcmJitterPlayer(16000);
@@ -219,6 +231,17 @@
 
   const voiceAudio = new Audio();
   voiceAudio.autoplay = true;
+  voiceAudio.playsInline = true;
+  voiceAudio.setAttribute('playsinline', '');
+  const unlockActiveAudio = () => {
+    if (client.voiceSession || client.incomingShare) {
+      voicePcmPlayer.unlock();
+      screenPcmPlayer.unlock();
+      if (voiceAudio.srcObject && voiceAudio.paused) voiceAudio.play().catch(() => {});
+    }
+  };
+  document.addEventListener('pointerdown', unlockActiveAudio, { passive: true });
+  document.addEventListener('touchstart', unlockActiveAudio, { passive: true });
   client.on('voice-invite', (v) => {
     $('voice-inv-from').textContent = v.peerName;
     $('voice-inv-meta').textContent = `KTP/1 Voice · 🔒 ${v.peerSas}`;

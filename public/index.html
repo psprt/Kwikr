@@ -2891,6 +2891,7 @@
         $('modal-media-invite').classList.add('open');
       });
       client.on('media-in-state', (inc) => {
+        if (!inc || inc.status === 'invited') return;
         if (!$('modal-viewer').classList.contains('open')) openViewerModal(inc);
         else updateViewerMeta(inc);
       });
@@ -2915,38 +2916,60 @@
       });
 
       let frameRenderBusy = false;
-      client.on('media-in-frame', async (payload) => {
+      let pendingRelayFrame = null;
+      const drawRelayFrame = async (payload) => {
         if (!$('modal-viewer').classList.contains('open')) openViewerModal(client.incomingShare || payload);
-        if (frameRenderBusy) return;
+        if (frameRenderBusy) {
+          pendingRelayFrame = payload;
+          return;
+        }
         frameRenderBusy = true;
-        const url = URL.createObjectURL(payload.blob);
+        let bmp = null;
+        let url = '';
         try {
-          const img = new Image();
-          await new Promise((resolve, reject) => {
-            img.onload = resolve;
-            img.onerror = reject;
-            img.src = url;
-          });
-          if (!client.incomingShare) return;
+          let src, w, h;
+          if (typeof createImageBitmap === 'function') {
+            bmp = await createImageBitmap(payload.blob);
+            src = bmp; w = bmp.width; h = bmp.height;
+          } else {
+            url = URL.createObjectURL(payload.blob);
+            const img = new Image();
+            await new Promise((resolve, reject) => {
+              img.onload = resolve;
+              img.onerror = reject;
+              img.src = url;
+            });
+            src = img; w = img.naturalWidth; h = img.naturalHeight;
+          }
+          if (!client.incomingShare || !w || !h) return;
           const canvas = $('viewer-canvas');
-          if (canvas.width !== img.naturalWidth || canvas.height !== img.naturalHeight) {
-            canvas.width = img.naturalWidth;
-            canvas.height = img.naturalHeight;
+          if (canvas.width !== w || canvas.height !== h) {
+            canvas.width = w;
+            canvas.height = h;
           }
           const ctx = canvas.getContext('2d', { alpha: false });
-          ctx.drawImage(img, 0, 0);
+          ctx.drawImage(src, 0, 0);
           $('viewer-stage').classList.remove('mode-webrtc');
           $('viewer-stage').classList.add('mode-relay');
           $('viewer-waiting').style.display = 'none';
-          client.incomingShare.width = img.naturalWidth;
-          client.incomingShare.height = img.naturalHeight;
+          client.incomingShare.width = w;
+          client.incomingShare.height = h;
           updateViewerMeta(client.incomingShare);
         } catch (_) {}
         finally {
-          URL.revokeObjectURL(url);
+          if (bmp && typeof bmp.close === 'function') { try { bmp.close(); } catch (_) {} }
+          if (url) URL.revokeObjectURL(url);
           frameRenderBusy = false;
+          if (pendingRelayFrame && client.incomingShare) {
+            const next = pendingRelayFrame;
+            pendingRelayFrame = null;
+            drawRelayFrame(next);
+          } else {
+            pendingRelayFrame = null;
+          }
         }
-      });
+      };
+      client.on('media-in-frame', drawRelayFrame);
 
       client.on('media-ended', (ev) => {
         if (ev.direction === 'out') {

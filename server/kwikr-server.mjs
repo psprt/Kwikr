@@ -93,11 +93,11 @@ function attachWsDecoder(socket, onMessage, onClose) {
 
   const sendText = (str) => {
     if (closed || socket.destroyed) return;
-    socket.write(encodeWsFrame(0x1, Buffer.from(str, 'utf8')));
+    try { socket.write(encodeWsFrame(0x1, Buffer.from(str, 'utf8'))); } catch (_) { close(); }
   };
   const sendBinary = (bin) => {
     if (closed || socket.destroyed) return;
-    socket.write(encodeWsFrame(0x2, Buffer.isBuffer(bin) ? bin : Buffer.from(bin)));
+    try { socket.write(encodeWsFrame(0x2, Buffer.isBuffer(bin) ? bin : Buffer.from(bin))); } catch (_) { close(); }
   };
   const close = () => {
     if (closed) return;
@@ -146,7 +146,9 @@ function attachWsDecoder(socket, onMessage, onClose) {
         close();
         return;
       } else if (opcode === 0x9) { // ping
-        if (!closed && !socket.destroyed) socket.write(encodeWsFrame(0xa, payload));
+        if (!closed && !socket.destroyed) {
+          try { socket.write(encodeWsFrame(0xa, payload)); } catch (_) { close(); return; }
+        }
       } else if (opcode === 0xa) { // pong
         continue;
       } else if (opcode === 0x0) { // continuation
@@ -208,7 +210,7 @@ const server = http.createServer((req, res) => {
       ok: true,
       protocol: 'KTP/1',
       edge: false,
-      version: '3.4.0',
+      version: '3.5.0',
       capabilities: { tcp: true, proxy: true, lanTcp: true }
     }));
     return;
