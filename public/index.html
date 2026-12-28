@@ -411,6 +411,16 @@
     }
     .viewer-btn:hover { background: rgba(255, 255, 255, 0.14); }
     .viewer-btn.danger { background: rgba(220, 38, 38, 0.22); border-color: rgba(248, 113, 113, 0.45); color: #FCA5A5; }
+    select.viewer-btn {
+      padding: 0 22px 0 8px;
+      appearance: none;
+      -webkit-appearance: none;
+      background-image: linear-gradient(45deg, transparent 50%, #F2F4F8 50%), linear-gradient(135deg, #F2F4F8 50%, transparent 50%);
+      background-position: calc(100% - 11px) 50%, calc(100% - 7px) 50%;
+      background-size: 4px 4px, 4px 4px;
+      background-repeat: no-repeat;
+    }
+    select.viewer-btn option { background: #141923; color: #F2F4F8; }
     .viewer-stage {
       position: relative;
       flex: 1;
@@ -992,6 +1002,12 @@
         <span class="tag relay" id="share-banner-route">PROBER</span>
         <div id="share-banner-meta-wrap" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <span style="font-family:var(--mono);font-size:11.5px;color:var(--muted);" id="share-banner-meta">—</span>
+          <select class="inp" id="share-banner-quality" aria-label="Share Quality" style="height:28px;width:auto;min-width:76px;padding:0 22px 0 8px;font-size:11.5px;">
+            <option value="ultra">原画</option>
+            <option value="hd">1080p</option>
+            <option value="smooth">720p</option>
+            <option value="eco">省流</option>
+          </select>
           <button type="button" class="btn" id="btn-share-route-toggle" style="height:28px;font-size:11.5px;"><span data-zh>切中继</span><span data-en>Use Relay</span></button>
           <button type="button" class="btn" id="btn-share-voice" style="height:28px;font-size:11.5px;"><span data-zh>语音</span><span data-en>Voice</span></button>
         </div>
@@ -1262,11 +1278,19 @@
               <span data-zh>协助码</span><span data-en>Assist Code</span>
             </button>
           </div>
-          <label style="display:flex;align-items:center;gap:8px;font-size:12.2px;cursor:pointer;">
-            <input type="checkbox" id="chk-assist-voice" checked />
-            <span data-zh>同时发起加密语音通话</span>
-            <span data-en>Include encrypted voice call</span>
-          </label>
+          <div class="row-wrap" style="justify-content:space-between;">
+            <label style="display:flex;align-items:center;gap:8px;font-size:12.2px;cursor:pointer;">
+              <input type="checkbox" id="chk-assist-voice" checked />
+              <span data-zh>同时发起加密语音通话</span>
+              <span data-en>Include encrypted voice call</span>
+            </label>
+            <select class="inp" id="assist-quality-select" aria-label="Assist Share Quality" style="width:auto;min-width:84px;height:30px;padding:0 22px 0 8px;font-size:12px;">
+              <option value="ultra">原画</option>
+              <option value="hd">1080p</option>
+              <option value="smooth">720p</option>
+              <option value="eco">省流</option>
+            </select>
+          </div>
           <div class="row-wrap">
             <button type="button" class="btn primary" id="btn-assist-start" style="flex:1;height:34px;font-size:12.5px;">
               <span data-zh>发起实时协助</span><span data-en>Start Live Assist</span>
@@ -1475,9 +1499,10 @@
         <div class="row-wrap" style="justify-content:space-between;padding:0 4px;">
           <span style="font-size:12px;color:var(--muted);"><span data-zh>画质预设</span><span data-en>Quality</span></span>
           <div class="seg-inline" id="share-quality-seg">
-            <button type="button" data-q="hd"><span data-zh>清晰 1080p</span><span data-en>1080p</span></button>
-            <button type="button" class="active" data-q="smooth"><span data-zh>流畅 720p</span><span data-en>720p</span></button>
-            <button type="button" data-q="eco"><span data-zh>省流 540p</span><span data-en>540p</span></button>
+            <button type="button" data-q="ultra"><span data-zh>原画</span><span data-en>Native</span></button>
+            <button type="button" class="active" data-q="hd"><span data-zh>1080p</span><span data-en>1080p</span></button>
+            <button type="button" data-q="smooth"><span data-zh>720p</span><span data-en>720p</span></button>
+            <button type="button" data-q="eco"><span data-zh>省流</span><span data-en>Eco</span></button>
           </div>
         </div>
 
@@ -1528,6 +1553,12 @@
           <span class="viewer-meta" id="viewer-stats">—</span>
         </div>
         <div class="viewer-tools">
+          <select class="viewer-btn" id="viewer-quality" aria-label="Video Quality">
+            <option value="ultra">原画</option>
+            <option value="hd">1080p</option>
+            <option value="smooth">720p</option>
+            <option value="eco">省流</option>
+          </select>
           <button type="button" class="viewer-btn" id="btn-viewer-voice"><span data-zh>语音</span><span data-en>Voice</span></button>
           <button type="button" class="viewer-btn" id="btn-viewer-fit"><span data-zh>适应</span><span data-en>Fit</span></button>
           <button type="button" class="viewer-btn" id="btn-viewer-rot">旋转 0°</button>
@@ -1628,8 +1659,8 @@
         </label>
         <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
           <input type="checkbox" id="chk-sound" checked />
-          <span data-zh>传输完成提示音</span>
-          <span data-en>Completion chime</span>
+          <span data-zh>呼叫铃声与提示音</span>
+          <span data-en>Call ringtones &amp; alert chimes</span>
         </label>
 
         <div>
@@ -1894,6 +1925,7 @@
         turnPass: lsGet('kwikr_turn_pass', ''),
         autoAcceptInSpace: lsGet('kwikr_auto_accept', '0') === '1',
         autoDownload: lsGet('kwikr_auto_dl', '1') === '1',
+        shareQuality: ['ultra', 'hd', 'smooth', 'eco'].includes(lsGet('kwikr_share_quality', 'hd')) ? lsGet('kwikr_share_quality', 'hd') : 'hd',
         peers: new Map(),
         txs: new Map(),
         msgs: [],
@@ -2646,7 +2678,7 @@
         if (!pid) return;
         $('modal-share').classList.remove('open');
         try {
-          await client.startScreenShare(pid, { source: 'screen', audio: $('chk-share-audio').checked });
+          await client.startScreenShare(pid, { source: 'screen', audio: $('chk-share-audio').checked, quality: state.shareQuality });
           toast(t('已发送屏幕共享邀请…', 'Screen share invite sent…'));
         } catch (err) {
           toast(err && err.name === 'NotAllowedError' ? t('已取消屏幕选择', 'Screen selection cancelled') : fmtErr(err));
@@ -2657,7 +2689,7 @@
         if (!pid) return;
         $('modal-share').classList.remove('open');
         try {
-          await client.startScreenShare(pid, { source: 'camera', audio: false, facingMode: 'environment' });
+          await client.startScreenShare(pid, { source: 'camera', audio: false, facingMode: 'environment', quality: state.shareQuality });
           toast(t('已发送摄像头投屏邀请…', 'Camera cast invite sent…'));
         } catch (err) {
           toast(err && err.name === 'NotAllowedError' ? t('已取消摄像头授权', 'Camera permission denied') : fmtErr(err));
@@ -2691,6 +2723,8 @@
         }
         const res = s.width && s.height ? `${s.width}×${s.height}` : '—';
         $('share-banner-meta').textContent = `${res} · ${s.fps || 0} fps`;
+        const sbq = $('share-banner-quality');
+        if (sbq && s.quality && sbq.value !== s.quality) sbq.value = s.quality;
       }
 
       $('btn-stop-share').onclick = () => client.stopScreenShare('presenter-stop');
@@ -2739,6 +2773,8 @@
         const w = s.width || 0;
         const h = s.height || 0;
         $('viewer-stats').textContent = `${w && h ? w + '×' + h : '—'} · ${s.fps || 0} fps`;
+        const vq = $('viewer-quality');
+        if (vq && s.quality && vq.value !== s.quality) vq.value = s.quality;
       }
 
       function closeViewerModal() {
@@ -2895,6 +2931,8 @@
         if (!$('modal-viewer').classList.contains('open')) openViewerModal(inc);
         else updateViewerMeta(inc);
       });
+      let lastVideoBeatAt = 0;
+      let rvfcActiveStream = null;
       client.on('media-in-stream', (payload) => {
         if (!$('modal-viewer').classList.contains('open')) openViewerModal(payload);
         const stage = $('viewer-stage');
@@ -2905,13 +2943,33 @@
         video.srcObject = payload.stream;
         video.muted = state.viewerMuted;
         video.play().catch(() => {});
+        const pingFrame = () => {
+          const now = Date.now();
+          if (now - lastVideoBeatAt >= 500 && typeof client.notifyWebRtcVideoFrame === 'function') {
+            lastVideoBeatAt = now;
+            client.notifyWebRtcVideoFrame(video.videoWidth, video.videoHeight);
+          }
+        };
         video.onloadedmetadata = () => {
+          pingFrame();
           if (client.incomingShare) {
             client.incomingShare.width = video.videoWidth;
             client.incomingShare.height = video.videoHeight;
             updateViewerMeta(client.incomingShare);
           }
         };
+        video.ontimeupdate = pingFrame;
+        video.onresize = pingFrame;
+        if (typeof video.requestVideoFrameCallback === 'function') {
+          const streamRef = payload.stream;
+          rvfcActiveStream = streamRef;
+          const onFrame = () => {
+            if (rvfcActiveStream !== streamRef || video.srcObject !== streamRef) return;
+            pingFrame();
+            try { video.requestVideoFrameCallback(onFrame); } catch (_) {}
+          };
+          try { video.requestVideoFrameCallback(onFrame); } catch (_) {}
+        }
         updateViewerMeta(payload);
       });
 

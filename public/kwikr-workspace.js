@@ -13,7 +13,6 @@
   const { $, state, client, t, fmtErr, toast, fmtBytes, genCode, renderPeers, renderMsgs, renderTxs } = app;
 
   let activeTab = 'transfer';
-  let shareQuality = 'smooth';
   let viewerRotation = 0;
 
   /* ---------------- 1. Workspace Tab Switcher ---------------- */
@@ -121,13 +120,78 @@
   }
 
   /* ---------------- 3. Screen Share Pro Controls ---------------- */
+  const VALID_QUALITIES = ['ultra', 'hd', 'smooth', 'eco'];
+  if (!VALID_QUALITIES.includes(state.shareQuality)) state.shareQuality = 'hd';
+
+  function refreshQualityOptionLabels() {
+    const labels = {
+      ultra: t('原画', 'Native'),
+      hd: '1080p',
+      smooth: '720p',
+      eco: t('省流', 'Eco')
+    };
+    ['share-banner-quality', 'assist-quality-select', 'viewer-quality'].forEach((id) => {
+      const sel = $(id);
+      if (!sel) return;
+      Array.from(sel.options).forEach((opt) => {
+        if (labels[opt.value]) opt.textContent = labels[opt.value];
+      });
+    });
+  }
+
+  function syncShareQualityUi(q, persist = true) {
+    const next = VALID_QUALITIES.includes(q) ? q : 'hd';
+    state.shareQuality = next;
+    if (persist) {
+      try { localStorage.setItem('kwikr_share_quality', next); } catch (_) {}
+    }
+    document.querySelectorAll('#share-quality-seg button').forEach((x) => x.classList.toggle('active', x.dataset.q === next));
+    const sbq = $('share-banner-quality');
+    if (sbq && sbq.value !== next) sbq.value = next;
+    const asq = $('assist-quality-select');
+    if (asq && asq.value !== next) asq.value = next;
+    const vq = $('viewer-quality');
+    if (vq && !client.incomingShare && vq.value !== next) vq.value = next;
+  }
+  refreshQualityOptionLabels();
+  syncShareQualityUi(state.shareQuality, false);
+
   document.querySelectorAll('#share-quality-seg button').forEach((b) => {
     b.onclick = () => {
-      shareQuality = b.dataset.q || 'smooth';
-      document.querySelectorAll('#share-quality-seg button').forEach((x) => x.classList.toggle('active', x === b));
-      if (client.outgoingShare) client.setShareQuality(shareQuality);
+      const q = b.dataset.q || 'hd';
+      syncShareQualityUi(q);
+      if (client.outgoingShare) client.setShareQuality(q);
     };
   });
+  const sbqEl = $('share-banner-quality');
+  if (sbqEl) {
+    sbqEl.onchange = () => {
+      const q = sbqEl.value || 'hd';
+      syncShareQualityUi(q);
+      if (client.outgoingShare) {
+        client.setShareQuality(q);
+        toast(t('已切换共享画质', 'Share quality updated'));
+      }
+    };
+  }
+  const asqEl = $('assist-quality-select');
+  if (asqEl) {
+    asqEl.onchange = () => {
+      const q = asqEl.value || 'hd';
+      syncShareQualityUi(q);
+      if (client.outgoingShare) client.setShareQuality(q);
+    };
+  }
+  const vqEl = $('viewer-quality');
+  if (vqEl) {
+    vqEl.onchange = () => {
+      const q = vqEl.value || 'hd';
+      if (client.incomingShare) {
+        client.requestShareQuality(q);
+        toast(t('已请求对方切换画质', 'Requested quality change'));
+      }
+    };
+  }
   $('btn-share-flip').onclick = () => client.flipShareCamera().catch((err) => toast(err?.message || String(err)));
   client.on('media-out-state', (s) => {
     $('btn-share-flip').style.display = s && s.source === 'camera' ? 'inline-flex' : 'none';
@@ -1155,7 +1219,7 @@
     const pid = getAssistTargetId();
     if (!pid) return;
     try {
-      await client.startScreenShare(pid, { source: 'screen', audio: false });
+      await client.startScreenShare(pid, { source: 'screen', audio: false, quality: state.shareQuality });
       if ($('chk-assist-voice')?.checked) {
         await client.startVoice(pid).catch(() => {});
       }
@@ -1169,7 +1233,7 @@
     const pid = getAssistTargetId();
     if (!pid) return;
     try {
-      await client.startScreenShare(pid, { source: 'camera', audio: false, facingMode: 'environment' });
+      await client.startScreenShare(pid, { source: 'camera', audio: false, facingMode: 'environment', quality: state.shareQuality });
       if ($('chk-assist-voice')?.checked) await client.startVoice(pid).catch(() => {});
       toast(t('已发起摄像头实拍协助', 'Camera assist invite sent'));
     } catch (err) {
@@ -1244,31 +1308,224 @@
     else if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
   };
 
-  /* ---------------- 10. Kwikr-Native Polish: Chime, Global Drop, Broadcast, Batch ZIP ---------------- */
+  /* ---------------- 10. Kwikr-Native Polish: Audio Cues, Global Drop, Broadcast, Batch ZIP ---------------- */
+  const KwikrSound = (() => {
+    let ctx = null;
+    let ringbackTimer = 0;
+    let ringtoneTimer = 0;
+    const isEnabled = () => {
+      try { return localStorage.getItem('kwikr_sound') !== '0'; } catch (_) { return true; }
+    };
+    const ensureCtx = () => {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      if (!ctx) {
+        try { ctx = new AC(); } catch (_) { return null; }
+      }
+      if (ctx.state === 'suspended') {
+        try { ctx.resume().catch(() => {}); } catch (_) {}
+      }
+      return ctx;
+    };
+    const unlock = () => { ensureCtx(); };
+    document.addEventListener('pointerdown', unlock, { passive: true });
+    document.addEventListener('touchstart', unlock, { passive: true });
+    document.addEventListener('keydown', unlock, { passive: true });
+
+    const playNotes = (notes) => {
+      if (!isEnabled()) return;
+      const ac = ensureCtx();
+      if (!ac) return;
+      try {
+        const now = ac.currentTime;
+        for (const n of notes) {
+          const osc = ac.createOscillator();
+          const gain = ac.createGain();
+          const start = now + (n.t || 0);
+          const dur = Math.max(0.04, n.d || 0.16);
+          const peak = n.g || 0.05;
+          osc.type = n.type || 'sine';
+          osc.frequency.setValueAtTime(n.f, start);
+          gain.gain.setValueAtTime(0.0001, start);
+          gain.gain.linearRampToValueAtTime(peak, start + 0.012);
+          gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+          osc.connect(gain);
+          gain.connect(ac.destination);
+          osc.start(start);
+          osc.stop(start + dur + 0.02);
+        }
+      } catch (_) {}
+    };
+
+    const stopRingback = () => {
+      if (ringbackTimer) { clearInterval(ringbackTimer); ringbackTimer = 0; }
+    };
+    const stopRingtone = () => {
+      if (ringtoneTimer) { clearInterval(ringtoneTimer); ringtoneTimer = 0; }
+    };
+    const stopAll = () => {
+      stopRingback();
+      stopRingtone();
+    };
+
+    const startRingback = () => {
+      stopRingback();
+      if (!isEnabled()) return;
+      const pulse = () => playNotes([
+        { f: 440, t: 0, d: 0.35, g: 0.032, type: 'sine' },
+        { f: 480, t: 0, d: 0.35, g: 0.032, type: 'sine' }
+      ]);
+      pulse();
+      ringbackTimer = setInterval(() => {
+        if (!isEnabled()) { stopRingback(); return; }
+        pulse();
+      }, 2800);
+    };
+
+    const startRingtone = (kind = 'voice') => {
+      stopRingtone();
+      if (!isEnabled()) return;
+      const pattern = kind === 'media'
+        ? [
+            { f: 659.3, t: 0, d: 0.22, g: 0.055, type: 'sine' },
+            { f: 880.0, t: 0.14, d: 0.28, g: 0.055, type: 'sine' }
+          ]
+        : [
+            { f: 587.3, t: 0, d: 0.18, g: 0.065, type: 'sine' },
+            { f: 784.0, t: 0.13, d: 0.18, g: 0.065, type: 'sine' },
+            { f: 987.8, t: 0.26, d: 0.28, g: 0.06, type: 'sine' }
+          ];
+      const intervalMs = kind === 'media' ? 2500 : 2200;
+      playNotes(pattern);
+      ringtoneTimer = setInterval(() => {
+        if (!isEnabled()) { stopRingtone(); return; }
+        playNotes(pattern);
+      }, intervalMs);
+    };
+
+    const play = (kind) => {
+      if (kind === 'connect') {
+        playNotes([
+          { f: 523.3, t: 0, d: 0.12, g: 0.055, type: 'sine' },
+          { f: 784.0, t: 0.09, d: 0.18, g: 0.055, type: 'sine' }
+        ]);
+      } else if (kind === 'end') {
+        playNotes([
+          { f: 523.3, t: 0, d: 0.14, g: 0.045, type: 'sine' },
+          { f: 349.2, t: 0.1, d: 0.22, g: 0.04, type: 'sine' }
+        ]);
+      } else if (kind === 'offer') {
+        playNotes([
+          { f: 698.5, t: 0, d: 0.14, g: 0.05, type: 'sine' },
+          { f: 880.0, t: 0.1, d: 0.22, g: 0.05, type: 'sine' }
+        ]);
+      } else if (kind === 'message') {
+        playNotes([{ f: 784.0, t: 0, d: 0.14, g: 0.045, type: 'sine' }]);
+      } else if (kind === 'done') {
+        playNotes([
+          { f: 660.0, t: 0, d: 0.18, g: 0.055, type: 'sine' },
+          { f: 880.0, t: 0.09, d: 0.2, g: 0.055, type: 'sine' }
+        ]);
+      }
+    };
+
+    return { unlock, play, startRingback, stopRingback, startRingtone, stopRingtone, stopAll };
+  })();
+  window.kwikrSound = KwikrSound;
+
   const soundChk = $('chk-sound');
   if (soundChk) {
     soundChk.checked = localStorage.getItem('kwikr_sound') !== '0';
-    soundChk.onchange = () => { try { localStorage.setItem('kwikr_sound', soundChk.checked ? '1' : '0'); } catch (_) {} };
+    soundChk.onchange = () => {
+      try { localStorage.setItem('kwikr_sound', soundChk.checked ? '1' : '0'); } catch (_) {}
+      if (!soundChk.checked) KwikrSound.stopAll();
+    };
   }
-  function playChime() {
-    if (localStorage.getItem('kwikr_sound') === '0') return;
-    try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      const ac = new AC();
-      const now = ac.currentTime;
-      [660, 880].forEach((freq, i) => {
-        const osc = ac.createOscillator();
-        const gain = ac.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(freq, now + i * 0.09);
-        gain.gain.setValueAtTime(0.06, now + i * 0.09);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.09 + 0.2);
-        osc.connect(gain); gain.connect(ac.destination);
-        osc.start(now + i * 0.09); osc.stop(now + i * 0.09 + 0.22);
-      });
-    } catch (_) {}
-  }
+
+  let lastVoiceStatus = '';
+  let lastOutShareStatus = '';
+  let lastInShareStatus = '';
+  let voiceWasRinging = false;
+  let mediaWasRinging = false;
+
+  client.on('voice-invite', () => {
+    voiceWasRinging = true;
+    KwikrSound.startRingtone('voice');
+  });
+  client.on('voice-state', (v) => {
+    const st = v ? v.status : '';
+    if (st === 'inviting') {
+      KwikrSound.startRingback();
+    } else {
+      KwikrSound.stopRingback();
+    }
+    if (st === 'live' && lastVoiceStatus !== 'live') {
+      voiceWasRinging = false;
+      KwikrSound.stopRingtone();
+      KwikrSound.stopRingback();
+      KwikrSound.play('connect');
+    }
+    lastVoiceStatus = st;
+  });
+  client.on('voice-ended', () => {
+    const hadSession = !!(lastVoiceStatus || voiceWasRinging);
+    voiceWasRinging = false;
+    lastVoiceStatus = '';
+    KwikrSound.stopRingtone();
+    KwikrSound.stopRingback();
+    if (hadSession) KwikrSound.play('end');
+  });
+
+  client.on('media-invite', () => {
+    mediaWasRinging = true;
+    KwikrSound.startRingtone('media');
+  });
+  client.on('media-out-state', (s) => {
+    const st = s ? s.status : '';
+    if (st === 'inviting') {
+      KwikrSound.startRingback();
+    } else {
+      KwikrSound.stopRingback();
+    }
+    if (st === 'live' && lastOutShareStatus !== 'live') {
+      KwikrSound.stopRingback();
+      KwikrSound.play('connect');
+    }
+    lastOutShareStatus = st;
+  });
+  client.on('media-in-state', (inc) => {
+    const st = inc ? inc.status : '';
+    if (st === 'live' && lastInShareStatus !== 'live') {
+      mediaWasRinging = false;
+      KwikrSound.stopRingtone();
+      KwikrSound.play('connect');
+    }
+    lastInShareStatus = st;
+  });
+  client.on('media-ended', (ev) => {
+    const dir = ev && ev.direction;
+    const hadSession = dir === 'out'
+      ? !!lastOutShareStatus
+      : (dir === 'in' ? !!(lastInShareStatus || mediaWasRinging) : !!(lastOutShareStatus || lastInShareStatus || mediaWasRinging));
+    if (dir === 'out') lastOutShareStatus = '';
+    else if (dir === 'in') { lastInShareStatus = ''; mediaWasRinging = false; }
+    else { lastOutShareStatus = ''; lastInShareStatus = ''; mediaWasRinging = false; }
+    KwikrSound.stopRingtone();
+    KwikrSound.stopRingback();
+    if (hadSession) KwikrSound.play('end');
+  });
+
+  ['btn-voice-accept', 'btn-voice-reject', 'btn-voice-hangup', 'btn-media-accept', 'btn-media-reject', 'btn-stop-share', 'btn-viewer-stop'].forEach((id) => {
+    const el = $(id);
+    if (el) el.addEventListener('click', () => {
+      KwikrSound.stopRingtone();
+      KwikrSound.stopRingback();
+    });
+  });
+
+  client.on('tx-offer', () => KwikrSound.play('offer'));
+  client.on('text-msg', () => KwikrSound.play('message'));
+  client.on('handoff-recv', () => KwikrSound.play('message'));
 
   async function broadcastFilesToAll(files, extraMeta = {}) {
     const peers = client.getPeers().filter((p) => p.e2eeReady);
@@ -1293,7 +1550,8 @@
     btn.style.display = rx.length >= 2 ? 'inline-flex' : 'none';
   }
   client.on('tx-complete', (tx) => {
-    if (tx.direction === 'in' && tx.verified) { playChime(); syncBatchZipBtn(); }
+    if (tx.verified) KwikrSound.play('done');
+    if (tx.direction === 'in' && tx.verified) syncBatchZipBtn();
   });
   client.on('tx-update', syncBatchZipBtn);
   $('btn-zip-all-rx').onclick = async () => {
@@ -1408,6 +1666,7 @@
     renderDrivePeers();
     renderCloudProfiles();
     renderAssistPeers();
+    refreshQualityOptionLabels();
     $('btn-viewer-rot').textContent = `${t('旋转', 'Rotate')} ${viewerRotation}°`;
     const bcBtn = $('btn-ssh-bc');
     if (bcBtn) bcBtn.textContent = termBcActive ? t('停止广播', 'Stop Cast') : t('广播终端', 'Broadcast');

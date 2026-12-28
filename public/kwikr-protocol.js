@@ -26,10 +26,10 @@
   const CHUNK_SIZE = 48 * 1024;
   const WINDOW_SIZE = 16;
   const P2P_TIMEOUT_MS = 3500;
-  const MEDIA_P2P_TIMEOUT_MS = 4500;
+  const MEDIA_P2P_TIMEOUT_MS = 7000;
   const VOICE_P2P_TIMEOUT_MS = 4000;
   const MEDIA_RELAY_INTERVAL_MS = 100;
-  const MEDIA_MAX_WIDTH = 1280;
+  const MEDIA_MAX_WIDTH = 1440;
   const HEARTBEAT_MS = 10000;
   const SESSION_GRACE_MS = 25000;
   const ICE_DISCONNECT_GRACE_MS = 1500;
@@ -43,9 +43,10 @@
     { urls: 'stun:stun.l.google.com:19302' }
   ];
   const SHARE_PRESETS = {
-    hd: { maxWidth: 1920, idealFps: 30, relayMaxWidth: 1440, relayInterval: 100, quality: 0.78, maxBitrate: 3500000 },
-    smooth: { maxWidth: 1280, idealFps: 30, relayMaxWidth: 1280, relayInterval: 100, quality: 0.68, maxBitrate: 1800000 },
-    eco: { maxWidth: 960, idealFps: 15, relayMaxWidth: 854, relayInterval: 165, quality: 0.55, maxBitrate: 750000 }
+    ultra:  { maxWidth: 0,    idealFps: 30, relayMaxWidth: 1920, relayInterval: 110, quality: 0.85, maxBitrate: 8000000 },
+    hd:     { maxWidth: 1920, idealFps: 30, relayMaxWidth: 1440, relayInterval: 100, quality: 0.80, maxBitrate: 4500000 },
+    smooth: { maxWidth: 1280, idealFps: 30, relayMaxWidth: 1280, relayInterval: 100, quality: 0.72, maxBitrate: 2200000 },
+    eco:    { maxWidth: 960,  idealFps: 15, relayMaxWidth: 960,  relayInterval: 165, quality: 0.58, maxBitrate: 900000 }
   };
   const ACK_EVERY = 4;
 
@@ -1662,6 +1663,7 @@
           sas: peer.sas,
           source: meta.source === 'camera' ? 'camera' : 'screen',
           audio: !!meta.audio,
+          qualityKey: SHARE_PRESETS[meta.quality] ? meta.quality : 'hd',
           status: 'invited',
           route: 'probing',
           stalled: false,
@@ -1674,6 +1676,11 @@
           _fpsCount: 0,
           lastFpsAt: Date.now(),
           lastFrameAt: 0,
+          _webrtcStartedAt: 0,
+          _lastStatsFrames: 0,
+          _lastStatsBytes: 0,
+          _lastStatsAt: 0,
+          _statsBusy: false,
           graceTimer: null,
           disconnectTimer: null,
           pendingIce: []
@@ -1721,9 +1728,20 @@
         const inc = this.incomingShare;
         if (!inc || inc.sessionId !== payload.sessionId) return;
         if (payload.route === 'relay' || payload.route === 'webrtc') {
+          const prevRoute = inc.route;
           inc.route = payload.route;
           inc.status = 'live';
           inc.stalled = false;
+          if (payload.route === 'webrtc') {
+            const now = Date.now();
+            inc.lastFrameAt = now;
+            inc._webrtcStartedAt = now;
+            this._startMediaWatchdog(inc);
+            if (inc.stream && prevRoute !== 'webrtc') {
+              this._emit('media-in-stream', { ...this._mediaInSummary(), stream: inc.stream });
+              return;
+            }
+          }
           this._emit('media-in-state', this._mediaInSummary());
         }
         return;
@@ -1760,9 +1778,30 @@
         if (out && out.sessionId === payload.sessionId) {
           out._forceKeyframe = true;
           if (payload.preferRelay && out.route !== 'relay') {
+            this._stopOutMediaStats(out);
             this._sendSignal(peer.id, 'ktp-media-mode', { sessionId: out.sessionId, route: 'relay' });
             this._startMediaRelayPump(peer, out);
             if (out.audio) this._startScreenAudioRelay(peer, out);
+            if (out.mediaPc && (out.mediaPc.iceConnectionState === 'disconnected' || out.mediaPc.iceConnectionState === 'failed')) {
+              this._scheduleMediaIceRestart(peer, out);
+            }
+          }
+        }
+        return;
+      }
+
+      if (kind === 'ktp-media-quality') {
+        if (!payload || !SHARE_PRESETS[payload.quality]) return;
+        if (payload.applied) {
+          const inc = this.incomingShare;
+          if (inc && inc.sessionId === payload.sessionId) {
+            inc.qualityKey = payload.quality;
+            this._emit('media-in-state', this._mediaInSummary());
+          }
+        } else {
+          const out = this.outgoingShare;
+          if (out && out.sessionId === payload.sessionId) {
+            this.setShareQuality(payload.quality);
           }
         }
         return;
@@ -1804,6 +1843,7 @@
         peerName: s.peerName,
         source: s.source,
         audio: !!s.audio,
+        quality: s.qualityKey || 'hd',
         status: s.status,
         route: s.route,
         width: s.width || 0,
@@ -1823,6 +1863,7 @@
         sas: s.sas || '----',
         source: s.source,
         audio: !!s.audio,
+        quality: s.qualityKey || 'hd',
         status: s.status,
         route: s.route,
         stalled: !!s.stalled,
@@ -1869,7 +1910,7 @@
       const peer = await this._requireReadyPeer(peerId);
       const source = opts.source === 'camera' ? 'camera' : 'screen';
       const audio = !!opts.audio;
-      const qualityKey = SHARE_PRESETS[opts.quality] ? opts.quality : 'smooth';
+      const qualityKey = SHARE_PRESETS[opts.quality] ? opts.quality : 'hd';
       const preset = SHARE_PRESETS[qualityKey];
       const facingMode = opts.facingMode || 'environment';
 
@@ -1881,15 +1922,17 @@
             throw new Error('getDisplayMedia is not supported on this browser');
           }
           stream = await navigator.mediaDevices.getDisplayMedia({
-            video: { frameRate: { ideal: preset.idealFps, max: 60 }, width: { ideal: preset.maxWidth } },
+            video: { frameRate: { ideal: preset.idealFps, max: 60 } },
             audio
           });
         } else {
+          const camW = preset.maxWidth || 1920;
           stream = await navigator.mediaDevices.getUserMedia({
             video: {
               facingMode: { ideal: facingMode },
-              width: { ideal: preset.maxWidth },
-              height: { ideal: Math.round(preset.maxWidth * 9 / 16) }
+              width: { ideal: camW },
+              height: { ideal: Math.round(camW * 9 / 16) },
+              frameRate: { ideal: preset.idealFps }
             },
             audio
           });
@@ -1900,6 +1943,11 @@
 
       const sessionId = newTxId();
       const vTrack = stream.getVideoTracks()[0];
+      try {
+        if (vTrack && 'contentHint' in vTrack) {
+          vTrack.contentHint = source === 'screen' ? 'detail' : 'motion';
+        }
+      } catch (_) {}
       const settings = vTrack && typeof vTrack.getSettings === 'function' ? vTrack.getSettings() : {};
       const share = {
         sessionId,
@@ -1918,6 +1966,10 @@
         disconnectTimer: null,
         iceRestartTimer: null,
         iceRestartAttempt: 0,
+        statsTimer: null,
+        _statsBusy: false,
+        _lastOutFrames: 0,
+        _lastOutStatsAt: 0,
         graceTimer: null,
         relayTimer: null,
         relayVideo: null,
@@ -1961,29 +2013,142 @@
       return this._mediaOutSummary();
     }
 
+    _applyShareWebRtcQuality(share) {
+      if (!share || !share.stream) return;
+      const preset = SHARE_PRESETS[share.qualityKey] || SHARE_PRESETS.hd;
+      const vTrack = share.stream.getVideoTracks()[0];
+      try {
+        if (vTrack && 'contentHint' in vTrack) {
+          vTrack.contentHint = share.source === 'screen' ? 'detail' : 'motion';
+        }
+      } catch (_) {}
+      if (share.source === 'camera' && vTrack && typeof vTrack.applyConstraints === 'function') {
+        const camW = preset.maxWidth || 1920;
+        vTrack.applyConstraints({
+          width: { ideal: camW },
+          height: { ideal: Math.round(camW * 9 / 16) },
+          frameRate: { ideal: preset.idealFps }
+        }).catch(() => {});
+      }
+      if (!share.mediaPc || typeof share.mediaPc.getSenders !== 'function') return;
+      const sender = share.mediaPc.getSenders().find((sd) => sd.track && sd.track.kind === 'video');
+      if (!sender || typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') return;
+      const settings = vTrack && typeof vTrack.getSettings === 'function' ? vTrack.getSettings() : {};
+      const nativeW = settings.width || share.width || 1920;
+      const scaleDown = (preset.maxWidth > 0 && nativeW > preset.maxWidth)
+        ? Math.max(1, nativeW / preset.maxWidth)
+        : 1;
+      try {
+        const p = sender.getParameters();
+        p.degradationPreference = share.source === 'screen' ? 'maintain-resolution' : 'balanced';
+        p.encodings = (p.encodings && p.encodings.length) ? p.encodings : [{}];
+        p.encodings[0].maxBitrate = preset.maxBitrate;
+        p.encodings[0].scaleResolutionDownBy = scaleDown;
+        p.encodings[0].maxFramerate = preset.idealFps;
+        sender.setParameters(p).catch(() => {
+          try {
+            const p2 = sender.getParameters();
+            p2.encodings = (p2.encodings && p2.encodings.length) ? p2.encodings : [{}];
+            p2.encodings[0].maxBitrate = preset.maxBitrate;
+            p2.encodings[0].scaleResolutionDownBy = scaleDown;
+            sender.setParameters(p2).catch(() => {});
+          } catch (_) {}
+        });
+      } catch (_) {}
+    }
+
+    _stopOutMediaStats(share) {
+      if (share && share.statsTimer) {
+        clearBgInterval(share.statsTimer);
+        share.statsTimer = null;
+      }
+    }
+
+    _startOutMediaStats(share) {
+      this._stopOutMediaStats(share);
+      share.statsTimer = createBgInterval(async () => {
+        if (share.stopped || this.outgoingShare !== share || share.route !== 'webrtc' || !share.mediaPc || share._statsBusy) return;
+        if (typeof share.mediaPc.getStats !== 'function') return;
+        share._statsBusy = true;
+        try {
+          const stats = await share.mediaPc.getStats();
+          let updated = false;
+          const now = Date.now();
+          stats.forEach((r) => {
+            if (r.type === 'outbound-rtp' && (r.kind === 'video' || r.mediaType === 'video')) {
+              const frames = Number(r.framesSent || r.framesEncoded || 0);
+              const dt = share._lastOutStatsAt ? Math.max(0.2, (now - share._lastOutStatsAt) / 1000) : 0;
+              const fps = Number.isFinite(r.framesPerSecond)
+                ? r.framesPerSecond
+                : (dt > 0 ? Math.max(0, (frames - (share._lastOutFrames || 0)) / dt) : share.fps);
+              if (r.frameWidth) share.width = r.frameWidth;
+              if (r.frameHeight) share.height = r.frameHeight;
+              share.fps = Math.round(fps || 0);
+              share._lastOutFrames = frames;
+              share._lastOutStatsAt = now;
+              updated = true;
+            }
+          });
+          if (updated) this._emit('media-out-state', this._mediaOutSummary());
+        } catch (_) {}
+        finally {
+          share._statsBusy = false;
+        }
+      }, 2000);
+    }
+
     setShareQuality(qualityKey) {
       const s = this.outgoingShare;
       if (!s || !SHARE_PRESETS[qualityKey]) return;
       s.qualityKey = qualityKey;
+      this._applyShareWebRtcQuality(s);
       if (s.relayActive) {
         this._stopMediaRelayPump(s);
         const peer = this.peers.get(s.peerId);
         if (peer) this._startMediaRelayPump(peer, s);
       }
+      this._sendSignal(s.peerId, 'ktp-media-quality', { sessionId: s.sessionId, quality: qualityKey, applied: true });
       this._emit('media-out-state', this._mediaOutSummary());
+    }
+
+    requestShareQuality(qualityKey) {
+      const inc = this.incomingShare;
+      if (!inc || !SHARE_PRESETS[qualityKey]) return;
+      inc.qualityKey = qualityKey;
+      this._emit('media-in-state', this._mediaInSummary());
+      this._sendSignal(inc.peerId, 'ktp-media-quality', { sessionId: inc.sessionId, quality: qualityKey, applied: false });
+    }
+
+    notifyWebRtcVideoFrame(width, height) {
+      const inc = this.incomingShare;
+      if (!inc || inc.route !== 'webrtc') return;
+      inc.lastFrameAt = Date.now();
+      let changed = false;
+      if (width > 0 && height > 0 && (inc.width !== width || inc.height !== height)) {
+        inc.width = width;
+        inc.height = height;
+        changed = true;
+      }
+      if (inc.stalled) {
+        inc.stalled = false;
+        changed = true;
+      }
+      if (changed) this._emit('media-in-state', this._mediaInSummary());
     }
 
     async flipShareCamera() {
       const s = this.outgoingShare;
       if (!s || s.source !== 'camera' || !navigator.mediaDevices?.getUserMedia) return;
       const nextFacing = s.facingMode === 'environment' ? 'user' : 'environment';
-      const preset = SHARE_PRESETS[s.qualityKey] || SHARE_PRESETS.smooth;
+      const preset = SHARE_PRESETS[s.qualityKey] || SHARE_PRESETS.hd;
+      const camW = preset.maxWidth || 1920;
       const nextStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: nextFacing }, width: { ideal: preset.maxWidth } },
+        video: { facingMode: { ideal: nextFacing }, width: { ideal: camW }, height: { ideal: Math.round(camW * 9 / 16) } },
         audio: false
       });
       const newTrack = nextStream.getVideoTracks()[0];
       if (!newTrack) return;
+      try { if ('contentHint' in newTrack) newTrack.contentHint = 'motion'; } catch (_) {}
       const oldTracks = s.stream ? s.stream.getVideoTracks() : [];
       if (s.mediaPc) {
         const sender = s.mediaPc.getSenders().find((sd) => sd.track && sd.track.kind === 'video');
@@ -1992,6 +2157,7 @@
       for (const t of oldTracks) { try { t.stop(); } catch (_) {} }
       s.stream = nextStream;
       s.facingMode = nextFacing;
+      this._applyShareWebRtcQuality(s);
       if (s.relayVideo) s.relayVideo.srcObject = nextStream;
       this._emit('media-out-state', this._mediaOutSummary());
     }
@@ -2038,6 +2204,7 @@
       clearTimeout(s.fallbackTimer); s.fallbackTimer = null;
       clearTimeout(s.disconnectTimer); s.disconnectTimer = null;
       clearTimeout(s.iceRestartTimer); s.iceRestartTimer = null;
+      this._stopOutMediaStats(s);
       this._stopMediaRelayPump(s);
       this._stopScreenAudioRelay(s);
       if (s.mediaPc) {
@@ -2079,9 +2246,59 @@
 
     _startMediaWatchdog(inc) {
       clearBgInterval(this._mediaWatchdog);
-      this._mediaWatchdog = createBgInterval(() => {
+      this._mediaWatchdog = createBgInterval(async () => {
         if (this.incomingShare !== inc || inc.status !== 'live') return;
-        if (!inc.lastFrameAt || Date.now() - inc.lastFrameAt < 4000) {
+        const now = Date.now();
+        if (inc.route === 'webrtc' && inc.mediaPc) {
+          if (typeof inc.mediaPc.getStats === 'function' && !inc._statsBusy) {
+            inc._statsBusy = true;
+            try {
+              const stats = await inc.mediaPc.getStats();
+              stats.forEach((r) => {
+                if (r.type === 'inbound-rtp' && (r.kind === 'video' || r.mediaType === 'video')) {
+                  const frames = Number(r.framesDecoded || r.framesReceived || 0);
+                  const bytes = Number(r.bytesReceived || 0);
+                  const dt = inc._lastStatsAt ? Math.max(0.2, (now - inc._lastStatsAt) / 1000) : 0;
+                  if (frames > (inc._lastStatsFrames || 0) || bytes > (inc._lastStatsBytes || 0)) {
+                    const deltaFps = dt > 0 ? Math.max(0, (frames - (inc._lastStatsFrames || 0)) / dt) : inc.fps;
+                    const fps = Number.isFinite(r.framesPerSecond) ? r.framesPerSecond : deltaFps;
+                    inc.lastFrameAt = Date.now();
+                    inc.width = r.frameWidth || inc.width;
+                    inc.height = r.frameHeight || inc.height;
+                    inc.fps = Math.round(fps || 0);
+                    inc._lastStatsFrames = frames;
+                    inc._lastStatsBytes = bytes;
+                    inc._lastStatsAt = now;
+                    inc.stalled = false;
+                    this._emit('media-in-state', this._mediaInSummary());
+                  }
+                }
+              });
+            } catch (_) {}
+            finally {
+              inc._statsBusy = false;
+            }
+          }
+          if (this.incomingShare !== inc || inc.status !== 'live' || inc.route !== 'webrtc') return;
+          const iceSt = inc.mediaPc.iceConnectionState;
+          const elapsedSinceStart = Date.now() - (inc._webrtcStartedAt || inc.lastFrameAt || Date.now());
+          const elapsedSinceFrame = Date.now() - (inc.lastFrameAt || 0);
+          if (elapsedSinceStart < 8000 || elapsedSinceFrame < 8000) {
+            if (inc.stalled) { inc.stalled = false; this._emit('media-in-state', this._mediaInSummary()); }
+            return;
+          }
+          if (iceSt === 'new' || iceSt === 'checking') return;
+          if (!inc.stalled) {
+            inc.stalled = true;
+            this._emit('media-in-state', this._mediaInSummary());
+          }
+          this._sendSignal(inc.peerId, 'ktp-media-keyframe', {
+            sessionId: inc.sessionId,
+            preferRelay: true
+          });
+          return;
+        }
+        if (!inc.lastFrameAt || now - inc.lastFrameAt < 4000) {
           if (inc.stalled) { inc.stalled = false; this._emit('media-in-state', this._mediaInSummary()); }
           return;
         }
@@ -2091,7 +2308,7 @@
         }
         this._sendSignal(inc.peerId, 'ktp-media-keyframe', {
           sessionId: inc.sessionId,
-          preferRelay: inc.route === 'webrtc'
+          preferRelay: false
         });
       }, 2000);
     }
@@ -2138,19 +2355,10 @@
       }
       share.mediaPc = mediaPc;
 
-      const preset = SHARE_PRESETS[share.qualityKey] || SHARE_PRESETS.smooth;
       for (const track of share.stream.getTracks()) {
-        const sender = mediaPc.addTrack(track, share.stream);
-        if (track.kind === 'video' && typeof sender.getParameters === 'function' && typeof sender.setParameters === 'function') {
-          try {
-            const p = sender.getParameters();
-            p.degradationPreference = 'maintain-resolution';
-            p.encodings = (p.encodings && p.encodings.length) ? p.encodings : [{}];
-            p.encodings[0].maxBitrate = preset.maxBitrate || 1800000;
-            sender.setParameters(p).catch(() => {});
-          } catch (_) {}
-        }
+        mediaPc.addTrack(track, share.stream);
       }
+      this._applyShareWebRtcQuality(share);
 
       mediaPc.addEventListener('icecandidate', (ev) => {
         if (ev.candidate && !share.stopped) {
@@ -2174,10 +2382,13 @@
           this._stopScreenAudioRelay(share);
           share.route = 'webrtc';
           share.status = 'live';
+          this._applyShareWebRtcQuality(share);
+          this._startOutMediaStats(share);
           this._sendSignal(share.peerId, 'ktp-media-mode', { sessionId: share.sessionId, route: 'webrtc' });
           this._emit('media-out-state', this._mediaOutSummary());
         } else if (st === 'failed' || cs === 'failed') {
           clearTimeout(share.disconnectTimer); share.disconnectTimer = null;
+          this._stopOutMediaStats(share);
           const activePeer = this.peers.get(share.peerId) || peer;
           this._sendSignal(share.peerId, 'ktp-media-mode', { sessionId: share.sessionId, route: 'relay' });
           this._startMediaRelayPump(activePeer, share);
@@ -2189,6 +2400,7 @@
               share.disconnectTimer = null;
               if (share.stopped || share.mediaPc !== mediaPc) return;
               if (mediaPc.iceConnectionState === 'disconnected' || mediaPc.iceConnectionState === 'failed') {
+                this._stopOutMediaStats(share);
                 const activePeer = this.peers.get(share.peerId) || peer;
                 this._sendSignal(share.peerId, 'ktp-media-mode', { sessionId: share.sessionId, route: 'relay' });
                 this._startMediaRelayPump(activePeer, share);
@@ -2264,11 +2476,16 @@
           mediaPc.addEventListener('track', (ev) => {
             if (this.incomingShare !== inc) return;
             const stream = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
+            const now = Date.now();
             inc.stream = stream;
             inc.route = 'webrtc';
             inc.status = 'live';
             inc.stalled = false;
-            inc.lastFrameAt = Date.now();
+            inc.lastFrameAt = now;
+            inc._webrtcStartedAt = now;
+            inc._lastStatsFrames = 0;
+            inc._lastStatsBytes = 0;
+            inc._lastStatsAt = now;
             this._startMediaWatchdog(inc);
             this._syncWakeLock();
             this._emit('media-in-stream', { ...this._mediaInSummary(), stream });
@@ -2279,10 +2496,19 @@
             const st = mediaPc.iceConnectionState;
             if (st === 'connected' || st === 'completed') {
               clearTimeout(inc.disconnectTimer); inc.disconnectTimer = null;
+              const prevRoute = inc.route;
+              const now = Date.now();
               inc.route = 'webrtc';
               inc.status = 'live';
               inc.stalled = false;
-              this._emit('media-in-state', this._mediaInSummary());
+              inc.lastFrameAt = now;
+              inc._webrtcStartedAt = now;
+              this._startMediaWatchdog(inc);
+              if (inc.stream && prevRoute !== 'webrtc') {
+                this._emit('media-in-stream', { ...this._mediaInSummary(), stream: inc.stream });
+              } else {
+                this._emit('media-in-state', this._mediaInSummary());
+              }
             } else if (st === 'failed') {
               inc.route = 'relay';
               this._sendSignal(inc.peerId, 'ktp-media-keyframe', { sessionId: inc.sessionId, preferRelay: true });
@@ -2458,9 +2684,9 @@
         const buf = this.ws.bufferedAmount || 0;
         const now = Date.now();
         // Voice-over-video QoS backoff: shed video load early so voice stays smooth
-        if (buf > 256 * 1024) return;
+        if (buf > 384 * 1024) return;
         const rtt = this.rttMs || 0;
-        const effInterval = buf > 128 * 1024 || rtt > 260 ? baseInterval * 2 : baseInterval;
+        const effInterval = buf > 220 * 1024 || rtt > 260 ? baseInterval * 2 : baseInterval;
         if (now - share.lastSentAt < effInterval - 12 && !share._forceKeyframe) return;
 
         const vw = video.videoWidth;
@@ -2491,7 +2717,7 @@
           if (!changed && now - share.lastSentAt < 1500) return;
           share._forceKeyframe = false;
 
-          const maxW = buf > 128 * 1024 ? Math.min(854, preset.relayMaxWidth) : (preset.relayMaxWidth || MEDIA_MAX_WIDTH);
+          const maxW = buf > 220 * 1024 ? Math.min(960, preset.relayMaxWidth || 960) : (preset.relayMaxWidth || MEDIA_MAX_WIDTH);
           const scale = vw > maxW ? maxW / vw : 1;
           const tw = Math.max(2, Math.round(vw * scale));
           const th = Math.max(2, Math.round(vh * scale));
@@ -2501,7 +2727,7 @@
           }
           ctx.drawImage(video, 0, 0, tw, th);
 
-          const dynQ = buf > 128 * 1024 ? Math.max(0.42, (preset.quality || 0.68) - 0.18) : (preset.quality || 0.68);
+          const dynQ = buf > 220 * 1024 ? Math.max(0.48, (preset.quality || 0.72) - 0.16) : (preset.quality || 0.72);
           let blob = await canvasToBlob('image/webp', dynQ);
           let isWebp = !!(blob && blob.type === 'image/webp');
           if (!blob || !blob.size) {
