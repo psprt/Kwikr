@@ -239,7 +239,98 @@ def inject_pointer(x: int, y: int, mask: int, demo: bool):
         except Exception:
             pass
 
+import json
 import urllib.parse
+
+# ---------------- OS-Level Desktop Laser Overlay (Tkinter, graceful headless fallback) ----------------
+class OsLaserOverlay:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._state = {"x": 0.5, "y": 0.5, "ts": 0.0, "name": ""}
+        self._started = False
+
+    def ensure_started(self):
+        with self._lock:
+            if self._started:
+                return
+            self._started = True
+        t = threading.Thread(target=self._run_tk, daemon=True)
+        t.start()
+
+    def update(self, x: float, y: float, name: str = ""):
+        self.ensure_started()
+        with self._lock:
+            self._state["x"] = max(0.0, min(1.0, float(x)))
+            self._state["y"] = max(0.0, min(1.0, float(y)))
+            self._state["name"] = str(name or "")[:24]
+            self._state["ts"] = time.time()
+
+    def _run_tk(self):
+        try:
+            import tkinter as tk
+            root = tk.Tk()
+            root.overrideredirect(True)
+            root.attributes("-topmost", True)
+            try:
+                root.attributes("-alpha", 0.88)
+            except Exception:
+                pass
+            size = 28
+            canvas = tk.Canvas(root, width=size, height=size, highlightthickness=0, bg="#F43F5E")
+            canvas.pack()
+            canvas.create_oval(2, 2, size - 2, size - 2, fill="#F43F5E", outline="#FFFFFF", width=2)
+            sw = root.winfo_screenwidth()
+            sh = root.winfo_screenheight()
+            root.withdraw()
+            visible = [False]
+
+            def tick():
+                with self._lock:
+                    ts = self._state["ts"]
+                    px = int(self._state["x"] * sw) - size // 2
+                    py = int(self._state["y"] * sh) - size // 2
+                if time.time() - ts < 1.1:
+                    root.geometry(f"{size}x{size}+{max(0, px)}+{max(0, py)}")
+                    if not visible[0]:
+                        root.deiconify()
+                        visible[0] = True
+                elif visible[0]:
+                    root.withdraw()
+                    visible[0] = False
+                root.after(20, tick)
+
+            root.after(20, tick)
+            root.mainloop()
+        except Exception:
+            # Headless environment or missing tkinter: silently skip GUI overlay
+            pass
+
+_OS_LASER = OsLaserOverlay()
+
+def handle_laser_bridge(sock: socket.socket, rest: bytes, ws_key: str):
+    accept = base64.b64encode(hashlib.sha1((ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+    sock.sendall(
+        f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode()
+    )
+    ws = WsConn(sock)
+    if rest:
+        ws.buf.extend(rest)
+    try:
+        while not ws.closed:
+            raw = ws.recv_ws_message()
+            try:
+                obj = json.loads(raw.decode("utf-8"))
+                if isinstance(obj, dict) and "x" in obj and "y" in obj:
+                    _OS_LASER.update(obj["x"], obj["y"], obj.get("name", ""))
+            except Exception:
+                pass
+    except Exception:
+        pass
+    finally:
+        try:
+            sock.close()
+        except Exception:
+            pass
 
 def _pump_ws_to_tcp(ws: WsConn, remote: socket.socket):
     try:
@@ -345,6 +436,9 @@ def handle_client(sock: socket.socket, password: str, fps: int, demo: bool):
         if parsed.path == "/tcp":
             handle_tcp_bridge(sock, rest, ws_key, parsed.query)
             return
+        if parsed.path == "/laser":
+            handle_laser_bridge(sock, rest, ws_key)
+            return
 
         accept = base64.b64encode(hashlib.sha1((ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
         sock.sendall(
@@ -442,6 +536,7 @@ def main():
     srv.listen(8)
     print(f"Kwikr Companion listening at ws://{args.host}:{args.port} (demo={args.demo})", flush=True)
     print(f"  VNC (RFB):       ws://{args.host}:{args.port}", flush=True)
+    print(f"  OS Laser HUD:    ws://{args.host}:{args.port}/laser", flush=True)
     print(f"  LAN TCP Gateway: ws://{args.host}:{args.port}/tcp?host=<lan-ip>&port=22", flush=True)
     while True:
         conn, _ = srv.accept()

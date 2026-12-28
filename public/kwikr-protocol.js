@@ -362,6 +362,7 @@
         relayUrl: '',
         transportMode: 'auto', // 'auto' | 'relay' | 'p2p'
         autoAcceptInSpace: false,
+        allowRemoteAvControl: false,
         iceServers: null
       }, opts || {});
 
@@ -1445,9 +1446,19 @@
             route: 'probing',
             ptt: !!meta.ptt,
             muted: false,
+            videoEnabled: false,
+            remoteVideoEnabled: !!meta.video,
+            remoteMuted: !!meta.ptt,
+            remoteAllowControl: !!meta.allowRemoteControl,
+            allowRemoteControl: !!this.opts.allowRemoteAvControl,
+            facingMode: 'user',
             voicePc: null,
             localStream: null,
+            rawVideoStream: null,
+            localVideoTrack: null,
+            videoSender: null,
             remoteStream: null,
+            remoteVideoStream: null,
             fallbackTimer: null,
             disconnectTimer: null,
             iceRestartTimer: null,
@@ -1457,6 +1468,14 @@
             relaySource: null,
             relayProc: null,
             relayGain: null,
+            videoRelayTimer: null,
+            videoRelayVideo: null,
+            videoRelayCanvas: null,
+            videoRelayCtx: null,
+            videoRelayBusy: false,
+            videoSeq: 0,
+            makingOffer: false,
+            ignoreOffer: false,
             seq: 0,
             pendingIce: []
           };
@@ -1475,6 +1494,8 @@
         v.peerId = peer.id;
         v.peerName = peer.name;
         v.peerSas = peer.sas;
+        if (typeof payload.video === 'boolean') v.remoteVideoEnabled = payload.video;
+        if (typeof payload.allowRemoteControl === 'boolean') v.remoteAllowControl = payload.allowRemoteControl;
         this._clearSessionGrace(v);
         v.status = 'connecting';
         this._emit('voice-state', this._voiceSummary());
@@ -1506,13 +1527,53 @@
           v.route = 'relay';
           v.status = 'live';
           this._startVoiceRelayPump(peer, v);
+          if (v.videoEnabled) this._startVoiceVideoRelayPump(peer, v);
           this._emit('voice-state', this._voiceSummary());
         } else if (payload.route === 'webrtc') {
-          this._stopVoiceRelayPump(v);
           v.route = 'webrtc';
           v.status = 'live';
+          this._stopVoiceRelayPump(v);
+          this._stopVoiceVideoRelayPump(v);
           this._emit('voice-state', this._voiceSummary());
         }
+        return;
+      }
+      if (kind === 'ktp-voice-av-state') {
+        const v = this.voiceSession;
+        if (!v || !payload?.cipher) return;
+        try {
+          const st = await decryptJson(peer.aesKey, payload.cipher);
+          if (!st || st.sessionId !== v.sessionId) return;
+          if (typeof st.muted === 'boolean') v.remoteMuted = st.muted;
+          if (typeof st.videoEnabled === 'boolean') v.remoteVideoEnabled = st.videoEnabled;
+          if (typeof st.allowRemoteControl === 'boolean') v.remoteAllowControl = st.allowRemoteControl;
+          this._emit('voice-state', this._voiceSummary());
+        } catch (_) {}
+        return;
+      }
+      if (kind === 'ktp-voice-control') {
+        const v = this.voiceSession;
+        if (!v || !payload?.cipher) return;
+        try {
+          const req = await decryptJson(peer.aesKey, payload.cipher);
+          if (!req || req.sessionId !== v.sessionId || !req.action) return;
+          const action = req.action;
+          if (action === 'mute') {
+            this.setVoiceMuted(true);
+            this._emit('voice-control-applied', { action, peerName: peer.name });
+          } else if (action === 'cam-off') {
+            await this.setVoiceVideo(false);
+            this._emit('voice-control-applied', { action, peerName: peer.name });
+          } else if (action === 'unmute' || action === 'cam-on') {
+            if (this.opts.allowRemoteAvControl) {
+              if (action === 'unmute') this.setVoiceMuted(false);
+              else await this.setVoiceVideo(true).catch(() => {});
+              this._emit('voice-control-applied', { action, peerName: peer.name });
+            } else {
+              this._emit('voice-control-request', { sessionId: v.sessionId, action, peerName: peer.name });
+            }
+          }
+        } catch (_) {}
         return;
       }
       if (kind === 'ktp-voice-resume') {
@@ -1841,6 +1902,7 @@
               peerName: peer.name,
               x: Math.max(0, Math.min(1, obj.x)),
               y: Math.max(0, Math.min(1, obj.y)),
+              phase: (obj.phase === 'down' || obj.phase === 'up') ? obj.phase : 'move',
               ts: obj.ts || Date.now()
             });
           }
@@ -2199,12 +2261,13 @@
       if (this.incomingShare) this._cleanupIncomingShare(reason, true);
     }
 
-    async sendPointer(peerId, x, y) {
+    async sendPointer(peerId, x, y, phase = 'move') {
       const peer = this.peers.get(peerId);
       if (!peer || !peer.aesKey) return;
       const cipher = await encryptJson(peer.aesKey, {
         x: Math.max(0, Math.min(1, Number(x) || 0)),
         y: Math.max(0, Math.min(1, Number(y) || 0)),
+        phase: (phase === 'down' || phase === 'up') ? phase : 'move',
         ts: Date.now()
       });
       this._sendSignal(peerId, 'ktp-pointer', { cipher });
@@ -2868,7 +2931,7 @@
       this._sendSignal(peerId, 'ktp-drive-fetch-req', { cipher });
     }
 
-    /* KTP/1 Encrypted Voice / Intercom */
+    /* KTP/1 Encrypted Voice / Video Intercom */
     _voiceSummary() {
       const v = this.voiceSession;
       if (!v) return null;
@@ -2881,15 +2944,78 @@
         status: v.status,
         route: v.route,
         ptt: !!v.ptt,
-        muted: !!v.muted
+        muted: !!v.muted,
+        videoEnabled: !!v.videoEnabled,
+        remoteVideoEnabled: !!v.remoteVideoEnabled,
+        remoteMuted: !!v.remoteMuted,
+        remoteAllowControl: !!v.remoteAllowControl,
+        allowRemoteControl: !!v.allowRemoteControl,
+        facingMode: v.facingMode || 'user'
       };
+    }
+
+    async _sendVoiceAvState(v) {
+      if (!v || this.voiceSession !== v) return;
+      const peer = this.peers.get(v.peerId);
+      if (!peer || !peer.aesKey) return;
+      try {
+        const cipher = await encryptJson(peer.aesKey, {
+          sessionId: v.sessionId,
+          muted: !!v.muted,
+          videoEnabled: !!v.videoEnabled,
+          allowRemoteControl: !!v.allowRemoteControl
+        });
+        this._sendSignal(peer.id, 'ktp-voice-av-state', { cipher });
+      } catch (_) {}
+    }
+
+    setAllowRemoteAvControl(allow) {
+      this.opts.allowRemoteAvControl = !!allow;
+      const v = this.voiceSession;
+      if (v) {
+        v.allowRemoteControl = !!allow;
+        this._sendVoiceAvState(v);
+        this._emit('voice-state', this._voiceSummary());
+      }
+    }
+
+    async sendVoiceControl(action) {
+      const v = this.voiceSession;
+      if (!v || !['mute', 'unmute', 'cam-off', 'cam-on'].includes(action)) return;
+      const peer = this.peers.get(v.peerId);
+      if (!peer || !peer.aesKey) return;
+      const cipher = await encryptJson(peer.aesKey, { sessionId: v.sessionId, action });
+      this._sendSignal(peer.id, 'ktp-voice-control', { cipher });
     }
 
     async startVoice(peerId, opts = {}) {
       const peer = await this._requireReadyPeer(peerId);
       let stream = opts.stream || null;
       if (!stream) {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false });
+        const raw = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          video: false
+        });
+        stream = raw;
+      }
+      if (opts.audioTrack && stream) {
+        stream = new MediaStream([opts.audioTrack]);
+      }
+      const facingMode = opts.facingMode || 'user';
+      let rawVideoStream = opts.rawVideoStream || null;
+      let localVideoTrack = opts.videoTrack || null;
+      let videoEnabled = !!opts.video;
+      if (videoEnabled && !localVideoTrack && navigator.mediaDevices?.getUserMedia) {
+        try {
+          rawVideoStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: facingMode }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24 } },
+            audio: false
+          });
+          localVideoTrack = rawVideoStream.getVideoTracks()[0] || null;
+          videoEnabled = !!localVideoTrack;
+        } catch (_) {
+          videoEnabled = false;
+        }
       }
       if (this.voiceSession) this._cleanupVoice('replaced', true);
       const sessionId = newTxId();
@@ -2904,9 +3030,19 @@
         route: this.opts.transportMode === 'relay' ? 'relay' : 'probing',
         ptt: !!opts.ptt,
         muted: !!opts.ptt,
+        videoEnabled,
+        remoteVideoEnabled: false,
+        remoteMuted: false,
+        remoteAllowControl: false,
+        allowRemoteControl: !!this.opts.allowRemoteAvControl,
+        facingMode,
         voicePc: null,
         localStream: stream,
+        rawVideoStream,
+        localVideoTrack,
+        videoSender: null,
         remoteStream: null,
+        remoteVideoStream: null,
         fallbackTimer: null,
         disconnectTimer: null,
         iceRestartTimer: null,
@@ -2916,15 +3052,31 @@
         relaySource: null,
         relayProc: null,
         relayGain: null,
+        videoRelayTimer: null,
+        videoRelayVideo: null,
+        videoRelayCanvas: null,
+        videoRelayCtx: null,
+        videoRelayBusy: false,
+        videoSeq: 0,
+        makingOffer: false,
+        ignoreOffer: false,
         seq: 0,
         pendingIce: []
       };
       for (const tr of stream.getAudioTracks()) tr.enabled = !v.muted;
       this.voiceSession = v;
       this._syncWakeLock();
-      const cipher = await encryptJson(peer.aesKey, { sessionId, ptt: v.ptt });
+      const cipher = await encryptJson(peer.aesKey, {
+        sessionId,
+        ptt: v.ptt,
+        video: v.videoEnabled,
+        allowRemoteControl: v.allowRemoteControl
+      });
       this._sendSignal(peer.id, 'ktp-voice-invite', { cipher });
       this._emit('voice-state', this._voiceSummary());
+      if (v.videoEnabled && v.localVideoTrack) {
+        this._emit('voice-local-video', { stream: new MediaStream([v.localVideoTrack]) });
+      }
       return this._voiceSummary();
     }
 
@@ -2934,15 +3086,187 @@
       let stream = opts.stream || null;
       if (!stream) {
         try {
-          stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false });
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            video: false
+          });
         } catch (_) {
           stream = null;
         }
       }
+      if (opts.audioTrack) stream = new MediaStream([opts.audioTrack]);
       v.localStream = stream;
+      if (opts.facingMode) v.facingMode = opts.facingMode;
+      v.allowRemoteControl = !!this.opts.allowRemoteAvControl;
+      if (opts.video) {
+        let localVideoTrack = opts.videoTrack || null;
+        let rawVideoStream = opts.rawVideoStream || null;
+        if (!localVideoTrack && navigator.mediaDevices?.getUserMedia) {
+          try {
+            rawVideoStream = await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: { ideal: v.facingMode || 'user' }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24 } },
+              audio: false
+            });
+            localVideoTrack = rawVideoStream.getVideoTracks()[0] || null;
+          } catch (_) {}
+        }
+        v.rawVideoStream = rawVideoStream;
+        v.localVideoTrack = localVideoTrack;
+        v.videoEnabled = !!localVideoTrack;
+      }
       v.status = 'connecting';
-      this._sendSignal(v.peerId, 'ktp-voice-accept', { sessionId: v.sessionId });
+      this._sendSignal(v.peerId, 'ktp-voice-accept', {
+        sessionId: v.sessionId,
+        video: !!v.videoEnabled,
+        allowRemoteControl: !!v.allowRemoteControl
+      });
       this._emit('voice-state', this._voiceSummary());
+      if (v.videoEnabled && v.localVideoTrack) {
+        this._emit('voice-local-video', { stream: new MediaStream([v.localVideoTrack]) });
+      }
+    }
+
+    async setVoiceVideo(enabled, opts = {}) {
+      const v = this.voiceSession;
+      if (!v) return;
+      const want = !!enabled;
+      if (!want) {
+        v.videoEnabled = false;
+        this._stopVoiceVideoRelayPump(v);
+        if (v.videoSender) {
+          try { await v.videoSender.replaceTrack(null); } catch (_) {}
+        }
+        if (v.rawVideoStream) {
+          for (const tr of v.rawVideoStream.getTracks()) { try { tr.stop(); } catch (_) {} }
+          v.rawVideoStream = null;
+        }
+        if (v.localVideoTrack && opts.stopTrack !== false) {
+          try { v.localVideoTrack.stop(); } catch (_) {}
+        }
+        v.localVideoTrack = null;
+        this._emit('voice-local-video', { stream: null });
+        this._sendVoiceAvState(v);
+        this._emit('voice-state', this._voiceSummary());
+        return;
+      }
+      let nextTrack = opts.videoTrack || null;
+      let rawStream = opts.rawVideoStream || null;
+      if (!nextTrack && navigator.mediaDevices?.getUserMedia) {
+        rawStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: v.facingMode || 'user' }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24 } },
+          audio: false
+        });
+        nextTrack = rawStream.getVideoTracks()[0] || null;
+      }
+      if (!nextTrack) return;
+      if (rawStream) v.rawVideoStream = rawStream;
+      v.localVideoTrack = nextTrack;
+      v.videoEnabled = true;
+      if (v.voicePc) {
+        if (v.videoSender) {
+          try { await v.videoSender.replaceTrack(nextTrack); } catch (_) {}
+        } else {
+          const vs = v.voicePc.getSenders().find((sd) => sd.track && sd.track.kind === 'video');
+          if (vs) {
+            v.videoSender = vs;
+            try { await vs.replaceTrack(nextTrack); } catch (_) {}
+          } else {
+            try {
+              v.videoSender = v.voicePc.addTrack(nextTrack, new MediaStream([nextTrack]));
+              this._tuneVoiceVideoSender(v.videoSender);
+              await this._renegotiateVoice(v);
+            } catch (_) {}
+          }
+        }
+      }
+      if (v.route === 'relay') {
+        const peer = this.peers.get(v.peerId);
+        if (peer) this._startVoiceVideoRelayPump(peer, v);
+      }
+      this._emit('voice-local-video', { stream: new MediaStream([nextTrack]) });
+      this._sendVoiceAvState(v);
+      this._emit('voice-state', this._voiceSummary());
+    }
+
+    _tuneVoiceVideoSender(sender) {
+      if (!sender || typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') return;
+      try {
+        const p = sender.getParameters();
+        p.encodings = (p.encodings && p.encodings.length) ? p.encodings : [{}];
+        p.encodings[0].maxBitrate = 1500000;
+        p.encodings[0].maxFramerate = 24;
+        sender.setParameters(p).catch(() => {});
+      } catch (_) {}
+    }
+
+    async replaceVoiceAudioTrack(newTrack) {
+      const v = this.voiceSession;
+      if (!v || !newTrack) return;
+      v.localStream = new MediaStream([newTrack]);
+      if (v.voicePc) {
+        const sender = v.voicePc.getSenders().find((sd) => sd.track && sd.track.kind === 'audio');
+        if (sender) {
+          try { await sender.replaceTrack(newTrack); } catch (_) {}
+        }
+      }
+      if (v.relayCtx) {
+        this._stopVoiceRelayPump(v);
+        const peer = this.peers.get(v.peerId);
+        if (peer) this._startVoiceRelayPump(peer, v);
+      }
+    }
+
+    async replaceVoiceVideoTrack(newTrack, keepRaw = true) {
+      const v = this.voiceSession;
+      if (!v || !newTrack) return;
+      const oldTrack = v.localVideoTrack;
+      v.localVideoTrack = newTrack;
+      if (!keepRaw && oldTrack && oldTrack !== newTrack) {
+        try { oldTrack.stop(); } catch (_) {}
+      }
+      if (v.voicePc && v.videoSender) {
+        try { await v.videoSender.replaceTrack(newTrack); } catch (_) {}
+      }
+      if (v.videoRelayVideo) {
+        v.videoRelayVideo.srcObject = new MediaStream([newTrack]);
+        v.videoRelayVideo.play().catch(() => {});
+      }
+      this._emit('voice-local-video', { stream: new MediaStream([newTrack]) });
+    }
+
+    async flipVoiceCamera() {
+      const v = this.voiceSession;
+      if (!v || !v.videoEnabled || !navigator.mediaDevices?.getUserMedia) return;
+      const nextFacing = v.facingMode === 'environment' ? 'user' : 'environment';
+      const rawStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: nextFacing }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24 } },
+        audio: false
+      });
+      const newTrack = rawStream.getVideoTracks()[0];
+      if (!newTrack) return;
+      if (v.rawVideoStream) {
+        for (const tr of v.rawVideoStream.getTracks()) { try { tr.stop(); } catch (_) {} }
+      }
+      v.rawVideoStream = rawStream;
+      v.facingMode = nextFacing;
+      await this.replaceVoiceVideoTrack(newTrack, true);
+      this._emit('voice-camera-flipped', { rawStream, facingMode: nextFacing });
+      this._emit('voice-state', this._voiceSummary());
+    }
+
+    async _renegotiateVoice(v) {
+      if (!v || this.voiceSession !== v || !v.voicePc || this.opts.transportMode === 'relay') return;
+      if (v.voicePc.signalingState !== 'stable') return;
+      try {
+        v.makingOffer = true;
+        const offer = await v.voicePc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
+        if (this.voiceSession !== v || !v.voicePc) return;
+        await v.voicePc.setLocalDescription(offer);
+        this._sendSignal(v.peerId, 'ktp-voice-sdp', { sessionId: v.sessionId, sdp: v.voicePc.localDescription.toJSON() });
+      } catch (_) {}
+      finally {
+        v.makingOffer = false;
+      }
     }
 
     rejectVoice() {
@@ -2963,6 +3287,7 @@
       if (v.localStream) {
         for (const tr of v.localStream.getAudioTracks()) tr.enabled = !v.muted;
       }
+      this._sendVoiceAvState(v);
       this._emit('voice-state', this._voiceSummary());
     }
 
@@ -2975,12 +3300,19 @@
       clearTimeout(v.disconnectTimer); v.disconnectTimer = null;
       clearTimeout(v.iceRestartTimer); v.iceRestartTimer = null;
       this._stopVoiceRelayPump(v);
+      this._stopVoiceVideoRelayPump(v);
       if (v.voicePc) {
         try { v.voicePc.close(); } catch (_) {}
         v.voicePc = null;
       }
       if (v.localStream) {
         for (const tr of v.localStream.getTracks()) { try { tr.stop(); } catch (_) {} }
+      }
+      if (v.rawVideoStream) {
+        for (const tr of v.rawVideoStream.getTracks()) { try { tr.stop(); } catch (_) {} }
+      }
+      if (v.localVideoTrack) {
+        try { v.localVideoTrack.stop(); } catch (_) {}
       }
       if (notify) this._sendSignal(v.peerId, 'ktp-voice-stop', { sessionId: v.sessionId, reason });
       this._syncWakeLock();
@@ -3011,6 +3343,7 @@
       if (this.opts.transportMode === 'relay' || !this.diag.p2pSupported) {
         this._sendSignal(peer.id, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
         this._startVoiceRelayPump(peer, v);
+        if (v.videoEnabled) this._startVoiceVideoRelayPump(peer, v);
         return;
       }
       let pc;
@@ -3019,6 +3352,7 @@
       } catch (_) {
         this._sendSignal(peer.id, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
         this._startVoiceRelayPump(peer, v);
+        if (v.videoEnabled) this._startVoiceVideoRelayPump(peer, v);
         return;
       }
       v.voicePc = pc;
@@ -3035,6 +3369,10 @@
           }
         }
       }
+      if (v.videoEnabled && v.localVideoTrack) {
+        v.videoSender = pc.addTrack(v.localVideoTrack, new MediaStream([v.localVideoTrack]));
+        this._tuneVoiceVideoSender(v.videoSender);
+      }
       pc.addEventListener('icecandidate', (ev) => {
         if (ev.candidate && this.voiceSession === v) {
           this._sendSignal(v.peerId, 'ktp-voice-ice', { sessionId: v.sessionId, candidate: ev.candidate.toJSON() });
@@ -3042,11 +3380,22 @@
       });
       pc.addEventListener('track', (ev) => {
         if (this.voiceSession !== v) return;
-        v.remoteStream = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
-        v.route = 'webrtc';
-        v.status = 'live';
-        this._stopVoiceRelayPump(v);
-        this._emit('voice-stream', { ...this._voiceSummary(), stream: v.remoteStream });
+        const st = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
+        if (ev.track.kind === 'video') {
+          v.remoteVideoStream = st;
+          v.remoteVideoEnabled = true;
+          v.route = 'webrtc';
+          v.status = 'live';
+          this._stopVoiceVideoRelayPump(v);
+          this._emit('voice-video-stream', { ...this._voiceSummary(), stream: st });
+          this._emit('voice-state', this._voiceSummary());
+        } else {
+          v.remoteStream = st;
+          v.route = 'webrtc';
+          v.status = 'live';
+          this._stopVoiceRelayPump(v);
+          this._emit('voice-stream', { ...this._voiceSummary(), stream: st });
+        }
       });
       const onVoiceConn = () => {
         if (this.voiceSession !== v || v.voicePc !== pc) return;
@@ -3058,15 +3407,18 @@
           clearTimeout(v.iceRestartTimer); v.iceRestartTimer = null;
           v.iceRestartAttempt = 0;
           this._stopVoiceRelayPump(v);
+          this._stopVoiceVideoRelayPump(v);
           v.route = 'webrtc';
           v.status = 'live';
           this._sendSignal(v.peerId, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'webrtc' });
+          this._sendVoiceAvState(v);
           this._emit('voice-state', this._voiceSummary());
         } else if (st === 'failed' || cs === 'failed') {
           clearTimeout(v.disconnectTimer); v.disconnectTimer = null;
           const activePeer = this.peers.get(v.peerId) || peer;
           this._sendSignal(v.peerId, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
           this._startVoiceRelayPump(activePeer, v);
+          if (v.videoEnabled) this._startVoiceVideoRelayPump(activePeer, v);
           this._scheduleVoiceIceRestart(activePeer, v);
         } else if (st === 'disconnected' && !v.disconnectTimer) {
           v.disconnectTimer = setTimeout(() => {
@@ -3076,6 +3428,7 @@
               const activePeer = this.peers.get(v.peerId) || peer;
               this._sendSignal(v.peerId, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
               this._startVoiceRelayPump(activePeer, v);
+              if (v.videoEnabled) this._startVoiceVideoRelayPump(activePeer, v);
               this._scheduleVoiceIceRestart(activePeer, v);
             }
           }, ICE_DISCONNECT_GRACE_MS);
@@ -3088,15 +3441,20 @@
           const activePeer = this.peers.get(v.peerId) || peer;
           this._sendSignal(v.peerId, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
           this._startVoiceRelayPump(activePeer, v);
+          if (v.videoEnabled) this._startVoiceVideoRelayPump(activePeer, v);
         }
       }, VOICE_P2P_TIMEOUT_MS);
       try {
-        const offer = await pc.createOffer({ offerToReceiveAudio: true });
+        v.makingOffer = true;
+        const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
         await pc.setLocalDescription(offer);
         this._sendSignal(v.peerId, 'ktp-voice-sdp', { sessionId: v.sessionId, sdp: pc.localDescription.toJSON() });
       } catch (_) {
         this._sendSignal(v.peerId, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
         this._startVoiceRelayPump(peer, v);
+        if (v.videoEnabled) this._startVoiceVideoRelayPump(peer, v);
+      } finally {
+        v.makingOffer = false;
       }
     }
 
@@ -3118,6 +3476,10 @@
           if (v.localStream) {
             for (const tr of v.localStream.getTracks()) pc.addTrack(tr, v.localStream);
           }
+          if (v.videoEnabled && v.localVideoTrack) {
+            v.videoSender = pc.addTrack(v.localVideoTrack, new MediaStream([v.localVideoTrack]));
+            this._tuneVoiceVideoSender(v.videoSender);
+          }
           pc.addEventListener('icecandidate', (ev) => {
             if (ev.candidate && this.voiceSession === v) {
               this._sendSignal(v.peerId, 'ktp-voice-ice', { sessionId: v.sessionId, candidate: ev.candidate.toJSON() });
@@ -3125,11 +3487,22 @@
           });
           pc.addEventListener('track', (ev) => {
             if (this.voiceSession !== v) return;
-            v.remoteStream = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
-            v.route = 'webrtc';
-            v.status = 'live';
-            this._stopVoiceRelayPump(v);
-            this._emit('voice-stream', { ...this._voiceSummary(), stream: v.remoteStream });
+            const st = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
+            if (ev.track.kind === 'video') {
+              v.remoteVideoStream = st;
+              v.remoteVideoEnabled = true;
+              v.route = 'webrtc';
+              v.status = 'live';
+              this._stopVoiceVideoRelayPump(v);
+              this._emit('voice-video-stream', { ...this._voiceSummary(), stream: st });
+              this._emit('voice-state', this._voiceSummary());
+            } else {
+              v.remoteStream = st;
+              v.route = 'webrtc';
+              v.status = 'live';
+              this._stopVoiceRelayPump(v);
+              this._emit('voice-stream', { ...this._voiceSummary(), stream: st });
+            }
           });
           const onInVoiceConn = () => {
             if (this.voiceSession !== v || v.voicePc !== pc) return;
@@ -3137,13 +3510,16 @@
             if (st === 'connected' || st === 'completed') {
               clearTimeout(v.disconnectTimer); v.disconnectTimer = null;
               this._stopVoiceRelayPump(v);
+              this._stopVoiceVideoRelayPump(v);
               v.route = 'webrtc';
               v.status = 'live';
+              this._sendVoiceAvState(v);
               this._emit('voice-state', this._voiceSummary());
             } else if (st === 'failed') {
               const activePeer = this.peers.get(v.peerId) || peer;
               this._sendSignal(v.peerId, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
               this._startVoiceRelayPump(activePeer, v);
+              if (v.videoEnabled) this._startVoiceVideoRelayPump(activePeer, v);
             } else if (st === 'disconnected' && !v.disconnectTimer) {
               v.disconnectTimer = setTimeout(() => {
                 v.disconnectTimer = null;
@@ -3151,6 +3527,7 @@
                   const activePeer = this.peers.get(v.peerId) || peer;
                   this._sendSignal(v.peerId, 'ktp-voice-mode', { sessionId: v.sessionId, route: 'relay' });
                   this._startVoiceRelayPump(activePeer, v);
+                  if (v.videoEnabled) this._startVoiceVideoRelayPump(activePeer, v);
                 }
               }, ICE_DISCONNECT_GRACE_MS);
             }
@@ -3159,6 +3536,14 @@
           pc.addEventListener('connectionstatechange', onInVoiceConn);
         }
         try {
+          const polite = !!(this.selfId && this.selfId > peer.id);
+          const readyForOffer = !v.makingOffer && (v.voicePc.signalingState === 'stable');
+          const collision = !readyForOffer;
+          v.ignoreOffer = !polite && collision;
+          if (v.ignoreOffer) return;
+          if (collision) {
+            try { await v.voicePc.setLocalDescription({ type: 'rollback' }); } catch (_) {}
+          }
           await v.voicePc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
           for (const c of v.pendingIce || []) { try { await v.voicePc.addIceCandidate(new RTCIceCandidate(c)); } catch (_) {} }
           v.pendingIce = [];
@@ -3186,6 +3571,69 @@
       if (v.relaySource) { try { v.relaySource.disconnect(); } catch (_) {} v.relaySource = null; }
       if (v.relayGain) { try { v.relayGain.disconnect(); } catch (_) {} v.relayGain = null; }
       if (v.relayCtx) { try { v.relayCtx.close(); } catch (_) {} v.relayCtx = null; }
+    }
+
+    _stopVoiceVideoRelayPump(v) {
+      if (!v) return;
+      if (v.videoRelayTimer) { clearBgInterval(v.videoRelayTimer); v.videoRelayTimer = null; }
+      if (v.videoRelayVideo) {
+        try { v.videoRelayVideo.pause(); v.videoRelayVideo.srcObject = null; } catch (_) {}
+        v.videoRelayVideo = null;
+      }
+      v.videoRelayCanvas = null;
+      v.videoRelayCtx = null;
+      v.videoRelayBusy = false;
+    }
+
+    _startVoiceVideoRelayPump(peer, v) {
+      if (this.voiceSession !== v || v.videoRelayTimer || !v.localVideoTrack || !v.videoEnabled) return;
+      const video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      video.autoplay = true;
+      video.srcObject = new MediaStream([v.localVideoTrack]);
+      video.play().catch(() => {});
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d', { alpha: false });
+      v.videoRelayVideo = video;
+      v.videoRelayCanvas = canvas;
+      v.videoRelayCtx = ctx;
+      const toBlob = (mime, q) => new Promise((res) => {
+        try { canvas.toBlob((b) => res(b), mime, q); } catch (_) { res(null); }
+      });
+      v.videoRelayTimer = createBgInterval(async () => {
+        if (this.voiceSession !== v || !v.videoEnabled || v.videoRelayBusy) return;
+        const activePeer = this.peers.get(v.peerId);
+        if (!activePeer || !activePeer.aesKey || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+        // Strict voice-over-video QoS: skip video frames when socket buffer climbs
+        if ((this.ws.bufferedAmount || 0) > 160 * 1024) return;
+        const vw = video.videoWidth;
+        const vh = video.videoHeight;
+        if (!vw || !vh) return;
+        v.videoRelayBusy = true;
+        try {
+          const maxW = 640;
+          const scale = vw > maxW ? maxW / vw : 1;
+          const tw = Math.max(2, Math.round(vw * scale));
+          const th = Math.max(2, Math.round(vh * scale));
+          if (canvas.width !== tw || canvas.height !== th) { canvas.width = tw; canvas.height = th; }
+          ctx.drawImage(video, 0, 0, tw, th);
+          let blob = await toBlob('image/webp', 0.65);
+          let isWebp = !!(blob && blob.type === 'image/webp');
+          if (!blob || !blob.size) {
+            blob = await toBlob('image/jpeg', 0.68);
+            isWebp = false;
+          }
+          if (!blob || !blob.size || this.voiceSession !== v) return;
+          const bytes = new Uint8Array(await blob.arrayBuffer());
+          const seq = v.videoSeq = (v.videoSeq || 0) + 1;
+          const frame = await encryptMediaFrame(activePeer.aesKey, v.sessionId, seq, isWebp ? 1 : 0, bytes);
+          if (this.voiceSession === v) this._sendWsBinary(activePeer.id, frame);
+        } catch (_) {}
+        finally {
+          v.videoRelayBusy = false;
+        }
+      }, 100);
     }
 
     _startVoiceRelayPump(peer, v) {
@@ -3300,6 +3748,13 @@
         return;
       }
       if (decoded.type === FRAME_VIDEO) {
+        const v = this.voiceSession;
+        if (v && v.sessionId === decoded.txId && v.peerId === peer.id && v.route !== 'webrtc') {
+          const mime = decoded.flags === 1 ? 'image/webp' : 'image/jpeg';
+          const blob = new Blob([decoded.plain], { type: mime });
+          this._emit('voice-video-frame', { sessionId: v.sessionId, blob, seq: decoded.chunkIndex });
+          return;
+        }
         const inc = this.incomingShare;
         if (!inc || inc.sessionId !== decoded.txId || inc.peerId !== peer.id) return;
         if (inc.route !== 'webrtc') {

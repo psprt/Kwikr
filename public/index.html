@@ -722,6 +722,142 @@
       padding: 11px 16px;
     }
     .voice-banner.active { display: flex; }
+    .call-stage {
+      display: none;
+      flex-direction: column;
+      gap: 10px;
+      background: #0D1118;
+      color: #F2F4F8;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 16px;
+      padding: 12px;
+      box-shadow: 0 18px 42px rgba(2, 6, 23, 0.35);
+    }
+    .call-stage.open { display: flex; }
+    .call-video-wrap {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      max-height: 54dvh;
+      border-radius: 12px;
+      overflow: hidden;
+      background: #06080D;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .call-video-wrap video,
+    .call-video-wrap canvas {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: none;
+    }
+    .call-video-wrap.mode-webrtc #call-remote-video { display: block; }
+    .call-video-wrap.mode-relay #call-remote-canvas { display: block; }
+    .call-remote-empty {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      color: #CBD5E1;
+      font-size: 13.5px;
+      pointer-events: none;
+    }
+    .call-remote-badges {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      z-index: 2;
+    }
+    .call-pill {
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: rgba(15, 23, 42, 0.78);
+      color: #E2E8F0;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(6px);
+    }
+    .call-pill.warn { background: rgba(220, 38, 38, 0.55); border-color: rgba(248, 113, 113, 0.5); }
+    #call-local-video {
+      position: absolute;
+      right: 10px;
+      bottom: 10px;
+      width: min(26%, 180px);
+      aspect-ratio: 16 / 9;
+      border-radius: 10px;
+      object-fit: cover;
+      border: 2px solid rgba(255, 255, 255, 0.35);
+      background: #0F172A;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+      display: none;
+      z-index: 3;
+    }
+    #call-local-video.show { display: block; }
+    #call-local-video.mirror { transform: scaleX(-1); }
+    .call-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .call-ctrl-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .call-btn {
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.08);
+      color: #F2F4F8;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .call-btn:hover { background: rgba(255, 255, 255, 0.16); }
+    .call-btn.active { background: rgba(14, 165, 233, 0.28); border-color: rgba(56, 189, 248, 0.65); color: #E0F2FE; }
+    .call-btn.danger { background: rgba(220, 38, 38, 0.25); border-color: rgba(248, 113, 113, 0.5); color: #FCA5A5; }
+    select.call-btn {
+      padding: 0 22px 0 8px;
+      appearance: none;
+      -webkit-appearance: none;
+      background-image: linear-gradient(45deg, transparent 50%, #F2F4F8 50%), linear-gradient(135deg, #F2F4F8 50%, transparent 50%);
+      background-position: calc(100% - 11px) 50%, calc(100% - 7px) 50%;
+      background-size: 4px 4px, 4px 4px;
+      background-repeat: no-repeat;
+    }
+    select.call-btn option { background: #141923; color: #F2F4F8; }
+    #viewer-laser-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 4;
+      display: block !important;
+    }
+    #presenter-laser-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      pointer-events: none;
+      z-index: 9999;
+    }
     .peer-actions-sub { display: flex; gap: 6px; margin-top: -6px; flex-wrap: wrap; }
     .peer-actions-sub .btn { height: 29px; font-size: 11.5px; padding: 0 10px; flex: 1; }
 
@@ -980,7 +1116,7 @@
       </div>
     </section>
 
-    <!-- Active Voice Intercom Banner -->
+    <!-- Active Voice / Video Intercom Banner -->
     <section class="voice-banner" id="voice-banner">
       <div class="row-wrap">
         <span class="conn-dot ok"></span>
@@ -988,9 +1124,52 @@
         <span class="tag p2p" id="voice-banner-route">WebRTC</span>
       </div>
       <div class="row-wrap">
+        <button type="button" class="btn" id="btn-voice-cam" style="height:30px;font-size:11.5px;"><span data-zh>开摄像头</span><span data-en>Camera</span></button>
+        <button type="button" class="btn" id="btn-voice-panel" style="height:30px;font-size:11.5px;"><span data-zh>视频面板</span><span data-en>Video Panel</span></button>
         <button type="button" class="btn" id="btn-voice-route-toggle" style="height:30px;font-size:11.5px;"><span data-zh>切中继</span><span data-en>Use Relay</span></button>
         <button type="button" class="btn" id="btn-voice-mute" style="height:30px;font-size:12px;">静音</button>
         <button type="button" class="btn danger" id="btn-voice-hangup" style="height:30px;font-size:12px;"><span data-zh>挂断</span><span data-en>Hang Up</span></button>
+      </div>
+    </section>
+
+    <!-- Active Video Call Stage & Effects -->
+    <section class="call-stage" id="call-stage">
+      <div class="call-video-wrap" id="call-video-wrap">
+        <video id="call-remote-video" playsinline autoplay muted></video>
+        <canvas id="call-remote-canvas"></canvas>
+        <div class="call-remote-empty" id="call-remote-empty">
+          <strong id="call-remote-name" style="font-size:15px;">-</strong>
+          <span id="call-remote-hint" style="font-size:12px;color:#94A3B8;">对方未开启摄像头</span>
+        </div>
+        <div class="call-remote-badges">
+          <span class="call-pill" id="call-badge-remote-mic">对方麦克风正常</span>
+          <span class="call-pill" id="call-badge-remote-cam">对方摄像头关闭</span>
+        </div>
+        <video id="call-local-video" playsinline autoplay muted class="mirror"></video>
+      </div>
+      <div class="call-controls">
+        <div class="call-ctrl-group">
+          <button type="button" class="call-btn" id="btn-call-cam"><span data-zh>开摄像头</span><span data-en>Camera On</span></button>
+          <button type="button" class="call-btn" id="btn-call-flip" style="display:none;"><span data-zh>翻转</span><span data-en>Flip</span></button>
+          <button type="button" class="call-btn active" id="btn-call-audio-dn"><span data-zh>音频降噪</span><span data-en>Audio DN</span></button>
+          <button type="button" class="call-btn" id="btn-call-video-dn"><span data-zh>视频降噪</span><span data-en>Video DN</span></button>
+          <select class="call-btn" id="call-vbg-select" aria-label="Virtual Background">
+            <option value="none">无背景</option>
+            <option value="blur">背景虚化</option>
+            <option value="studio">柔光棚</option>
+            <option value="warm">暖色调</option>
+            <option value="midnight">深海夜</option>
+          </select>
+          <button type="button" class="call-btn" id="btn-call-vbg-cal"><span data-zh>校准背景</span><span data-en>Calibrate BG</span></button>
+        </div>
+        <div class="call-ctrl-group">
+          <button type="button" class="call-btn" id="btn-remote-mute"><span data-zh>静音对方</span><span data-en>Mute Peer</span></button>
+          <button type="button" class="call-btn" id="btn-remote-cam"><span data-zh>关对方摄</span><span data-en>Peer Cam</span></button>
+          <label style="display:flex;align-items:center;gap:5px;font-size:11.2px;color:#CBD5E1;cursor:pointer;padding:0 4px;">
+            <input type="checkbox" id="chk-call-allow-remote" />
+            <span data-zh>允许对方控麦/摄</span><span data-en>Allow remote ctrl</span>
+          </label>
+        </div>
       </div>
     </section>
 
@@ -1009,6 +1188,8 @@
             <option value="eco">省流</option>
           </select>
           <button type="button" class="btn" id="btn-share-route-toggle" style="height:28px;font-size:11.5px;"><span data-zh>切中继</span><span data-en>Use Relay</span></button>
+          <button type="button" class="btn" id="btn-share-pip" style="height:28px;font-size:11.5px;"><span data-zh>悬浮激光窗</span><span data-en>Laser PiP</span></button>
+          <button type="button" class="btn" id="btn-share-os-laser" style="height:28px;font-size:11.5px;"><span data-zh>桌面激光</span><span data-en>OS Laser</span></button>
           <button type="button" class="btn" id="btn-share-voice" style="height:28px;font-size:11.5px;"><span data-zh>语音</span><span data-en>Voice</span></button>
         </div>
       </div>
@@ -1571,6 +1752,7 @@
       <div class="viewer-stage" id="viewer-stage">
         <video id="viewer-video" playsinline autoplay muted></video>
         <canvas id="viewer-canvas"></canvas>
+        <canvas id="viewer-laser-canvas"></canvas>
         <div class="viewer-waiting" id="viewer-waiting">
           <span data-zh>正在建立加密画面通道…</span>
           <span data-en>Establishing encrypted video channel…</span>
@@ -1661,6 +1843,11 @@
           <input type="checkbox" id="chk-sound" checked />
           <span data-zh>呼叫铃声与提示音</span>
           <span data-en>Call ringtones &amp; alert chimes</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+          <input type="checkbox" id="chk-allow-remote-av" />
+          <span data-zh>允许对方在通话中直接控制我的麦克风/摄像头</span>
+          <span data-en>Allow peer to directly control my mic / camera</span>
         </label>
 
         <div>
@@ -1791,7 +1978,8 @@
         </div>
         <div style="display:flex;gap:8px;">
           <button type="button" class="btn danger" id="btn-voice-reject" style="flex:1;"><span data-zh>拒绝</span><span data-en>Decline</span></button>
-          <button type="button" class="btn primary" id="btn-voice-accept" style="flex:1;"><span data-zh>接听</span><span data-en>Answer</span></button>
+          <button type="button" class="btn" id="btn-voice-accept" style="flex:1;"><span data-zh>语音接听</span><span data-en>Audio</span></button>
+          <button type="button" class="btn primary" id="btn-voice-accept-video" style="flex:1;"><span data-zh>视频接听</span><span data-en>Video</span></button>
         </div>
       </div>
     </div>
@@ -1855,6 +2043,21 @@
     </div>
   </div>
 
+  <!-- Remote A/V Control Confirmation Modal -->
+  <div class="modal-backdrop" id="modal-av-ctrl">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head"><span data-zh>对方请求控制音视频</span><span data-en>Remote Control Request</span></div>
+      <div class="modal-body">
+        <div style="background:var(--surface);padding:12px;border-radius:12px;border:1px solid var(--line);font-size:13.5px;" id="av-ctrl-msg">-</div>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn danger" id="btn-av-ctrl-deny" style="flex:1;"><span data-zh>拒绝</span><span data-en>Decline</span></button>
+          <button type="button" class="btn primary" id="btn-av-ctrl-allow" style="flex:1;"><span data-zh>允许并开启</span><span data-en>Allow</span></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <canvas id="presenter-laser-canvas"></canvas>
   <div class="toast" id="toast"></div>
 
   <script src="./vendor/xterm.js"></script>
@@ -1875,8 +2078,10 @@
       /* Detect OS & Browser for clean device naming */
       function detectPlatform() {
         const ua = navigator.userAgent || '';
+        const isIpadDesktopUa = /Macintosh|Mac OS X/i.test(ua) && ((navigator.maxTouchPoints || 0) > 1 || 'ontouchend' in document);
         let os = 'Web';
-        if (/iPhone|iPad|iPod/i.test(ua)) os = /iPad/i.test(ua) ? 'iPadOS' : 'iOS';
+        if (isIpadDesktopUa || /iPad/i.test(ua)) os = 'iPadOS';
+        else if (/iPhone|iPod/i.test(ua)) os = 'iOS';
         else if (/Android/i.test(ua)) os = 'Android';
         else if (/CrOS/i.test(ua)) os = 'ChromeOS';
         else if (/Macintosh|Mac OS X/i.test(ua)) os = 'macOS';
@@ -2148,7 +2353,11 @@
             $('folder-picker').click();
           };
           card.querySelector('[data-act="voice"]').onclick = () => {
-            client.startVoice(p.id).catch((err) => toast(fmtErr(err)));
+            if (window.kwikrWorkspace && window.kwikrWorkspace.startCallWithEffects) {
+              window.kwikrWorkspace.startCallWithEffects(p.id, false).catch((err) => toast(fmtErr(err)));
+            } else {
+              client.startVoice(p.id).catch((err) => toast(fmtErr(err)));
+            }
           };
           const drvBtn = card.querySelector('[data-act="drive"]');
           if (drvBtn) drvBtn.onclick = () => {
@@ -2819,7 +3028,7 @@
       let pointerHideTimer = 0;
       let laserDragging = false;
       let lastLaserSent = 0;
-      const emitLaserAt = (e, force) => {
+      const emitLaserAt = (e, force, phase = 'move') => {
         const inc = client.incomingShare;
         if (!inc) return;
         const stage = $('viewer-stage');
@@ -2829,29 +3038,26 @@
         const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
         const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
         const now = performance.now();
-        if (force || now - lastLaserSent >= 75) {
+        if (force || now - lastLaserSent >= 40) {
           lastLaserSent = now;
-          client.sendPointer(inc.peerId, x, y);
+          client.sendPointer(inc.peerId, x, y, phase);
         }
-        const stageRect = stage.getBoundingClientRect();
-        const dot = $('viewer-pointer');
-        dot.style.left = `${e.clientX - stageRect.left}px`;
-        dot.style.top = `${e.clientY - stageRect.top}px`;
-        dot.classList.remove('pulse');
-        void dot.offsetWidth;
-        dot.classList.add('show', 'pulse');
-        clearTimeout(pointerHideTimer);
-        pointerHideTimer = setTimeout(() => dot.classList.remove('show', 'pulse'), 950);
+        if (window.kwikrWorkspace && window.kwikrWorkspace.drawViewerLaser) {
+          window.kwikrWorkspace.drawViewerLaser(x, y, phase, t('我', 'Me'));
+        }
       };
       $('viewer-stage').addEventListener('pointerdown', (e) => {
         laserDragging = true;
-        emitLaserAt(e, true);
+        emitLaserAt(e, true, 'down');
       });
       $('viewer-stage').addEventListener('pointermove', (e) => {
         if (!laserDragging) return;
-        emitLaserAt(e, false);
+        emitLaserAt(e, false, 'move');
       });
-      const endLaserDrag = () => { laserDragging = false; };
+      const endLaserDrag = (e) => {
+        if (laserDragging && e) emitLaserAt(e, true, 'up');
+        laserDragging = false;
+      };
       $('viewer-stage').addEventListener('pointerup', endLaserDrag);
       $('viewer-stage').addEventListener('pointercancel', endLaserDrag);
       $('viewer-stage').addEventListener('pointerleave', endLaserDrag);
@@ -2867,6 +3073,7 @@
         relayUrl: state.relayUrl,
         transportMode: state.transportMode,
         autoAcceptInSpace: state.autoAcceptInSpace,
+        allowRemoteAvControl: lsGet('kwikr_remote_av', '0') === '1',
         iceServers: buildCustomIceServers()
       });
 
@@ -3047,7 +3254,9 @@
 
       client.on('media-pointer', (pt) => {
         state.lastPointer = pt;
-        toast(`📍 ${pt.peerName} ${t('指向了屏幕', 'pointed at')} (${Math.round(pt.x * 100)}%, ${Math.round(pt.y * 100)}%)`, 1600);
+        if (window.kwikrWorkspace && window.kwikrWorkspace.handlePresenterPointer) {
+          window.kwikrWorkspace.handlePresenterPointer(pt);
+        }
       });
 
       /* Expose clean test & debug hook */
@@ -3154,6 +3363,7 @@
       }
     })();
   </script>
+  <script src="./kwikr-av.js"></script>
   <script src="./kwikr-workspace.js"></script>
 </body>
 </html>
