@@ -949,10 +949,12 @@
     }
     .call-video-wrap.pip-dragging .pip-drag-active {
       cursor: grabbing !important;
-      opacity: 0.92;
-      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6) !important;
-      border-color: rgba(56, 189, 248, 0.85) !important;
-      z-index: 8 !important;
+      opacity: 0.94;
+      box-shadow: 0 14px 34px rgba(0, 0, 0, 0.65) !important;
+      border-color: rgba(56, 189, 248, 0.9) !important;
+      z-index: 12 !important;
+      transition: none !important;
+      will-change: transform;
     }
     .call-snap-hint {
       position: absolute;

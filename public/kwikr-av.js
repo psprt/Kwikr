@@ -3,8 +3,10 @@
  *  - Audio Denoise (default OFF): gentle HPF + vocal presence EQ + LPF + mild compressor
  *    + smooth downward expander with 140ms hold time (zero pumping/choppiness)
  *  - Video Denoise (default OFF): continuous motion-adaptive temporal IIR grain reduction
- *  - Virtual Background (Blur-only): fast quarter-res feathered portrait matte composited
- *    over smooth bokeh blur (Safari downscale-upscale fallback)
+ *  - Virtual Background (Blur-only): real AI portrait segmentation via MediaPipe
+ *    Selfie Segmenter (on-demand lazy load, GPU WebGL + CPU fallback, soft confidence
+ *    mask + temporal smoothing + anti-halo bokeh blur). Graceful feathered fallback
+ *    while loading or completely offline.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -13,6 +15,54 @@
 
   function clampByte(v) {
     return v < 0 ? 0 : (v > 255 ? 255 : v);
+  }
+
+  // Lazy singleton loader for MediaPipe Selfie Segmenter (real hair/shoulder portrait matte)
+  const MP_VERSION = '0.10.18';
+  const MP_MODULE_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}/vision_bundle.mjs`;
+  const MP_WASM_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}/wasm`;
+  const MP_MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite';
+  let _segPromise = null;
+  let _segInstance = null;
+  let _segFailed = false;
+
+  function loadSelfieSegmenter() {
+    if (_segInstance) return Promise.resolve(_segInstance);
+    if (_segFailed) return Promise.resolve(null);
+    if (_segPromise) return _segPromise;
+    _segPromise = (async () => {
+      try {
+        const mod = await import(MP_MODULE_URL);
+        const FilesetResolver = mod.FilesetResolver;
+        const ImageSegmenter = mod.ImageSegmenter;
+        if (!FilesetResolver || !ImageSegmenter) throw new Error('MediaPipe exports missing');
+        const vision = await FilesetResolver.forVisionTasks(MP_WASM_URL);
+        let seg = null;
+        try {
+          seg = await ImageSegmenter.createFromOptions(vision, {
+            baseOptions: { modelAssetPath: MP_MODEL_URL, delegate: 'GPU' },
+            runningMode: 'VIDEO',
+            outputCategoryMask: false,
+            outputConfidenceMasks: true
+          });
+        } catch (_) {
+          seg = await ImageSegmenter.createFromOptions(vision, {
+            baseOptions: { modelAssetPath: MP_MODEL_URL, delegate: 'CPU' },
+            runningMode: 'VIDEO',
+            outputCategoryMask: false,
+            outputConfidenceMasks: true
+          });
+        }
+        _segInstance = seg;
+        return seg;
+      } catch (err) {
+        console.warn('[KwikrAv] MediaPipe segmenter unavailable, using fallback blur:', err && err.message ? err.message : err);
+        _segFailed = true;
+        _segPromise = null;
+        return null;
+      }
+    })();
+    return _segPromise;
   }
 
   function createAudioProcessor(rawStream, opts) {
@@ -176,6 +226,7 @@
       denoise: !!cfg.denoise,
       blur: !!(cfg.blur || cfg.bgMode === 'blur')
     };
+    const onBlurStatus = typeof cfg.onBlurStatus === 'function' ? cfg.onBlurStatus : null;
     const rawTrack = rawStream && rawStream.getVideoTracks ? rawStream.getVideoTracks()[0] : null;
     if (!rawTrack || typeof document === 'undefined') {
       return {
@@ -210,17 +261,42 @@
     const b1Ctx = blurStep1.getContext('2d', { alpha: false });
     const b2Ctx = blurStep2.getContext('2d', { alpha: false });
 
-    // Quarter-res alpha matte canvas (fast + bilinear smooth edges)
+    // AI segmentation matte canvas (full mask resolution, bilinear smoothed)
     const maskCanvas = document.createElement('canvas');
     const maskCtx = maskCanvas.getContext('2d', { willReadFrequently: true });
+    const maskBlurCanvas = document.createElement('canvas');
+    const maskBlurCtx = maskBlurCanvas.getContext('2d');
     const fgCanvas = document.createElement('canvas');
     const fgCtx = fgCanvas.getContext('2d');
 
     let prevPixels = null;
     let mAlpha = null;
     let mTmp = null;
+    let aiPrevAlpha = null;
+    let aiImgData = null;
+    let lastSegTs = -1;
+    let segMode = 'idle'; // 'idle' | 'loading' | 'ai' | 'fallback'
+    let segmenter = _segInstance;
     let destroyed = false;
     let timer = 0;
+
+    const triggerModelLoad = () => {
+      if (segmenter || segMode === 'loading' || segMode === 'fallback') return;
+      segMode = 'loading';
+      if (onBlurStatus) onBlurStatus('loading');
+      loadSelfieSegmenter().then((seg) => {
+        if (destroyed) return;
+        if (seg) {
+          segmenter = seg;
+          segMode = 'ai';
+          if (onBlurStatus) onBlurStatus('ai');
+        } else {
+          segMode = 'fallback';
+          if (onBlurStatus) onBlurStatus('fallback');
+        }
+      });
+    };
+    if (state.blur) triggerModelLoad();
 
     const supportsFilter = (() => {
       try {
@@ -243,29 +319,31 @@
         fgCanvas.height = h;
         prevPixels = null;
       }
-      const mw = Math.max(32, Math.round(w / 4));
-      const mh = Math.max(24, Math.round(h / 4));
-      if (maskCanvas.width !== mw || maskCanvas.height !== mh) {
-        maskCanvas.width = mw;
-        maskCanvas.height = mh;
-        mAlpha = new Float32Array(mw * mh);
-        mTmp = new Float32Array(mw * mh);
+      if (!segmenter) {
+        const mw = Math.max(48, Math.round(w / 4));
+        const mh = Math.max(27, Math.round(h / 4));
+        if (maskCanvas.width !== mw || maskCanvas.height !== mh) {
+          maskCanvas.width = mw;
+          maskCanvas.height = mh;
+          mAlpha = new Float32Array(mw * mh);
+          mTmp = new Float32Array(mw * mh);
+        }
       }
     };
 
     const drawSoftBlur = (w, h) => {
       if (supportsFilter) {
         bgCtx.save();
-        bgCtx.filter = 'blur(16px)';
-        bgCtx.drawImage(video, -20, -20, w + 40, h + 40);
+        bgCtx.filter = 'blur(15px)';
+        bgCtx.drawImage(video, -24, -24, w + 48, h + 48);
         bgCtx.restore();
         return;
       }
-      // 2-step progressive downscale/upscale blur avoids blocky edges on Safari
+      // 2-step progressive downscale/upscale bokeh blur for Safari
       const s1w = Math.max(48, Math.round(w / 5));
       const s1h = Math.max(27, Math.round(h / 5));
-      const s2w = Math.max(24, Math.round(w / 10));
-      const s2h = Math.max(14, Math.round(h / 10));
+      const s2w = Math.max(24, Math.round(w / 11));
+      const s2h = Math.max(14, Math.round(h / 11));
       if (blurStep1.width !== s1w || blurStep1.height !== s1h) {
         blurStep1.width = s1w; blurStep1.height = s1h;
       }
@@ -278,10 +356,88 @@
       b2Ctx.drawImage(blurStep1, 0, 0, s2w, s2h);
       b1Ctx.drawImage(blurStep2, 0, 0, s1w, s1h);
       bgCtx.imageSmoothingEnabled = true;
-      bgCtx.drawImage(blurStep1, -8, -8, w + 16, h + 16);
+      bgCtx.drawImage(blurStep1, -10, -10, w + 20, h + 20);
+    };
+
+    const buildAiMask = () => {
+      if (!segmenter) return false;
+      const ts = Math.max(lastSegTs + 1, Math.round(performance.now()));
+      lastSegTs = ts;
+      let res = null;
+      try {
+        res = segmenter.segmentForVideo(canvas, ts);
+        if (!res || !res.confidenceMasks || !res.confidenceMasks.length) return false;
+        let maskIdx = 0;
+        if (res.confidenceMasks.length > 1) {
+          try {
+            const labels = typeof segmenter.getLabels === 'function' ? segmenter.getLabels() : [];
+            const pi = labels.findIndex((l) => /person|selfie|foreground/i.test(String(l || '')));
+            maskIdx = pi >= 0 && pi < res.confidenceMasks.length ? pi : 1;
+          } catch (_) {
+            maskIdx = 1;
+          }
+        }
+        const maskObj = res.confidenceMasks[maskIdx];
+        const mw = maskObj.width;
+        const mh = maskObj.height;
+        const probs = maskObj.getAsFloat32Array();
+        if (!probs || probs.length < mw * mh) return false;
+
+        if (maskCanvas.width !== mw || maskCanvas.height !== mh || !aiImgData) {
+          maskCanvas.width = mw;
+          maskCanvas.height = mh;
+          maskBlurCanvas.width = mw;
+          maskBlurCanvas.height = mh;
+          aiImgData = maskCtx.createImageData(mw, mh);
+          aiPrevAlpha = new Float32Array(mw * mh);
+        }
+        const out = aiImgData.data;
+        const len = mw * mh;
+        for (let p = 0; p < len; p++) {
+          // Selfie segmenter probability: 1.0 = person, 0.0 = background (auto-orient if inverted on rare builds)
+          let raw = probs[p];
+          if (raw < 0) raw = 0;
+          else if (raw > 1) raw = 1;
+          // Smoothstep edge refinement removes halo & sharp cutout aliasing around hair/shoulders
+          let soft;
+          if (raw <= 0.28) soft = 0;
+          else if (raw >= 0.72) soft = 1;
+          else {
+            const t = (raw - 0.28) / 0.44;
+            soft = t * t * (3 - 2 * t);
+          }
+          // Temporal EMA smoothing eliminates edge flicker/boiling
+          const sm = aiPrevAlpha[p] * 0.28 + soft * 0.72;
+          aiPrevAlpha[p] = sm;
+          const i = p * 4;
+          out[i] = 255;
+          out[i + 1] = 255;
+          out[i + 2] = 255;
+          out[i + 3] = Math.round(sm * 255);
+        }
+        maskCtx.putImageData(aiImgData, 0, 0);
+        if (supportsFilter) {
+          maskBlurCtx.clearRect(0, 0, mw, mh);
+          maskBlurCtx.save();
+          maskBlurCtx.filter = 'blur(1.8px)';
+          maskBlurCtx.drawImage(maskCanvas, 0, 0);
+          maskBlurCtx.restore();
+        }
+        return true;
+      } catch (_) {
+        return false;
+      } finally {
+        if (res && typeof res.close === 'function') {
+          try { res.close(); } catch (_) {}
+        }
+      }
     };
 
     const buildQuarterMask = (mw, mh) => {
+      if (!mAlpha || mAlpha.length !== mw * mh) {
+        mAlpha = new Float32Array(mw * mh);
+        mTmp = new Float32Array(mw * mh);
+      }
       maskCtx.drawImage(video, 0, 0, mw, mh);
       const img = maskCtx.getImageData(0, 0, mw, mh);
       const d = img.data;
@@ -388,17 +544,21 @@
         prevPixels = null;
       }
 
-      // Fast smooth bokeh blur compositing via GPU-accelerated destination-in mask
+      // Studio bokeh background blur compositing (AI portrait matte -> graceful feathered fallback)
       if (state.blur) {
+        if (!segmenter && segMode === 'idle') triggerModelLoad();
         drawSoftBlur(w, h);
-        const mw = maskCanvas.width;
-        const mh = maskCanvas.height;
-        buildQuarterMask(mw, mh);
+        const usedAi = segmenter ? buildAiMask() : false;
+        const matteSrc = usedAi && supportsFilter ? maskBlurCanvas : maskCanvas;
+        if (!usedAi) {
+          buildQuarterMask(maskCanvas.width, maskCanvas.height);
+        }
         fgCtx.globalCompositeOperation = 'source-over';
+        fgCtx.clearRect(0, 0, w, h);
         fgCtx.drawImage(canvas, 0, 0, w, h);
         fgCtx.globalCompositeOperation = 'destination-in';
         fgCtx.imageSmoothingEnabled = true;
-        fgCtx.drawImage(maskCanvas, 0, 0, w, h);
+        fgCtx.drawImage(matteSrc, 0, 0, w, h);
         fgCtx.globalCompositeOperation = 'source-over';
 
         ctx.drawImage(bgCanvas, 0, 0, w, h);
@@ -419,8 +579,9 @@
         if (typeof next.denoise === 'boolean') state.denoise = next.denoise;
         if (typeof next.blur === 'boolean') state.blur = next.blur;
         if (typeof next.bgMode === 'string') state.blur = next.bgMode === 'blur';
+        if (state.blur) triggerModelLoad();
       },
-      getOptions: () => ({ ...state }),
+      getOptions: () => ({ ...state, segMode }),
       destroy() {
         if (destroyed) return;
         destroyed = true;

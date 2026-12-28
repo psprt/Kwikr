@@ -23,8 +23,10 @@
   const FLAG_FIRST = 0x01;
   const FLAG_LAST = 0x02;
   const HEADER_LEN = 28;       // [magic(1), ver(1), type(1), flags(1), txId(8), chunkIdx(4), iv(12)]
-  const CHUNK_SIZE = 64 * 1024;
+  // 48KB payload + 44B KTP/1 header+GCM tag = 49196B (safely under Safari/iPadOS/Firefox 64KB SCTP maxMessageSize!)
+  const CHUNK_SIZE = 48 * 1024;
   const WINDOW_SIZE = 48;
+  const TX_BATCH = 4;
   const P2P_TIMEOUT_MS = 4000;
   const MEDIA_P2P_TIMEOUT_MS = 7000;
   const VOICE_P2P_TIMEOUT_MS = 4000;
@@ -306,7 +308,7 @@
   }
 
   async function encryptKtpFrame(aesKey, frameType, txId, chunkIndex, flags, plainU8) {
-    const iv = randomBytes(12);
+    // Write IV directly inside header[16..28] to avoid extra allocation & copy per frame
     const header = new Uint8Array(HEADER_LEN);
     header[0] = KTP_MAGIC;
     header[1] = KTP_VERSION;
@@ -314,7 +316,8 @@
     header[3] = flags;
     header.set(txIdToBytes(txId), 4);
     new DataView(header.buffer).setUint32(12, chunkIndex, false);
-    header.set(iv, 16);
+    const iv = header.subarray(16, 28);
+    crypto.getRandomValues(iv);
     const ct = new Uint8Array(
       await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: header }, aesKey, plainU8)
     );
@@ -1267,15 +1270,18 @@
     }
 
     _sendMediaBinary(peer, frameU8) {
-      // KTP/1 Fast Lane: send real-time audio/video directly over P2P DataChannel when open (zero relay hop!)
+      // KTP/1 Fast Lane: send real-time audio/video directly over P2P DataChannel when within SCTP maxMessageSize
       if (this.opts.transportMode !== 'relay') {
-        const mdc = peer.mediaDc && peer.mediaDc.readyState === 'open' ? peer.mediaDc : null;
-        if (mdc && mdc.bufferedAmount < 512 * 1024) {
-          try { mdc.send(frameU8); return true; } catch (_) {}
-        }
-        const dc = peer.dc && peer.dc.readyState === 'open' ? peer.dc : null;
-        if (dc && dc.bufferedAmount < 384 * 1024) {
-          try { dc.send(frameU8); return true; } catch (_) {}
+        const sctpMax = (peer.pc && peer.pc.sctp && peer.pc.sctp.maxMessageSize) ? peer.pc.sctp.maxMessageSize - 64 : 64000;
+        if (frameU8.byteLength <= Math.max(16384, sctpMax)) {
+          const mdc = peer.mediaDc && peer.mediaDc.readyState === 'open' ? peer.mediaDc : null;
+          if (mdc && mdc.bufferedAmount < 512 * 1024) {
+            try { mdc.send(frameU8); return true; } catch (_) {}
+          }
+          const dc = peer.dc && peer.dc.readyState === 'open' ? peer.dc : null;
+          if (dc && dc.bufferedAmount < 384 * 1024) {
+            try { dc.send(frameU8); return true; } catch (_) {}
+          }
         }
       }
       return this._sendWsBinary(peer.id, frameU8);
@@ -3051,7 +3057,9 @@
           }
           ctx.drawImage(video, 0, 0, tw, th);
 
-          const dynQ = buf > 220 * 1024 ? Math.max(0.48, (preset.quality || 0.72) - 0.16) : (preset.quality || 0.72);
+          const dynQ = (buf > 220 * 1024 || rtt > 260)
+            ? Math.max(0.46, (preset.quality || 0.72) - 0.18)
+            : (buf > softBuf ? Math.max(0.54, (preset.quality || 0.72) - 0.08) : (preset.quality || 0.72));
           let blob = await canvasToBlob('image/webp', dynQ);
           let isWebp = !!(blob && blob.type === 'image/webp');
           if (!blob || !blob.size) {
@@ -3950,12 +3958,27 @@
             ? tx.file.slice(start, end).arrayBuffer().then((b) => new Uint8Array(b))
             : Promise.resolve(new Uint8Array(0));
         };
-        // Double-buffered prefetch: overlap disk slice read with crypto + transport
-        let nextPromise = readChunk(0);
+        // Pipelined parallel AES-GCM batch encryption (TX_BATCH=4) + sequential SHA-256 & ordered send
+        const prepQueue = [];
+        let prepCursor = 0;
+        const fillBatch = () => {
+          while (prepCursor < total && prepQueue.length < TX_BATCH) {
+            const ci = prepCursor++;
+            const flags = (ci === 0 ? FLAG_FIRST : 0) | (ci === total - 1 ? FLAG_LAST : 0);
+            const p = readChunk(ci).then(async (slice) => {
+              if (ci < startIdx) return { ci, slice, frame: null };
+              const frame = await encryptChunkFrame(peer.aesKey, tx.txId, ci, flags, slice);
+              return { ci, slice, frame };
+            });
+            prepQueue.push(p);
+          }
+        };
+        fillBatch();
         for (let idx = 0; idx < total; idx++) {
           if (tx.cancelled) return;
-          const slice = await nextPromise;
-          nextPromise = readChunk(idx + 1);
+          fillBatch();
+          const { slice, frame } = await prepQueue.shift();
+          fillBatch();
           hasher.update(slice);
 
           if (idx < startIdx) {
@@ -3966,13 +3989,11 @@
           while (idx - tx.acked >= WINDOW_SIZE && !tx.cancelled) {
             await new Promise((resolve) => {
               tx._ackWait = resolve;
-              setTimeout(() => { if (tx._ackWait === resolve) { tx._ackWait = null; resolve(); } }, 350);
+              setTimeout(() => { if (tx._ackWait === resolve) { tx._ackWait = null; resolve(); } }, 280);
             });
           }
           if (tx.cancelled) return;
 
-          const flags = (idx === 0 ? FLAG_FIRST : 0) | (idx === total - 1 ? FLAG_LAST : 0);
-          const frame = await encryptChunkFrame(peer.aesKey, tx.txId, idx, flags, slice);
           tx.route = await this._sendChunkBinary(peer, tx, frame);
           tx.sentBytes += slice.byteLength;
           const now = performance.now();

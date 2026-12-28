@@ -272,7 +272,7 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === '/api/health') {
-      return jsonResponse({ ok: true, protocol: 'KTP/1', edge: true, version: '3.9.1' });
+      return jsonResponse({ ok: true, protocol: 'KTP/1', edge: true, version: '3.10.0' });
     }
 
     if (url.pathname === '/ws') {

@@ -557,6 +557,15 @@
   const bindCallTileDrag = (el, role) => {
     if (!el) return;
     let drag = null;
+    let rafId = 0;
+    const applyDragTransform = () => {
+      rafId = 0;
+      if (!drag || !drag.moved) return;
+      const isMirrored = el.classList.contains('mirror');
+      const flip = isMirrored ? ' scaleX(-1)' : '';
+      el.style.transform = `translate3d(${drag.tx}px, ${drag.ty}px, 0) scale(0.96)${flip}`;
+      showSnapZone(drag.zone);
+    };
     el.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       const wrap = $('call-video-wrap');
@@ -564,7 +573,7 @@
       const isSplit = callLayout !== 'pip';
       const isPipTile = callLayout === 'pip' && ((role === 'local' && !callSwapped) || (role === 'remote' && callSwapped));
       if (!isSplit && !isPipTile) {
-        // Also allow single tap on the main full view to swap back/forth seamlessly
+        // Single tap on main view swaps back/forth seamlessly
         e.stopPropagation();
         callSwapped = !callSwapped;
         callPipPos = null;
@@ -578,6 +587,7 @@
         sx: e.clientX, sy: e.clientY,
         ox: er.left - wr.left, oy: er.top - wr.top,
         ew: er.width, eh: er.height,
+        tx: 0, ty: 0,
         moved: false, zone: null, isPipTile
       };
       try { el.setPointerCapture(e.pointerId); } catch (_) {}
@@ -596,25 +606,33 @@
       wrap.classList.add('pip-dragging');
       el.classList.add('pip-drag-active');
       if (drag.isPipTile) {
-        const left = Math.max(4, Math.min(wr.width - drag.ew - 4, drag.ox + dx));
-        const top = Math.max(4, Math.min(wr.height - drag.eh - 4, drag.oy + dy));
-        el.style.left = `${Math.round(left)}px`;
-        el.style.top = `${Math.round(top)}px`;
-        el.style.right = 'auto';
-        el.style.bottom = 'auto';
+        // Softly clamp translation inside container bounds while keeping 1:1 GPU-composited finger tracking
+        const minTx = 4 - drag.ox;
+        const maxTx = wr.width - drag.ew - 4 - drag.ox;
+        const minTy = 4 - drag.oy;
+        const maxTy = wr.height - drag.eh - 4 - drag.oy;
+        drag.tx = Math.max(minTx, Math.min(maxTx, dx));
+        drag.ty = Math.max(minTy, Math.min(maxTy, dy));
+      } else {
+        // Split mode: tile visibly lifts and follows cursor/finger live across the entire call stage!
+        drag.tx = dx;
+        drag.ty = dy;
       }
       drag.zone = detectSnapZone(e.clientX, e.clientY, wr);
-      showSnapZone(drag.zone);
+      if (!rafId) rafId = requestAnimationFrame(applyDragTransform);
     });
     const finishDrag = (e) => {
       if (!drag || (e && e.pointerId !== drag.pid)) return;
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
       const wrap = $('call-video-wrap');
       try { if (e && el.hasPointerCapture && el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId); } catch (_) {}
       if (wrap) wrap.classList.remove('pip-dragging');
       el.classList.remove('pip-drag-active');
-      showSnapZone(null);
       const d = drag;
       drag = null;
+      // Clear inline drag transform before committing final layout/position atomically
+      el.style.transform = '';
+      showSnapZone(null);
       if (!d.moved) {
         if (callLayout === 'pip') {
           callSwapped = !callSwapped;
@@ -636,11 +654,12 @@
       }
       if (wrap) {
         const wr = wrap.getBoundingClientRect();
-        const er = el.getBoundingClientRect();
-        if (d.isPipTile && wr.width > er.width && wr.height > er.height) {
+        if (d.isPipTile && wr.width > d.ew && wr.height > d.eh) {
+          const finalLeft = Math.max(4, Math.min(wr.width - d.ew - 4, d.ox + d.tx));
+          const finalTop = Math.max(4, Math.min(wr.height - d.eh - 4, d.oy + d.ty));
           callPipPos = {
-            rx: Math.max(0, Math.min(1, (er.left - wr.left) / (wr.width - er.width))),
-            ry: Math.max(0, Math.min(1, (er.top - wr.top) / (wr.height - er.height)))
+            rx: Math.max(0, Math.min(1, finalLeft / (wr.width - d.ew))),
+            ry: Math.max(0, Math.min(1, finalTop / (wr.height - d.eh)))
           };
         } else {
           callLayout = 'pip';
@@ -707,7 +726,12 @@
     if (!rawStream) return;
     if (needFx && window.KwikrAv) {
       if (!videoProc) {
-        videoProc = KwikrAv.createVideoProcessor(rawStream, { denoise: videoDnEnabled, blur: vbgBlur });
+        const onBlurStatus = (st) => {
+          if (st === 'loading') toast(t('正在加载 AI 人像分割模型…', 'Loading AI portrait segmentation model…'));
+          else if (st === 'ai') toast(t('AI 人像背景虚化已启用', 'AI portrait blur enabled'));
+          else if (st === 'fallback') toast(t('离线模式：已使用柔焦虚化', 'Offline: using soft bokeh fallback'));
+        };
+        videoProc = KwikrAv.createVideoProcessor(rawStream, { denoise: videoDnEnabled, blur: vbgBlur, onBlurStatus });
         await client.replaceVoiceVideoTrack(videoProc.track, true);
       } else {
         videoProc.setOptions({ denoise: videoDnEnabled, blur: vbgBlur });
@@ -739,7 +763,12 @@
       let outTrack = rawStream.getVideoTracks()[0];
       if ((videoDnEnabled || vbgBlur) && window.KwikrAv) {
         if (videoProc) { try { videoProc.destroy(); } catch (_) {} }
-        videoProc = KwikrAv.createVideoProcessor(rawStream, { denoise: videoDnEnabled, blur: vbgBlur });
+        const onBlurStatus = (st) => {
+          if (st === 'loading') toast(t('正在加载 AI 人像分割模型…', 'Loading AI portrait segmentation model…'));
+          else if (st === 'ai') toast(t('AI 人像背景虚化已启用', 'AI portrait blur enabled'));
+          else if (st === 'fallback') toast(t('离线模式：已使用柔焦虚化', 'Offline: using soft bokeh fallback'));
+        };
+        videoProc = KwikrAv.createVideoProcessor(rawStream, { denoise: videoDnEnabled, blur: vbgBlur, onBlurStatus });
         outTrack = videoProc.track;
       }
       await client.setVoiceVideo(true, { rawVideoStream: rawStream, videoTrack: outTrack });
