@@ -479,9 +479,57 @@
       max-height: 100%;
       width: 100%;
       height: 100%;
+      min-width: 0;
+      min-height: 0;
+      flex: 0 0 auto;
       object-fit: contain;
       display: none;
       transform-origin: center center;
+    }
+    .modal-backdrop.viewer-backdrop.pseudo-fs { padding: 0 !important; background: #000 !important; }
+    .modal-card.viewer-card.is-fullscreen {
+      width: 100vw !important;
+      height: 100dvh !important;
+      max-width: none !important;
+      max-height: none !important;
+      border-radius: 0 !important;
+      border: none !important;
+      position: relative;
+    }
+    .modal-card.viewer-card.is-fullscreen .viewer-head {
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      z-index: 15;
+      background: rgba(16, 20, 28, 0.86);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      padding-top: max(10px, env(safe-area-inset-top));
+      transition: opacity 0.22s ease, transform 0.22s ease;
+    }
+    .modal-card.viewer-card.is-fullscreen .viewer-foot {
+      position: absolute;
+      bottom: 0; left: 0; right: 0;
+      z-index: 15;
+      background: rgba(16, 20, 28, 0.84);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      padding-bottom: max(8px, env(safe-area-inset-bottom));
+      transition: opacity 0.22s ease, transform 0.22s ease;
+    }
+    .modal-card.viewer-card.is-fullscreen .viewer-stage {
+      width: 100%;
+      height: 100%;
+      flex: 1 1 100%;
+    }
+    .modal-card.viewer-card.is-fullscreen.fs-chrome-hidden .viewer-head {
+      opacity: 0;
+      transform: translateY(-100%);
+      pointer-events: none;
+    }
+    .modal-card.viewer-card.is-fullscreen.fs-chrome-hidden .viewer-foot {
+      opacity: 0;
+      transform: translateY(100%);
+      pointer-events: none;
     }
     .viewer-stage.mode-webrtc video { display: block; }
     .viewer-stage.mode-relay canvas { display: block; }
@@ -812,12 +860,18 @@
       position: fixed;
       right: 14px;
       bottom: max(14px, env(safe-area-inset-bottom));
-      width: min(330px, calc(100vw - 28px));
+      width: min(320px, calc(100vw - 24px));
+      height: 240px;
+      min-width: 160px;
+      min-height: 110px;
+      max-width: calc(100vw - 16px);
+      max-height: calc(100dvh - 16px);
       z-index: 130;
       padding: 8px;
       gap: 6px;
       box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
       border-color: rgba(56, 189, 248, 0.35);
+      box-sizing: border-box;
     }
     .call-float-head {
       display: none;
@@ -830,9 +884,141 @@
       user-select: none;
       -webkit-user-select: none;
       touch-action: none;
+      flex-shrink: 0;
     }
     .call-stage.floating .call-float-head { display: flex; }
-    .call-stage.floating .call-video-wrap { max-height: 220px; }
+    .call-stage.floating .call-video-wrap {
+      flex: 1 1 auto;
+      min-height: 0;
+      max-height: none;
+      aspect-ratio: auto;
+      height: auto;
+    }
+    .call-stage.floating .call-controls {
+      max-height: 108px;
+      overflow-y: auto;
+      flex-shrink: 0;
+    }
+    .call-resize-handle {
+      display: none;
+      position: absolute;
+      width: 22px;
+      height: 22px;
+      z-index: 25;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .call-stage.floating:not(.float-clean) .call-resize-handle { display: block; }
+    .call-resize-handle[data-dir="nw"] { left: -4px; top: -4px; cursor: nwse-resize; }
+    .call-resize-handle[data-dir="ne"] { right: -4px; top: -4px; cursor: nesw-resize; }
+    .call-resize-handle[data-dir="sw"] { left: -4px; bottom: -4px; cursor: nesw-resize; }
+    .call-resize-handle[data-dir="se"] { right: -4px; bottom: -4px; cursor: nwse-resize; }
+    .call-resize-handle[data-dir="se"]::after {
+      content: "";
+      position: absolute;
+      right: 6px;
+      bottom: 6px;
+      width: 9px;
+      height: 9px;
+      border-right: 2px solid rgba(255, 255, 255, 0.72);
+      border-bottom: 2px solid rgba(255, 255, 255, 0.72);
+      border-bottom-right-radius: 3px;
+      pointer-events: none;
+    }
+    .call-resize-handle[data-dir="nw"]::after {
+      content: "";
+      position: absolute;
+      left: 6px;
+      top: 6px;
+      width: 9px;
+      height: 9px;
+      border-left: 2px solid rgba(255, 255, 255, 0.72);
+      border-top: 2px solid rgba(255, 255, 255, 0.72);
+      border-top-left-radius: 3px;
+      pointer-events: none;
+    }
+    /* Floating clean video-only auto-hide mode */
+    .call-stage.floating.float-clean {
+      padding: 0 !important;
+      gap: 0 !important;
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .call-stage.floating.float-clean .call-float-head,
+    .call-stage.floating.float-clean .call-controls,
+    .call-stage.floating.float-clean .call-remote-badges,
+    .call-stage.floating.float-clean .call-resize-handle { display: none !important; }
+    .call-stage.floating.float-clean .call-video-wrap {
+      border-radius: 0;
+      width: 100%;
+      height: 100%;
+      padding: 0 !important;
+      gap: 0 !important;
+      display: flex !important;
+      cursor: grab;
+      touch-action: none;
+    }
+    .call-stage.floating.float-clean .call-video-wrap:not(.float-primary-local):not(.local-only) #call-local-video {
+      display: none !important;
+    }
+    .call-stage.floating.float-clean .call-video-wrap:not(.float-primary-local):not(.local-only) #call-remote-video,
+    .call-stage.floating.float-clean .call-video-wrap:not(.float-primary-local):not(.local-only) #call-remote-canvas {
+      position: static !important;
+      width: 100% !important;
+      height: 100% !important;
+      max-width: none !important;
+      max-height: none !important;
+      border: none !important;
+      border-radius: 0 !important;
+      aspect-ratio: auto !important;
+      box-shadow: none !important;
+    }
+    .call-stage.floating.float-clean .call-video-wrap.float-primary-local #call-remote-video,
+    .call-stage.floating.float-clean .call-video-wrap.float-primary-local #call-remote-canvas,
+    .call-stage.floating.float-clean .call-video-wrap.float-primary-local #call-remote-empty {
+      display: none !important;
+    }
+    .call-stage.floating.float-clean .call-video-wrap.float-primary-local #call-local-video.show {
+      position: static !important;
+      width: 100% !important;
+      height: 100% !important;
+      max-width: none !important;
+      max-height: none !important;
+      border: none !important;
+      border-radius: 0 !important;
+      aspect-ratio: auto !important;
+      box-shadow: none !important;
+    }
+    .call-stage.floating.float-clean .call-video-wrap.group-mode {
+      height: 100% !important;
+      max-height: none !important;
+    }
+    .call-stage.floating.float-clean .call-video-wrap.group-mode > #call-group-grid {
+      display: grid !important;
+      grid-template-columns: minmax(0, 1fr) !important;
+      grid-template-rows: minmax(0, 1fr) !important;
+      padding: 0 !important;
+      gap: 0 !important;
+    }
+    .call-stage.floating.float-clean .call-video-wrap.group-mode .call-tile-bar,
+    .call-stage.floating.float-clean .call-video-wrap.group-mode .call-filmstrip,
+    .call-stage.floating.float-clean .call-video-wrap.group-mode .call-tile:not(.float-focus-tile) {
+      display: none !important;
+    }
+    .call-stage.floating.float-clean .call-video-wrap.group-mode .call-spotlight-main {
+      width: 100%;
+      height: 100%;
+    }
+    .call-stage.floating.float-clean .call-video-wrap.group-mode .call-tile.float-focus-tile {
+      display: flex !important;
+      grid-column: 1 !important;
+      grid-row: 1 !important;
+      border: none !important;
+      border-radius: 0 !important;
+      width: 100% !important;
+      height: 100% !important;
+    }
     .call-video-wrap {
       position: relative;
       width: 100%;
@@ -1591,9 +1777,14 @@
 
     <!-- Active Video Call Stage & Effects -->
     <section class="call-stage" id="call-stage">
+      <div class="call-resize-handle" data-dir="nw" aria-hidden="true"></div>
+      <div class="call-resize-handle" data-dir="ne" aria-hidden="true"></div>
+      <div class="call-resize-handle" data-dir="sw" aria-hidden="true"></div>
+      <div class="call-resize-handle" data-dir="se" aria-hidden="true"></div>
       <div class="call-float-head" id="call-float-head">
-        <span id="call-float-title">视频通话</span>
-        <div style="display:flex;gap:4px;">
+        <span id="call-float-title" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">视频通话</span>
+        <div style="display:flex;gap:4px;flex-shrink:0;">
+          <button type="button" class="call-btn" id="btn-call-float-swap" style="height:22px;padding:0 7px;font-size:10.5px;">切视角</button>
           <button type="button" class="call-btn" id="btn-call-unfloat" style="height:22px;padding:0 7px;font-size:10.5px;">还原</button>
           <button type="button" class="call-btn danger" id="btn-call-float-hangup" style="height:22px;padding:0 7px;font-size:10.5px;">挂断</button>
         </div>
@@ -1785,6 +1976,10 @@
             <div style="font-size:12px;color:var(--muted);" id="drive-local-status">未共享本机目录</div>
           </div>
           <div class="row-wrap">
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-2);cursor:pointer;padding:0 4px;">
+              <input type="checkbox" id="chk-drive-allow-write" />
+              <span data-zh>允许直接写入</span><span data-en>Allow direct write</span>
+            </label>
             <button type="button" class="btn primary" id="btn-drive-share"><span data-zh>共享本机文件夹</span><span data-en>Share Folder</span></button>
             <button type="button" class="btn danger" id="btn-drive-unshare" style="display:none;"><span data-zh>停止共享</span><span data-en>Stop Sharing</span></button>
           </div>
@@ -1796,7 +1991,12 @@
       <div class="panel-card" id="drive-browser" style="display:none;">
         <div class="row-wrap" style="justify-content:space-between;">
           <div class="breadcrumb" id="drive-breadcrumb"></div>
-          <input type="text" class="inp" id="drive-search" data-ph-zh="筛选文件名…" data-ph-en="Filter files…" placeholder="筛选文件名…" style="width:180px;height:32px;font-size:12px;" />
+          <div class="row-wrap">
+            <button type="button" class="btn primary" id="btn-drive-upload" style="display:none;height:32px;font-size:12px;"><span data-zh>上传写入</span><span data-en>Upload</span></button>
+            <button type="button" class="btn" id="btn-drive-mkdir" style="display:none;height:32px;font-size:12px;"><span data-zh>新建目录</span><span data-en>New Folder</span></button>
+            <input type="file" id="drive-upload-input" multiple hidden />
+            <input type="text" class="inp" id="drive-search" data-ph-zh="筛选文件名…" data-ph-en="Filter files…" placeholder="筛选文件名…" style="width:160px;height:32px;font-size:12px;" />
+          </div>
         </div>
         <div class="file-table" id="drive-files"></div>
       </div>
@@ -2360,6 +2560,11 @@
           <span data-zh>允许对方在通话中直接控制我的麦克风/摄像头</span>
           <span data-en>Allow peer to directly control my mic / camera</span>
         </label>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+          <input type="checkbox" id="chk-allow-drive-write" />
+          <span data-zh>允许对方直接向我的共享盘写入文件/新建目录</span>
+          <span data-en>Allow peers to write directly to my LAN Drive</span>
+        </label>
 
         <div>
           <label class="field-lbl" for="inp-relay">
@@ -2563,6 +2768,21 @@
         <div style="display:flex;gap:8px;">
           <button type="button" class="btn danger" id="btn-av-ctrl-deny" style="flex:1;"><span data-zh>拒绝</span><span data-en>Decline</span></button>
           <button type="button" class="btn primary" id="btn-av-ctrl-allow" style="flex:1;"><span data-zh>允许并开启</span><span data-en>Allow</span></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- LAN Drive Write Permission Confirmation Modal -->
+  <div class="modal-backdrop" id="modal-drive-write-req">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head"><span data-zh>共享盘写入请求</span><span data-en>LAN Drive Write Request</span></div>
+      <div class="modal-body">
+        <div style="background:var(--surface);padding:12px;border-radius:12px;border:1px solid var(--line);font-size:13.5px;line-height:1.55;" id="drive-write-req-msg">-</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn danger" id="btn-drive-write-deny" style="flex:1;"><span data-zh>拒绝</span><span data-en>Decline</span></button>
+          <button type="button" class="btn" id="btn-drive-write-once" style="flex:1;"><span data-zh>仅本次允许</span><span data-en>Allow Once</span></button>
+          <button type="button" class="btn primary" id="btn-drive-write-always" style="flex:1;"><span data-zh>允许并直接写入</span><span data-en>Allow &amp; Direct</span></button>
         </div>
       </div>
     </div>
@@ -3724,6 +3944,7 @@
         } else if (window.kwikrWorkspace?.applyViewerTransform) {
           window.kwikrWorkspace.applyViewerTransform();
         }
+        requestAnimationFrame(() => window.kwikrWorkspace?.applyViewerTransform?.());
       }
 
       function updateViewerMeta(s) {
@@ -3755,6 +3976,7 @@
       function closeViewerModal() {
         clearTimeout(handoverCloseTimer);
         handoverCloseTimer = 0;
+        if (window.kwikrWorkspace?.exitViewerFullscreen) window.kwikrWorkspace.exitViewerFullscreen();
         if (window.kwikrWorkspace?.exitViewerPipIfActive) window.kwikrWorkspace.exitViewerPipIfActive();
         $('modal-viewer').classList.remove('open');
         const v = $('viewer-video');
@@ -3782,16 +4004,12 @@
         state.viewerFitCover = !state.viewerFitCover;
         $('viewer-stage').classList.toggle('fit-cover', state.viewerFitCover);
         $('btn-viewer-fit').textContent = state.viewerFitCover ? t('填满', 'Cover') : t('适应', 'Fit');
+        window.kwikrWorkspace?.applyViewerTransform?.();
       };
       $('btn-viewer-mute').onclick = () => {
         state.viewerMuted = !state.viewerMuted;
         $('viewer-video').muted = state.viewerMuted;
         $('btn-viewer-mute').textContent = state.viewerMuted ? t('静音', 'Muted') : t('声音', 'Sound');
-      };
-      $('btn-viewer-fs').onclick = () => {
-        const card = $('modal-viewer').querySelector('.viewer-card');
-        if (!document.fullscreenElement && card.requestFullscreen) card.requestFullscreen().catch(() => {});
-        else if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
       };
 
       let laserDragging = false;
@@ -3904,6 +4122,7 @@
         transportMode: state.transportMode,
         autoAcceptInSpace: state.autoAcceptInSpace,
         allowRemoteAvControl: lsGet('kwikr_remote_av', '0') === '1',
+        allowDriveWrite: lsGet('kwikr_drive_write', '0') === '1',
         iceServers: buildCustomIceServers()
       });
 
@@ -3962,6 +4181,7 @@
         renderTxs();
       });
       client.on('tx-complete', (tx) => {
+        if (tx.isDriveWrite) return;
         if (tx.direction === 'in' && tx.verified && tx.blobUrl) {
           toast(`${t('接收并校验成功', 'Verified')}: ${tx.name}`);
           if (state.autoDownload) {

@@ -226,13 +226,14 @@
 
   function syncViewerOrientation(orient, natW, natH) {
     if (orient) lastShareOrient = orient;
+    const dimsChanged = natW > 0 && natH > 0 && (natW !== lastShareNatW || natH !== lastShareNatH);
     if (natW > 0 && natH > 0) { lastShareNatW = natW; lastShareNatH = natH; }
     autoRotation = computeAutoRotation(lastShareOrient, lastShareNatW, lastShareNatH);
     const nextRot = (autoRotation + manualRotOffset) % 360;
     const changed = nextRot !== viewerRotation;
     viewerRotation = nextRot;
     updateRotBtnLabel();
-    if (changed) applyViewerTransform();
+    if (changed || dimsChanged) applyViewerTransform();
   }
 
   function applyViewerTransform() {
@@ -254,10 +255,23 @@
         el.style.maxWidth = 'none';
         el.style.maxHeight = 'none';
       } else {
-        el.style.width = '';
-        el.style.height = '';
-        el.style.maxWidth = '';
-        el.style.maxHeight = '';
+        const elW = el.tagName === 'VIDEO' ? (el.videoWidth || lastShareNatW) : (el.width || lastShareNatW);
+        const elH = el.tagName === 'VIDEO' ? (el.videoHeight || lastShareNatH) : (el.height || lastShareNatH);
+        const fitCover = !!(window.kwikrApp?.state?.viewerFitCover || stage.classList.contains('fit-cover'));
+        if (!fitCover && rect.width > 0 && rect.height > 0 && elW > 0 && elH > 0) {
+          const scale = Math.min(rect.width / elW, rect.height / elH);
+          const fitW = Math.max(1, Math.round(elW * scale));
+          const fitH = Math.max(1, Math.round(elH * scale));
+          el.style.width = `${fitW}px`;
+          el.style.height = `${fitH}px`;
+          el.style.maxWidth = '100%';
+          el.style.maxHeight = '100%';
+        } else {
+          el.style.width = '';
+          el.style.height = '';
+          el.style.maxWidth = '';
+          el.style.maxHeight = '';
+        }
       }
       el.style.transform = tr;
     });
@@ -276,6 +290,134 @@
   window.addEventListener('resize', () => {
     if ($('modal-viewer')?.classList.contains('open')) applyViewerTransform();
   });
+  if (typeof ResizeObserver === 'function' && $('viewer-stage')) {
+    let roRaf = 0;
+    const ro = new ResizeObserver(() => {
+      if (roRaf || !$('modal-viewer')?.classList.contains('open')) return;
+      roRaf = requestAnimationFrame(() => {
+        roRaf = 0;
+        applyViewerTransform();
+      });
+    });
+    ro.observe($('viewer-stage'));
+  }
+
+  /* Fullscreen Viewer Clean Auto-Hide Controller (Native + iOS Pseudo-FS fallback) */
+  const viewerModal = $('modal-viewer');
+  const viewerCard = viewerModal ? viewerModal.querySelector('.viewer-card') : null;
+  const btnViewerFs = $('btn-viewer-fs');
+  let viewerPseudoFs = false;
+  let viewerFsHidden = false;
+  let viewerFsTimer = 0;
+
+  function isViewerFullscreen() {
+    return !!(viewerCard && (document.fullscreenElement === viewerCard || document.webkitFullscreenElement === viewerCard || viewerPseudoFs));
+  }
+  function setViewerFsChromeHidden(hidden) {
+    viewerFsHidden = !!hidden;
+    if (viewerCard) viewerCard.classList.toggle('fs-chrome-hidden', viewerFsHidden);
+  }
+  function scheduleViewerFsAutoHide(delayMs = 3500) {
+    clearTimeout(viewerFsTimer);
+    viewerFsTimer = 0;
+    if (!isViewerFullscreen()) return;
+    viewerFsTimer = setTimeout(() => {
+      viewerFsTimer = 0;
+      if (!isViewerFullscreen()) return;
+      const active = document.activeElement;
+      if (active && active.tagName === 'SELECT' && viewerCard?.querySelector('.viewer-head')?.contains(active)) {
+        scheduleViewerFsAutoHide(2500);
+        return;
+      }
+      setViewerFsChromeHidden(true);
+    }, delayMs);
+  }
+  function syncViewerFsState() {
+    const fs = isViewerFullscreen();
+    if (viewerCard) viewerCard.classList.toggle('is-fullscreen', fs);
+    if (viewerModal) viewerModal.classList.toggle('pseudo-fs', viewerPseudoFs && !(document.fullscreenElement === viewerCard || document.webkitFullscreenElement === viewerCard));
+    if (btnViewerFs) btnViewerFs.textContent = fs ? t('退出全屏', 'Exit FS') : t('全屏', 'Fullscreen');
+    if (fs) {
+      scheduleViewerFsAutoHide(450);
+    } else {
+      clearTimeout(viewerFsTimer);
+      viewerFsTimer = 0;
+      setViewerFsChromeHidden(false);
+    }
+    requestAnimationFrame(applyViewerTransform);
+  }
+  function exitViewerFullscreen() {
+    viewerPseudoFs = false;
+    if (document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    } else if (document.webkitFullscreenElement && document.webkitExitFullscreen) {
+      try { document.webkitExitFullscreen(); } catch (_) {}
+    }
+    syncViewerFsState();
+  }
+  function toggleViewerFullscreen() {
+    if (!viewerCard) return;
+    if (isViewerFullscreen()) {
+      exitViewerFullscreen();
+      return;
+    }
+    const req = viewerCard.requestFullscreen || viewerCard.webkitRequestFullscreen;
+    if (typeof req === 'function') {
+      try {
+        const res = req.call(viewerCard);
+        if (res && typeof res.catch === 'function') {
+          res.then(syncViewerFsState).catch(() => {
+            viewerPseudoFs = true;
+            syncViewerFsState();
+          });
+          return;
+        }
+        setTimeout(syncViewerFsState, 60);
+        return;
+      } catch (_) {}
+    }
+    viewerPseudoFs = true;
+    syncViewerFsState();
+  }
+  if (btnViewerFs) btnViewerFs.onclick = toggleViewerFullscreen;
+  document.addEventListener('fullscreenchange', syncViewerFsState);
+  document.addEventListener('webkitfullscreenchange', syncViewerFsState);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && viewerPseudoFs) exitViewerFullscreen();
+  });
+  if (viewerCard) {
+    const vHead = viewerCard.querySelector('.viewer-head');
+    const vFoot = viewerCard.querySelector('.viewer-foot');
+    [vHead, vFoot].forEach((bar) => {
+      if (!bar) return;
+      bar.addEventListener('pointerdown', () => { if (isViewerFullscreen()) scheduleViewerFsAutoHide(3500); }, { passive: true });
+      bar.addEventListener('change', () => { if (isViewerFullscreen()) scheduleViewerFsAutoHide(3500); }, { passive: true });
+    });
+    const vStage = $('viewer-stage');
+    if (vStage) {
+      let fsTap = null;
+      vStage.addEventListener('pointerdown', (e) => {
+        if (!isViewerFullscreen()) return;
+        if (e.target.closest('button, select, input, a')) return;
+        fsTap = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      }, { passive: true });
+      vStage.addEventListener('pointerup', (e) => {
+        if (!fsTap || fsTap.id !== e.pointerId || !isViewerFullscreen()) { fsTap = null; return; }
+        const dist = Math.hypot(e.clientX - fsTap.x, e.clientY - fsTap.y);
+        fsTap = null;
+        if (dist >= 10) return;
+        if (viewerFsHidden) {
+          setViewerFsChromeHidden(false);
+          scheduleViewerFsAutoHide(3500);
+        } else {
+          clearTimeout(viewerFsTimer);
+          viewerFsTimer = 0;
+          setViewerFsChromeHidden(true);
+        }
+      }, { passive: true });
+      vStage.addEventListener('pointercancel', () => { fsTap = null; }, { passive: true });
+    }
+  }
   $('btn-viewer-rot').onclick = () => {
     manualRotOffset = (manualRotOffset + 90) % 360;
     viewerRotation = (autoRotation + manualRotOffset) % 360;
@@ -570,6 +712,7 @@
   voiceAudio.setAttribute('playsinline', '');
   const unlockActiveAudio = () => {
     if (client.voiceSession || client.incomingShare) {
+      if (typeof client.unlockAudio === 'function') client.unlockAudio();
       voicePcmPlayer.unlock();
       screenPcmPlayer.unlock();
       if (voiceAudio.srcObject && voiceAudio.paused) voiceAudio.play().catch(() => {});
@@ -592,7 +735,18 @@
   let callLayout = ['pip', 'lr', 'tb'].includes(lsRead('kwikr_call_layout', 'pip')) ? lsRead('kwikr_call_layout', 'pip') : 'pip';
   let callFitCover = lsRead('kwikr_call_fit', 'contain') === 'cover';
   let callSwapped = false;
+  let callPrimaryLocal = false;
   let callFloating = false;
+  let callFloatClean = false;
+  let callFloatTimer = 0;
+  let callFloatResizing = false;
+  let floatSize = null;
+  try {
+    const saved = JSON.parse(lsRead('kwikr_float_size', 'null'));
+    if (saved && Number.isFinite(saved.w) && Number.isFinite(saved.h)) {
+      floatSize = { w: Math.max(160, saved.w), h: Math.max(110, saved.h) };
+    }
+  } catch (_) {}
   let audioProc = null;
   let videoProc = null;
   let rawMicStream = null;
@@ -615,6 +769,7 @@
   const btnVideoDn = $('btn-call-video-dn');
   const btnCallFit = $('btn-call-fit');
   const btnCallFloat = $('btn-call-float');
+  const btnCallFloatSwap = $('btn-call-float-swap');
   const btnCallUnfloat = $('btn-call-unfloat');
   const btnCallFloatHangup = $('btn-call-float-hangup');
   const LOCK_SVG_WS = '<svg class="lock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
@@ -657,18 +812,70 @@
       wrap.classList.toggle('layout-tb-rev', callLayout === 'tb-rev');
       wrap.classList.toggle('fit-cover', callFitCover);
       wrap.classList.toggle('swapped', callLayout === 'pip' && callSwapped);
+      wrap.classList.toggle('float-primary-local', !!callPrimaryLocal);
     }
     if (btnCallFit) btnCallFit.textContent = callFitCover ? t('填满', 'Cover') : t('适应', 'Fit');
     const stEl = $('call-stage');
     if (stEl) {
       stEl.classList.toggle('floating', callFloating);
-      if (!callFloating) { stEl.style.left = ''; stEl.style.top = ''; stEl.style.right = ''; stEl.style.bottom = ''; }
+      stEl.classList.toggle('float-clean', callFloating && callFloatClean);
+      if (!callFloating) {
+        stEl.style.left = ''; stEl.style.top = ''; stEl.style.right = ''; stEl.style.bottom = '';
+        stEl.style.width = ''; stEl.style.height = '';
+      }
     }
     if (btnCallFloat) btnCallFloat.textContent = callFloating ? t('归位', 'Dock') : t('悬浮', 'Float');
+    if (btnCallFloatSwap) btnCallFloatSwap.textContent = callPrimaryLocal ? t('看对方', 'Peer') : t('看我方', 'Me');
+    updateGroupFloatFocusTile();
     requestAnimationFrame(applyCallPipPos);
   };
+  function updateGroupFloatFocusTile() {
+    const grid = $('call-group-grid');
+    if (!grid) return;
+    const tiles = Array.from(grid.querySelectorAll('.call-tile'));
+    if (!tiles.length) return;
+    let targetId = callPrimaryLocal ? 'local' : (callSpotlightId && callSpotlightId !== 'local' ? callSpotlightId : '');
+    if (!targetId) {
+      const firstRemote = tiles.find((tl) => tl.dataset.tileId && tl.dataset.tileId !== 'local');
+      targetId = firstRemote ? firstRemote.dataset.tileId : 'local';
+    }
+    for (const tl of tiles) {
+      tl.classList.toggle('float-focus-tile', tl.dataset.tileId === targetId);
+    }
+  }
+  function setCallFloatClean(clean) {
+    callFloatClean = !!clean;
+    const stEl = $('call-stage');
+    if (stEl) stEl.classList.toggle('float-clean', callFloating && callFloatClean);
+    const wrap = $('call-video-wrap');
+    if (wrap) wrap.classList.toggle('float-primary-local', !!callPrimaryLocal);
+    updateGroupFloatFocusTile();
+    requestAnimationFrame(applyCallPipPos);
+  }
+  function scheduleCallFloatAutoHide(delayMs = 3800) {
+    clearTimeout(callFloatTimer);
+    callFloatTimer = 0;
+    if (!callFloating || callFloatResizing) return;
+    callFloatTimer = setTimeout(() => {
+      callFloatTimer = 0;
+      if (callFloating && !callFloatResizing) setCallFloatClean(true);
+    }, delayMs);
+  }
+  function applySavedFloatSize() {
+    const stEl = $('call-stage');
+    if (!stEl || !callFloating) return;
+    const maxW = Math.max(160, window.innerWidth - 16);
+    const maxH = Math.max(110, window.innerHeight - 16);
+    const w = floatSize ? Math.min(maxW, Math.max(160, Math.round(floatSize.w))) : Math.min(320, maxW);
+    const h = floatSize ? Math.min(maxH, Math.max(110, Math.round(floatSize.h))) : Math.min(240, maxH);
+    stEl.style.width = `${w}px`;
+    stEl.style.height = `${h}px`;
+  }
   syncFxUi();
-  window.addEventListener('resize', () => { if (callLayout === 'pip' && callPipPos) applyCallPipPos(); });
+  window.addEventListener('resize', () => {
+    if (callLayout === 'pip' && callPipPos) applyCallPipPos();
+    if (callFloating) applySavedFloatSize();
+  });
 
   let callTileOrder = []; // ordered list of 'local' | peerId for group grid drag-to-reorder
   let callGroupLayoutMode = 'grid'; // 'grid' | 'spotlight'
@@ -690,13 +897,21 @@
     const viewerOpen = !!$('modal-viewer')?.classList.contains('open');
     if (callFloating) {
       callPanelMode = 'open';
-    } else if (viewerOpen) {
-      // Docked while viewer is open means hide the floating PiP (user can restore anytime via toolbar button!)
-      callPanelMode = 'collapsed';
-    } else if (callPanelMode === 'collapsed') {
-      callPanelMode = 'auto';
+      syncFxUi();
+      applySavedFloatSize();
+      scheduleCallFloatAutoHide(700);
+    } else {
+      clearTimeout(callFloatTimer);
+      callFloatTimer = 0;
+      callFloatClean = false;
+      if (viewerOpen) {
+        // Docked while viewer is open means hide the floating PiP (user can restore anytime via toolbar button!)
+        callPanelMode = 'collapsed';
+      } else if (callPanelMode === 'collapsed') {
+        callPanelMode = 'auto';
+      }
+      syncFxUi();
     }
-    syncFxUi();
     syncCallFloatBtn();
     syncVoiceBanner(client.voiceSession);
   }
@@ -712,8 +927,29 @@
     callFitCover = !callFitCover;
     lsWrite('kwikr_call_fit', callFitCover ? 'cover' : 'contain');
     syncFxUi();
+    if (callFloating && !callFloatClean) scheduleCallFloatAutoHide(4000);
   };
   if (btnCallFloat) btnCallFloat.onclick = () => setCallFloating(!callFloating);
+  if (btnCallFloatSwap) btnCallFloatSwap.onclick = () => {
+    callPrimaryLocal = !callPrimaryLocal;
+    if (callLayout === 'pip') callSwapped = callPrimaryLocal;
+    else if (callLayout === 'lr') callLayout = 'lr-rev';
+    else if (callLayout === 'lr-rev') callLayout = 'lr';
+    else if (callLayout === 'tb') callLayout = 'tb-rev';
+    else if (callLayout === 'tb-rev') callLayout = 'tb';
+    if (client.voiceSession?.participants?.size >= 2) {
+      const tiles = Array.from($('call-group-grid')?.querySelectorAll('.call-tile') || []);
+      if (callPrimaryLocal) {
+        callSpotlightId = 'local';
+      } else {
+        const remoteTile = tiles.find((tl) => tl.dataset.tileId && tl.dataset.tileId !== 'local');
+        if (remoteTile) callSpotlightId = remoteTile.dataset.tileId;
+      }
+    }
+    syncFxUi();
+    toast(callPrimaryLocal ? t('主视角已切换为：我方', 'Primary view: Me') : t('主视角已切换为：对方', 'Primary view: Peer'));
+    if (callFloating && !callFloatClean) scheduleCallFloatAutoHide(4000);
+  };
   if (btnCallUnfloat) btnCallUnfloat.onclick = () => setCallFloating(false);
   if (btnCallFloatHangup) btnCallFloatHangup.onclick = () => client.stopVoice('user');
   if (btnCallLayoutMode) {
@@ -809,8 +1045,10 @@
         // Single tap on main view swaps back/forth seamlessly
         e.stopPropagation();
         callSwapped = !callSwapped;
+        callPrimaryLocal = callSwapped;
         callPipPos = null;
         syncFxUi();
+        if (callFloating && !callFloatClean) scheduleCallFloatAutoHide(4000);
         return;
       }
       const wr = wrap.getBoundingClientRect();
@@ -869,9 +1107,15 @@
       if (!d.moved) {
         if (callLayout === 'pip') {
           callSwapped = !callSwapped;
+          callPrimaryLocal = callSwapped;
           callPipPos = null;
           syncFxUi();
+        } else {
+          callPrimaryLocal = (role === 'local');
+          syncFxUi();
+          toast(callPrimaryLocal ? t('主视角已切换为：我方', 'Primary view: Me') : t('主视角已切换为：对方', 'Primary view: Peer'));
         }
+        if (callFloating && !callFloatClean) scheduleCallFloatAutoHide(4000);
         return;
       }
       if (d.zone) {
@@ -936,9 +1180,129 @@
       box.style.left = `${nx}px`; box.style.top = `${ny}px`;
       box.style.right = 'auto'; box.style.bottom = 'auto';
     });
-    const endFloatDrag = () => { dragging = false; };
+    const endFloatDrag = () => {
+      dragging = false;
+      if (callFloating && !callFloatClean) scheduleCallFloatAutoHide(4000);
+    };
     floatHead.addEventListener('pointerup', endFloatDrag);
     floatHead.addEventListener('pointercancel', endFloatDrag);
+  }
+
+  // Clean floating video-only drag-to-move & single-tap reveal (capture phase beats tile swap)
+  const callWrapEl = $('call-video-wrap');
+  const callStageEl = $('call-stage');
+  if (callWrapEl && callStageEl) {
+    let cfDrag = null;
+    callWrapEl.addEventListener('pointerdown', (e) => {
+      if (!callFloating || !callFloatClean) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.stopPropagation();
+      const r = callStageEl.getBoundingClientRect();
+      cfDrag = { pid: e.pointerId, sx: e.clientX, sy: e.clientY, ox: r.left, oy: r.top, moved: false };
+      try { callWrapEl.setPointerCapture(e.pointerId); } catch (_) {}
+    }, true);
+    callWrapEl.addEventListener('pointermove', (e) => {
+      if (!cfDrag || e.pointerId !== cfDrag.pid) return;
+      const dx = e.clientX - cfDrag.sx;
+      const dy = e.clientY - cfDrag.sy;
+      if (!cfDrag.moved && Math.hypot(dx, dy) < 8) return;
+      cfDrag.moved = true;
+      e.stopPropagation();
+      e.preventDefault();
+      const nx = Math.max(8, Math.min(window.innerWidth - callStageEl.offsetWidth - 8, cfDrag.ox + dx));
+      const ny = Math.max(8, Math.min(window.innerHeight - callStageEl.offsetHeight - 8, cfDrag.oy + dy));
+      callStageEl.style.left = `${nx}px`;
+      callStageEl.style.top = `${ny}px`;
+      callStageEl.style.right = 'auto';
+      callStageEl.style.bottom = 'auto';
+    }, true);
+    const endCleanDrag = (e) => {
+      if (!cfDrag || (e && e.pointerId !== cfDrag.pid)) return;
+      const wasMoved = cfDrag.moved;
+      cfDrag = null;
+      try { if (e && callWrapEl.hasPointerCapture?.(e.pointerId)) callWrapEl.releasePointerCapture(e.pointerId); } catch (_) {}
+      if (!wasMoved) {
+        e.stopPropagation();
+        setCallFloatClean(false);
+        scheduleCallFloatAutoHide(4000);
+      }
+    };
+    callWrapEl.addEventListener('pointerup', endCleanDrag, true);
+    callWrapEl.addEventListener('pointercancel', endCleanDrag, true);
+
+    // Keep controls awake during interaction inside revealed floating window
+    callStageEl.addEventListener('pointerdown', (e) => {
+      if (callFloating && !callFloatClean && !e.target.closest('.call-resize-handle')) {
+        scheduleCallFloatAutoHide(4000);
+      }
+    }, { passive: true });
+
+    // Free corner resize handles (nw / ne / sw / se)
+    callStageEl.querySelectorAll('.call-resize-handle').forEach((handle) => {
+      let rs = null;
+      handle.addEventListener('pointerdown', (e) => {
+        if (!callFloating) return;
+        e.stopPropagation();
+        e.preventDefault();
+        callFloatResizing = true;
+        clearTimeout(callFloatTimer);
+        callFloatTimer = 0;
+        const r = callStageEl.getBoundingClientRect();
+        callStageEl.style.left = `${r.left}px`;
+        callStageEl.style.top = `${r.top}px`;
+        callStageEl.style.right = 'auto';
+        callStageEl.style.bottom = 'auto';
+        rs = {
+          pid: e.pointerId,
+          dir: handle.dataset.dir || 'se',
+          sx: e.clientX, sy: e.clientY,
+          sl: r.left, st: r.top, sw: r.width, sh: r.height
+        };
+        try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+      });
+      handle.addEventListener('pointermove', (e) => {
+        if (!rs || e.pointerId !== rs.pid) return;
+        e.preventDefault();
+        const dx = e.clientX - rs.sx;
+        const dy = e.clientY - rs.sy;
+        const minW = 160, minH = 110;
+        const maxW = Math.max(minW, window.innerWidth - 16);
+        const maxH = Math.max(minH, window.innerHeight - 16);
+        let left = rs.sl, top = rs.st, w = rs.sw, h = rs.sh;
+        if (rs.dir.includes('e')) w = Math.max(minW, Math.min(maxW, rs.sw + dx));
+        if (rs.dir.includes('s')) h = Math.max(minH, Math.min(maxH, rs.sh + dy));
+        if (rs.dir.includes('w')) {
+          const nw = Math.max(minW, Math.min(maxW, rs.sw - dx));
+          left = Math.max(8, rs.sl + (rs.sw - nw));
+          w = nw;
+        }
+        if (rs.dir.includes('n')) {
+          const nh = Math.max(minH, Math.min(maxH, rs.sh - dy));
+          top = Math.max(8, rs.st + (rs.sh - nh));
+          h = nh;
+        }
+        if (left + w > window.innerWidth - 8) left = Math.max(8, window.innerWidth - 8 - w);
+        if (top + h > window.innerHeight - 8) top = Math.max(8, window.innerHeight - 8 - h);
+        callStageEl.style.left = `${Math.round(left)}px`;
+        callStageEl.style.top = `${Math.round(top)}px`;
+        callStageEl.style.width = `${Math.round(w)}px`;
+        callStageEl.style.height = `${Math.round(h)}px`;
+      });
+      const endResize = (e) => {
+        if (!rs || (e && e.pointerId !== rs.pid)) return;
+        try { if (e && handle.hasPointerCapture?.(e.pointerId)) handle.releasePointerCapture(e.pointerId); } catch (_) {}
+        rs = null;
+        callFloatResizing = false;
+        const r = callStageEl.getBoundingClientRect();
+        if (r.width >= 160 && r.height >= 110) {
+          floatSize = { w: Math.round(r.width), h: Math.round(r.height) };
+          lsWrite('kwikr_float_size', JSON.stringify(floatSize));
+        }
+        scheduleCallFloatAutoHide(3800);
+      };
+      handle.addEventListener('pointerup', endResize);
+      handle.addEventListener('pointercancel', endResize);
+    });
   }
 
   const cleanupAvProcs = () => {
@@ -1010,6 +1374,7 @@
 
   async function startCallWithEffects(peerId, withVideo = false) {
     voicePcmPlayer.unlock();
+    if (typeof client.unlockAudio === 'function') client.unlockAudio();
     let audioTrack = null;
     let rawVideoStream = null;
     let videoTrack = null;
@@ -1051,6 +1416,7 @@
 
   async function acceptVoiceWithEffects(withVideo) {
     voicePcmPlayer.unlock();
+    if (typeof client.unlockAudio === 'function') client.unlockAudio();
     $('modal-voice-invite').classList.remove('open');
     let audioTrack = null;
     let rawVideoStream = null;
@@ -1518,6 +1884,7 @@
     if (btnVoicePanel) btnVoicePanel.textContent = showStage ? t('收起面板', 'Hide Video') : t('视频面板', 'Video Panel');
     syncCallFloatBtn();
     syncGroupCallGrid(v);
+    if (callFloating) updateGroupFloatFocusTile();
   }
   client.on('voice-state', syncVoiceBanner);
   client.on('voice-stream', (payload) => {
@@ -2236,15 +2603,66 @@
     setTimeout(() => pullDrop(dropHashMatch[1]), 500);
   }
 
-  /* ---------------- 6. Virtual Shared Folder (LAN Drive) ---------------- */
+  /* ---------------- 6. Virtual Shared Folder (LAN Drive) + Controlled Write ---------------- */
   let activeDrivePeerId = null;
   let activeDriveDir = '';
   let lastDriveEntries = [];
+  let allowDriveWrite = lsRead('kwikr_drive_write', '0') === '1';
+  let pendingDriveWriteReq = null;
+
+  const chkDriveWriteSettings = $('chk-allow-drive-write');
+  const chkDriveWritePanel = $('chk-drive-allow-write');
+  const syncAllowDriveWriteUi = (val) => {
+    allowDriveWrite = !!val;
+    lsWrite('kwikr_drive_write', allowDriveWrite ? '1' : '0');
+    if (chkDriveWriteSettings) chkDriveWriteSettings.checked = allowDriveWrite;
+    if (chkDriveWritePanel) chkDriveWritePanel.checked = allowDriveWrite;
+    if (typeof client.setAllowDriveWrite === 'function') client.setAllowDriveWrite(allowDriveWrite);
+  };
+  syncAllowDriveWriteUi(allowDriveWrite);
+  if (chkDriveWriteSettings) chkDriveWriteSettings.onchange = () => syncAllowDriveWriteUi(chkDriveWriteSettings.checked);
+  if (chkDriveWritePanel) chkDriveWritePanel.onchange = () => syncAllowDriveWriteUi(chkDriveWritePanel.checked);
+  client.on('drive-write-policy-changed', (val) => syncAllowDriveWriteUi(val));
+  client.on('drive-write-request', (req) => {
+    pendingDriveWriteReq = req;
+    const loc = req.dirPath ? `${req.dirPath}/${req.name}` : req.name;
+    const msg = req.op === 'mkdir'
+      ? t(`${req.peerName} 请求在你的共享盘新建目录「${loc}」，是否允许？`, `${req.peerName} wants to create folder "${loc}" in your LAN Drive. Allow?`)
+      : t(`${req.peerName} 请求向你的共享盘写入文件「${loc}」（${fmtBytes(req.size || 0)}），是否允许？`, `${req.peerName} wants to write file "${loc}" (${fmtBytes(req.size || 0)}) to your LAN Drive. Allow?`);
+    const el = $('drive-write-req-msg');
+    if (el) el.textContent = msg;
+    $('modal-drive-write-req')?.classList.add('open');
+  });
+  const handleDriveWriteDecision = (decision) => {
+    const req = pendingDriveWriteReq;
+    pendingDriveWriteReq = null;
+    $('modal-drive-write-req')?.classList.remove('open');
+    if (req) client.respondDriveWriteRequest(req.reqId, decision);
+  };
+  if ($('btn-drive-write-deny')) $('btn-drive-write-deny').onclick = () => handleDriveWriteDecision('deny');
+  if ($('btn-drive-write-once')) $('btn-drive-write-once').onclick = () => handleDriveWriteDecision('once');
+  if ($('btn-drive-write-always')) $('btn-drive-write-always').onclick = () => handleDriveWriteDecision('always');
+  client.on('drive-file-written', ({ peerName, path }) => {
+    toast(t(`${peerName} 已写入：${path}`, `${peerName} wrote: ${path}`));
+  });
 
   async function pickLocalFolderToShare() {
     if (typeof window.showDirectoryPicker === 'function') {
+      let dirHandle = null;
+      let writable = false;
       try {
-        const dirHandle = await window.showDirectoryPicker();
+        dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+        writable = true;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        try {
+          dirHandle = await window.showDirectoryPicker();
+          writable = false;
+        } catch (err2) {
+          if (err2 && err2.name === 'AbortError') return;
+        }
+      }
+      if (dirHandle) {
         const entries = [];
         const fileMap = new Map();
         const walk = async (handle, prefix) => {
@@ -2261,10 +2679,8 @@
           }
         };
         await walk(dirHandle, '');
-        client.setSharedDrive(dirHandle.name, entries, fileMap);
+        client.setSharedDrive(dirHandle.name, entries, fileMap, { rootHandle: dirHandle, writable });
         return;
-      } catch (err) {
-        if (err && err.name === 'AbortError') return;
       }
     }
     $('drive-dir-fallback').click();
@@ -2284,12 +2700,15 @@
       entries.push({ path: rel, name: f.name, isDir: false, size: f.size, type: f.type, mtime: f.lastModified });
       fileMap.set(rel, f);
     }
-    client.setSharedDrive(rootName, entries, fileMap);
+    client.setSharedDrive(rootName, entries, fileMap, { writable: false });
   };
 
   function updateDriveLocalStatus(info) {
     if (info) {
-      $('drive-local-status').textContent = t(`正在共享「${info.rootName}」· ${info.fileCount} 个文件`, `Sharing "${info.rootName}" · ${info.fileCount} files`);
+      const modeTag = info.writable
+        ? (info.allowDirectWrite ? t('可写 · 直接允许', 'Writable · Direct') : t('可写 · 需确认', 'Writable · Ask'))
+        : t('只读', 'Read-only');
+      $('drive-local-status').textContent = t(`正在共享「${info.rootName}」· ${info.fileCount} 个文件（${modeTag}）`, `Sharing "${info.rootName}" · ${info.fileCount} files (${modeTag})`);
       $('btn-drive-unshare').style.display = 'inline-flex';
     } else {
       $('drive-local-status').textContent = t('未共享本机目录', 'No local folder shared');
@@ -2312,7 +2731,8 @@
       b.type = 'button';
       b.className = `btn ${activeDrivePeerId === d.peerId ? 'primary' : ''}`;
       b.style.height = '32px'; b.style.fontSize = '12px';
-      b.textContent = `📁 ${d.peerName} · ${d.rootName} (${d.fileCount})`;
+      const rw = d.writable ? t('可写', 'RW') : t('只读', 'RO');
+      b.textContent = `📁 ${d.peerName} · ${d.rootName} (${d.fileCount} · ${rw})`;
       b.onclick = () => openPeerDrive(d.peerId);
       wrap.appendChild(b);
     }
@@ -2323,6 +2743,10 @@
     activeDrivePeerId = peerId;
     activeDriveDir = dirPath;
     renderDrivePeers();
+    const driveInfo = client.peerDrives && client.peerDrives.get(peerId);
+    const canWrite = !!(driveInfo && driveInfo.writable);
+    if ($('btn-drive-upload')) $('btn-drive-upload').style.display = canWrite ? 'inline-flex' : 'none';
+    if ($('btn-drive-mkdir')) $('btn-drive-mkdir').style.display = canWrite ? 'inline-flex' : 'none';
     $('drive-browser').style.display = 'flex';
     $('drive-files').innerHTML = `<span style="font-size:12px;color:var(--muted);">${t('正在加密读取目录…', 'Reading encrypted directory…')}</span>`;
     try {
@@ -2334,6 +2758,43 @@
       $('drive-files').innerHTML = `<span style="font-size:12px;color:var(--danger);">${err?.message || err}</span>`;
     }
   }
+
+  if ($('btn-drive-upload')) $('btn-drive-upload').onclick = () => {
+    if (!activeDrivePeerId) return;
+    $('drive-upload-input')?.click();
+  };
+  if ($('drive-upload-input')) $('drive-upload-input').onchange = async (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (!files.length || !activeDrivePeerId) return;
+    for (const f of files) {
+      toast(t(`正在请求对方允许写入：${f.name}…`, `Requesting write permission for ${f.name}…`));
+      try {
+        await client.uploadToRemoteDrive(activeDrivePeerId, activeDriveDir, f);
+        toast(t(`写入成功：${f.name}`, `Uploaded: ${f.name}`));
+      } catch (err) {
+        toast(err && err.message === 'denied'
+          ? t('对方已拒绝写入', 'Write declined by host')
+          : `${t('写入失败', 'Upload failed')}: ${err?.message || err}`);
+      }
+    }
+    openPeerDrive(activeDrivePeerId, activeDriveDir);
+  };
+  if ($('btn-drive-mkdir')) $('btn-drive-mkdir').onclick = async () => {
+    if (!activeDrivePeerId) return;
+    const name = prompt(t('输入新建文件夹名称：', 'New folder name:'));
+    if (!name || !name.trim()) return;
+    toast(t('正在请求对方允许新建目录…', 'Requesting permission to create folder…'));
+    try {
+      await client.createRemoteDriveDir(activeDrivePeerId, activeDriveDir, name.trim());
+      toast(t(`已新建目录：${name.trim()}`, `Folder created: ${name.trim()}`));
+      openPeerDrive(activeDrivePeerId, activeDriveDir);
+    } catch (err) {
+      toast(err && err.message === 'denied'
+        ? t('对方已拒绝新建目录', 'Declined by host')
+        : `${t('新建目录失败', 'Failed')}: ${err?.message || err}`);
+    }
+  };
 
   function renderDriveBreadcrumb(rootName, dirPath) {
     const bc = $('drive-breadcrumb');
@@ -3385,7 +3846,12 @@
 
   /* ---------------- 12. Public Hooks & Extended kwikrDebug ---------------- */
   function refreshLang() {
-    updateDriveLocalStatus(client.sharedDrive ? { rootName: client.sharedDrive.rootName, fileCount: client.sharedDrive.entries.filter((e) => !e.isDir).length } : null);
+    updateDriveLocalStatus(client.sharedDrive ? {
+      rootName: client.sharedDrive.rootName,
+      fileCount: client.sharedDrive.entries.filter((e) => !e.isDir).length,
+      writable: !!client.sharedDrive.writable,
+      allowDirectWrite: !!client.opts.allowDriveWrite
+    } : null);
     renderDrivePeers();
     renderCloudProfiles();
     renderAssistPeers();
@@ -3393,6 +3859,7 @@
     syncFxUi();
     syncOsLaserBtn();
     if (client.voiceSession) syncVoiceBanner(client.voiceSession);
+    if (btnViewerFs) btnViewerFs.textContent = isViewerFullscreen() ? t('退出全屏', 'Exit FS') : t('全屏', 'Fullscreen');
     $('btn-viewer-rot').textContent = `${t('旋转', 'Rotate')} ${viewerRotation}°`;
     const bcBtn = $('btn-ssh-bc');
     if (bcBtn) bcBtn.textContent = termBcActive ? t('停止广播', 'Stop Cast') : t('广播终端', 'Broadcast');
@@ -3405,8 +3872,9 @@
     switchTab, openPeerDrive, openCloudProfile, openSftpDir, connectSsh, vncClient,
     startTermBroadcast, stopTermBroadcast, broadcastFilesToAll, renderAssistPeers, refreshLang,
     handlePresenterPointer, drawViewerLaser, drawViewerLaserBatch, startCallWithEffects,
-    focusCallPanel, setCallFloating, syncCallFloatBtn, applyViewerTransform, resetViewerTransform,
-    syncViewerOrientation, computeAutoRotation, warmRelayPip, pushRelayPipFrame, exitViewerPipIfActive,
+    focusCallPanel, setCallFloating, setCallFloatClean, syncCallFloatBtn, applyViewerTransform, resetViewerTransform,
+    syncViewerOrientation, computeAutoRotation, toggleViewerFullscreen, exitViewerFullscreen,
+    warmRelayPip, pushRelayPipFrame, exitViewerPipIfActive,
     getViewerRotation: () => viewerRotation
   };
   if (window.kwikrDebug) {
