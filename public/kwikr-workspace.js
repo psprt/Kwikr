@@ -25,6 +25,7 @@
   const ICO_CLOUD = mkIco('<path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/>');
   const ICO_DATABASE = mkIco('<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>');
   const ICO_CHECK = mkIco('<polyline points="20 6 9 17 4 12"/>', 'ui-ico', '2.5');
+  const ICO_ROTATE = mkIco('<path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>');
 
   let activeTab = 'transfer';
   let viewerRotation = 0;
@@ -786,7 +787,126 @@
   const btnAudioDn = $('btn-call-audio-dn');
   const btnVideoDn = $('btn-call-video-dn');
   const btnCallFit = $('btn-call-fit');
+  const btnCallRot = $('btn-call-rot');
   const btnCallFloat = $('btn-call-float');
+  const callPeerOrient = new Map(); // peerId -> orient
+  const callPeerManualRot = new Map(); // peerId -> 0|90|180|270
+
+  function getPeerCallRotation(peerId, natW, natH) {
+    const orient = peerId
+      ? (callPeerOrient.get(peerId) || client.voiceSession?.participants?.get(peerId)?.remoteOrient || null)
+      : null;
+    const auto = computeAutoRotation(orient, natW, natH);
+    const manual = peerId ? (((callPeerManualRot.get(peerId) || 0) % 360) + 360) % 360 : 0;
+    return { auto, manual, total: (auto + manual) % 360 };
+  }
+
+  function updateCallRotBtnLabel() {
+    if (!btnCallRot) return;
+    const wrap = $('call-video-wrap');
+    const isGroup = !!(wrap && wrap.classList.contains('group-mode'));
+    let targetId = '';
+    if (isGroup && callGroupLayoutMode === 'spotlight' && callSpotlightId && callSpotlightId !== 'local') {
+      targetId = callSpotlightId;
+    } else {
+      targetId = client.voiceSession?.peerId || '';
+    }
+    let natW = 0, natH = 0;
+    if (isGroup && targetId) {
+      const tile = $('call-group-grid')?.querySelector(`.call-tile[data-tile-id="${targetId}"]`);
+      if (tile) {
+        if (tile.classList.contains('has-canvas')) {
+          const c = tile.querySelector('canvas.tile-cvs');
+          if (c) { natW = c.width; natH = c.height; }
+        } else {
+          const v = tile.querySelector('video.tile-vid');
+          if (v) { natW = v.videoWidth; natH = v.videoHeight; }
+        }
+      }
+    } else if (wrap && wrap.classList.contains('mode-relay')) {
+      const c = $('call-remote-canvas');
+      if (c) { natW = c.width; natH = c.height; }
+    } else {
+      const v = $('call-remote-video');
+      if (v) { natW = v.videoWidth; natH = v.videoHeight; }
+    }
+    const { auto, manual, total } = getPeerCallRotation(targetId, natW, natH);
+    if (manual === 0 && auto !== 0) {
+      btnCallRot.textContent = `${t('自动', 'Auto')} ${total}°`;
+    } else {
+      btnCallRot.textContent = `${t('旋转', 'Rotate')} ${total}°`;
+    }
+  }
+
+  function applyRotatedBox(el, total, boxW, boxH) {
+    if (!el) return;
+    if ((total % 180) === 90 && boxW > 0 && boxH > 0) {
+      el.style.width = `${Math.round(boxH)}px`;
+      el.style.height = `${Math.round(boxW)}px`;
+      el.style.maxWidth = 'none';
+      el.style.maxHeight = 'none';
+      el.style.flexShrink = '0';
+      el.style.justifySelf = 'center';
+      el.style.alignSelf = 'center';
+      el.style.transform = `rotate(${total}deg)`;
+    } else {
+      el.style.width = '';
+      el.style.height = '';
+      el.style.maxWidth = '';
+      el.style.maxHeight = '';
+      el.style.flexShrink = '';
+      el.style.justifySelf = '';
+      el.style.alignSelf = '';
+      el.style.transform = total ? `rotate(${total}deg)` : '';
+    }
+  }
+
+  function applyCallRemoteRotation() {
+    const wrap = $('call-video-wrap');
+    if (!wrap) return;
+    const isGroup = wrap.classList.contains('group-mode');
+    if (!isGroup) {
+      const pid = client.voiceSession?.peerId || '';
+      const rv = $('call-remote-video');
+      const rc = $('call-remote-canvas');
+      const wr = wrap.getBoundingClientRect();
+      const isSwappedPip = (callLayout === 'pip' && callSwapped);
+      let boxW = wr.width, boxH = wr.height;
+      if (callLayout === 'lr' || callLayout === 'lr-rev') boxW = Math.max(0, (wr.width - 12) / 2);
+      else if (callLayout === 'tb' || callLayout === 'tb-rev') boxH = Math.max(0, (wr.height - 12) / 2);
+      if (rv) {
+        const rot = getPeerCallRotation(pid, rv.videoWidth || 0, rv.videoHeight || 0).total;
+        if (isSwappedPip) applyRotatedBox(rv, rot, 0, 0);
+        else applyRotatedBox(rv, rot, boxW, boxH);
+      }
+      if (rc) {
+        const rot = getPeerCallRotation(pid, rc.width || 0, rc.height || 0).total;
+        if (isSwappedPip) applyRotatedBox(rc, rot, 0, 0);
+        else applyRotatedBox(rc, rot, boxW, boxH);
+      }
+    } else {
+      const grid = $('call-group-grid');
+      if (grid) {
+        grid.querySelectorAll('.call-tile[data-tile-id]').forEach((tile) => {
+          const pid = tile.dataset.tileId;
+          if (!pid || pid === 'local') return;
+          const tr = tile.getBoundingClientRect();
+          const tv = tile.querySelector('video.tile-vid');
+          const tc = tile.querySelector('canvas.tile-cvs');
+          if (tv) {
+            const rot = getPeerCallRotation(pid, tv.videoWidth || 0, tv.videoHeight || 0).total;
+            applyRotatedBox(tv, rot, tr.width, tr.height);
+          }
+          if (tc) {
+            const rot = getPeerCallRotation(pid, tc.width || 0, tc.height || 0).total;
+            applyRotatedBox(tc, rot, tr.width, tr.height);
+          }
+        });
+      }
+    }
+    updateCallRotBtnLabel();
+    if (callFloating && !floatBox.customAspect) layoutFloatingWindow();
+  }
   const btnCallUnfloat = $('btn-call-unfloat');
   const btnCallFloatHangup = $('btn-call-float-hangup');
   const LOCK_SVG_WS = '<svg class="lock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
@@ -864,9 +984,11 @@
   function getActiveFloatVideoAspect() {
     const wrap = $('call-video-wrap');
     let el = null;
+    let remotePid = '';
     if (wrap && wrap.classList.contains('group-mode')) {
       const focusTile = wrap.querySelector('.call-tile.float-focus-tile');
       if (focusTile) {
+        if (focusTile.dataset.tileId && focusTile.dataset.tileId !== 'local') remotePid = focusTile.dataset.tileId;
         el = focusTile.classList.contains('has-canvas')
           ? focusTile.querySelector('canvas.tile-cvs')
           : focusTile.querySelector('video.tile-vid');
@@ -874,12 +996,17 @@
     } else if (callPrimaryLocal || (wrap && wrap.classList.contains('local-only'))) {
       el = $('call-local-video');
     } else {
+      remotePid = client.voiceSession?.peerId || '';
       el = (wrap && wrap.classList.contains('mode-relay')) ? $('call-remote-canvas') : $('call-remote-video');
     }
     if (el) {
       const nw = el.tagName === 'VIDEO' ? el.videoWidth : el.width;
       const nh = el.tagName === 'VIDEO' ? el.videoHeight : el.height;
-      if (nw > 0 && nh > 0) return Math.max(0.45, Math.min(2.4, nw / nh));
+      if (nw > 0 && nh > 0) {
+        const swapped = !!(remotePid && (getPeerCallRotation(remotePid, nw, nh).total % 180) === 90);
+        const ratio = swapped ? (nh / nw) : (nw / nh);
+        return Math.max(0.45, Math.min(2.4, ratio));
+      }
     }
     return 16 / 9;
   }
@@ -939,14 +1066,26 @@
   ['call-local-video', 'call-remote-video'].forEach((id) => {
     const vel = $(id);
     if (!vel) return;
-    const onMeta = () => { if (callFloating && !floatBox.customAspect) layoutFloatingWindow(); };
+    const onMeta = () => {
+      if (id === 'call-remote-video') applyCallRemoteRotation();
+      else if (callFloating && !floatBox.customAspect) layoutFloatingWindow();
+    };
     vel.addEventListener('loadedmetadata', onMeta);
     vel.addEventListener('resize', onMeta);
   });
+  if (typeof ResizeObserver === 'function' && $('call-video-wrap')) {
+    let callRoRaf = 0;
+    const callRo = new ResizeObserver(() => {
+      if (callRoRaf || !$('call-stage')?.classList.contains('open')) return;
+      callRoRaf = requestAnimationFrame(() => { callRoRaf = 0; applyCallRemoteRotation(); });
+    });
+    callRo.observe($('call-video-wrap'));
+  }
   syncFxUi();
   window.addEventListener('resize', () => {
     if (callLayout === 'pip' && callPipPos) applyCallPipPos();
     if (callFloating) layoutFloatingWindow();
+    if ($('call-stage')?.classList.contains('open')) applyCallRemoteRotation();
   });
 
   let callTileOrder = []; // ordered list of 'local' | peerId for group grid drag-to-reorder
@@ -999,6 +1138,24 @@
     callFitCover = !callFitCover;
     lsWrite('kwikr_call_fit', callFitCover ? 'cover' : 'contain');
     syncFxUi();
+    applyCallRemoteRotation();
+    if (callFloating && !callFloatClean) scheduleCallFloatAutoHide(4000);
+  };
+  if (btnCallRot) btnCallRot.onclick = () => {
+    const v = client.voiceSession;
+    if (!v) return;
+    const wrap = $('call-video-wrap');
+    const isGroup = !!(wrap && wrap.classList.contains('group-mode'));
+    if (isGroup && !(callGroupLayoutMode === 'spotlight' && callSpotlightId && callSpotlightId !== 'local')) {
+      const pids = v.participants ? Array.from(v.participants.keys()) : [v.peerId];
+      for (const pid of pids) {
+        if (pid) callPeerManualRot.set(pid, ((callPeerManualRot.get(pid) || 0) + 90) % 360);
+      }
+    } else {
+      const pid = (isGroup && callSpotlightId && callSpotlightId !== 'local') ? callSpotlightId : v.peerId;
+      if (pid) callPeerManualRot.set(pid, ((callPeerManualRot.get(pid) || 0) + 90) % 360);
+    }
+    applyCallRemoteRotation();
     if (callFloating && !callFloatClean) scheduleCallFloatAutoHide(4000);
   };
   if (btnCallFloat) btnCallFloat.onclick = () => setCallFloating(!callFloating);
@@ -1776,7 +1933,7 @@
           <div class="call-tile-bar">
             <span class="call-tile-tag"></span>
             <div class="call-tile-acts">
-              ${isLocal ? '' : `<button type="button" class="call-tile-btn" data-act="mute" title="Mute">${ICO_MIC}</button><button type="button" class="call-tile-btn" data-act="cam" title="Cam">${ICO_CAM}</button>`}
+              ${isLocal ? '' : `<button type="button" class="call-tile-btn" data-act="mute" title="Mute">${ICO_MIC}</button><button type="button" class="call-tile-btn" data-act="cam" title="Cam">${ICO_CAM}</button><button type="button" class="call-tile-btn" data-act="rot" title="Rotate">${ICO_ROTATE}</button>`}
               <button type="button" class="call-tile-btn" data-act="pin" title="Spotlight">${ICO_STAR}</button>
             </div>
           </div>`;
@@ -1806,6 +1963,18 @@
             const cur = (client.voiceSession?.participants?.get(id));
             client.sendVoiceControl(cur?.remoteVideoEnabled ? 'cam-off' : 'cam-on', id);
           };
+          const rBtn = tile.querySelector('[data-act="rot"]');
+          if (rBtn) rBtn.onclick = (e) => {
+            e.stopPropagation();
+            callPeerManualRot.set(id, ((callPeerManualRot.get(id) || 0) + 90) % 360);
+            applyCallRemoteRotation();
+          };
+          const tvEl = tile.querySelector('video.tile-vid');
+          if (tvEl) {
+            const onTileMeta = () => applyCallRemoteRotation();
+            tvEl.addEventListener('loadedmetadata', onTileMeta);
+            tvEl.addEventListener('resize', onTileMeta);
+          }
         }
         // 60fps GPU-composited drag-to-reorder across group call tiles
         let dState = null;
@@ -2083,10 +2252,23 @@
     if (stage) stage.classList.toggle('open', !!showStage);
     if (btnVoicePanel) btnVoicePanel.textContent = showStage ? t('收起面板', 'Hide Video') : t('视频面板', 'Video Panel');
     syncCallFloatBtn();
+    if (Array.isArray(v.participants)) {
+      for (const p of v.participants) {
+        if (p && p.peerId) {
+          if (p.remoteOrient) callPeerOrient.set(p.peerId, p.remoteOrient);
+          else if (!p.remoteVideoEnabled) callPeerOrient.delete(p.peerId);
+        }
+      }
+    }
     syncGroupCallGrid(v);
     if (callFloating) updateGroupFloatFocusTile();
+    applyCallRemoteRotation();
   }
   client.on('voice-state', syncVoiceBanner);
+  client.on('voice-orient', ({ peerId, orient }) => {
+    if (peerId && orient) callPeerOrient.set(peerId, orient);
+    applyCallRemoteRotation();
+  });
   client.on('voice-stream', (payload) => {
     const entry = getRemoteAudioEntry(payload.peerId);
     entry.pcmPlayer.reset();
@@ -2135,7 +2317,10 @@
       let bmp = null;
       try {
         bmp = await createImageBitmap(blob);
-        if (c.width !== bmp.width || c.height !== bmp.height) { c.width = bmp.width; c.height = bmp.height; }
+        if (c.width !== bmp.width || c.height !== bmp.height) {
+          c.width = bmp.width; c.height = bmp.height;
+          applyCallRemoteRotation();
+        }
         c.getContext('2d', { alpha: false }).drawImage(bmp, 0, 0);
         tile.classList.add('has-canvas');
         tile.classList.remove('has-video');
@@ -2154,6 +2339,7 @@
       bmp = await createImageBitmap(blob);
       if (c.width !== bmp.width || c.height !== bmp.height) {
         c.width = bmp.width; c.height = bmp.height;
+        applyCallRemoteRotation();
       }
       c.getContext('2d', { alpha: false }).drawImage(bmp, 0, 0);
       wrap.classList.remove('mode-webrtc');
@@ -2185,6 +2371,14 @@
       remoteAudioMap.set(peerId, remoteAudioMap.get(oldPeerId));
       remoteAudioMap.delete(oldPeerId);
     }
+    if (callPeerOrient.has(oldPeerId)) {
+      callPeerOrient.set(peerId, callPeerOrient.get(oldPeerId));
+      callPeerOrient.delete(oldPeerId);
+    }
+    if (callPeerManualRot.has(oldPeerId)) {
+      callPeerManualRot.set(peerId, callPeerManualRot.get(oldPeerId));
+      callPeerManualRot.delete(oldPeerId);
+    }
     callTileOrder = callTileOrder.map((id) => (id === oldPeerId ? peerId : id));
     if (callSpotlightId === oldPeerId) callSpotlightId = peerId;
     if (client.voiceSession) syncGroupCallGrid(client._voiceSummary ? client._voiceSummary() : client.voiceSession);
@@ -2212,6 +2406,8 @@
     callTileOrder = [];
     callSpotlightId = '';
     groupRemoteStreams.clear();
+    callPeerOrient.clear();
+    callPeerManualRot.clear();
     pendingCtrlReq = null;
     voiceAudio.srcObject = null;
     voicePcmPlayer.reset();
@@ -2220,7 +2416,10 @@
     const lv = $('call-local-video');
     if (lv) { try { lv.pause(); } catch (_) {} lv.srcObject = null; lv.classList.remove('show'); }
     const rv = $('call-remote-video');
-    if (rv) { try { rv.pause(); } catch (_) {} rv.srcObject = null; }
+    if (rv) { try { rv.pause(); } catch (_) {} rv.srcObject = null; applyRotatedBox(rv, 0, 0, 0); }
+    const rc = $('call-remote-canvas');
+    if (rc) applyRotatedBox(rc, 0, 0, 0);
+    updateCallRotBtnLabel();
     $('call-video-wrap')?.classList.remove('mode-webrtc', 'mode-relay', 'local-only', 'swapped', 'group-mode', 'group-spotlight');
     syncVoiceBanner(null);
     if (ev && ev.reason === 'busy') toast(t('对方正在通话中', 'Peer is busy on another call'));

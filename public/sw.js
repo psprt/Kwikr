@@ -1,4 +1,4 @@
-const CACHE = 'kwikr-shell-v28';
+const CACHE = 'kwikr-shell-v29';
 const SHELL = [
   './',
   './index.html',
@@ -17,6 +17,7 @@ const SHELL = [
   './kwikr-companion.py',
   './manifest.webmanifest',
   './icon.svg',
+  './favicon-32.png',
   './icon-192.png'
 ];
 

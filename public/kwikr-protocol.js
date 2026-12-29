@@ -469,6 +469,7 @@
       this._mediaWatchdog = null;
       this._viewerInPip = false;
       this._orientCleanup = null;
+      this._voiceOrientCleanup = null;
       this._ptrSeq = 0;
       this._ctrlSeq = 0;
       this._autoAcceptShareFrom = null;
@@ -2346,7 +2347,11 @@
             return;
           }
           if (typeof st.muted === 'boolean') cp.remoteMuted = st.muted;
-          if (typeof st.videoEnabled === 'boolean') cp.remoteVideoEnabled = st.videoEnabled;
+          if (typeof st.videoEnabled === 'boolean') {
+            cp.remoteVideoEnabled = st.videoEnabled;
+            if (!st.videoEnabled) cp.remoteOrient = null;
+          }
+          if (st.orient && typeof st.orient === 'object') cp.remoteOrient = st.orient;
           if (typeof st.allowRemoteControl === 'boolean') cp.remoteAllowControl = st.allowRemoteControl;
           // Self-healing full mesh: auto-connect to any active call member missing from our participant map
           if (Array.isArray(st.memberIds) && v.status !== 'invited') {
@@ -2373,6 +2378,17 @@
           this._syncVoicePrimary(v);
           this._emit('voice-state', this._voiceSummary());
         } catch (_) {}
+        return;
+      }
+      if (kind === 'ktp-voice-orient') {
+        const v = this.voiceSession;
+        if (!v || !payload || payload.sessionId !== v.sessionId || !payload.orient) return;
+        const cp = this._findCallParticipant(v, peer);
+        if (!cp) return;
+        cp.remoteOrient = payload.orient;
+        this._syncVoicePrimary(v);
+        this._emit('voice-orient', { sessionId: v.sessionId, peerId: peer.id, orient: cp.remoteOrient });
+        this._emit('voice-state', this._voiceSummary());
         return;
       }
       if (kind === 'ktp-voice-control') {
@@ -2985,6 +3001,90 @@
         }
       } catch (_) {}
       this._orientCleanup = () => {
+        clearTimeout(timer);
+        try { window.removeEventListener('orientationchange', schedule); } catch (_) {}
+        try { window.removeEventListener('resize', schedule); } catch (_) {}
+        try {
+          if (typeof screen !== 'undefined' && screen.orientation && typeof screen.orientation.removeEventListener === 'function') {
+            screen.orientation.removeEventListener('change', schedule);
+          }
+        } catch (_) {}
+      };
+    }
+
+    _getVoiceLocalOrientation(v) {
+      let angle = 0;
+      let hasAngle = false;
+      try {
+        if (typeof screen !== 'undefined' && screen.orientation && typeof screen.orientation.angle === 'number') {
+          angle = screen.orientation.angle;
+          hasAngle = true;
+        } else if (typeof window !== 'undefined' && typeof window.orientation === 'number') {
+          angle = window.orientation;
+          hasAngle = true;
+        }
+      } catch (_) {}
+      angle = ((angle % 360) + 360) % 360;
+      const os = this.opts.os || 'Web';
+      const isMobile = (os === 'iOS' || os === 'iPadOS' || os === 'Android');
+      let viewportLandscape = true;
+      if (isMobile) {
+        viewportLandscape = hasAngle
+          ? (angle === 90 || angle === 270)
+          : (typeof window !== 'undefined' ? window.innerWidth > window.innerHeight : false);
+      } else {
+        viewportLandscape = (angle === 90 || angle === 270)
+          ? (typeof window !== 'undefined' ? window.innerWidth > window.innerHeight : false)
+          : ((typeof screen !== 'undefined' && screen.width && screen.height) ? (screen.width >= screen.height) : true);
+      }
+      const vTrack = v && v.localVideoTrack ? v.localVideoTrack : null;
+      const st = vTrack && typeof vTrack.getSettings === 'function' ? vTrack.getSettings() : {};
+      return {
+        angle,
+        viewportLandscape,
+        os,
+        trackW: st.width || 0,
+        trackH: st.height || 0,
+        facingMode: (v && v.facingMode) || 'user'
+      };
+    }
+
+    _detachVoiceOrientationWatcher() {
+      if (this._voiceOrientCleanup) {
+        try { this._voiceOrientCleanup(); } catch (_) {}
+        this._voiceOrientCleanup = null;
+      }
+    }
+
+    _attachVoiceOrientationWatcher(v) {
+      this._detachVoiceOrientationWatcher();
+      if (typeof window === 'undefined' || !v) return;
+      let timer = 0;
+      const pushOrient = () => {
+        if (!this.voiceSession || this.voiceSession !== v || !v.videoEnabled) return;
+        const next = this._getVoiceLocalOrientation(v);
+        const prev = v.orient;
+        if (prev && prev.angle === next.angle && prev.viewportLandscape === next.viewportLandscape && prev.trackW === next.trackW && prev.trackH === next.trackH) {
+          return;
+        }
+        v.orient = next;
+        const pids = v.participants ? Array.from(v.participants.keys()) : [v.peerId];
+        for (const pid of pids) {
+          if (pid) this._sendSignal(pid, 'ktp-voice-orient', { sessionId: v.sessionId, orient: next });
+        }
+      };
+      const schedule = () => {
+        clearTimeout(timer);
+        timer = setTimeout(pushOrient, 180);
+      };
+      try { window.addEventListener('orientationchange', schedule); } catch (_) {}
+      try { window.addEventListener('resize', schedule); } catch (_) {}
+      try {
+        if (typeof screen !== 'undefined' && screen.orientation && typeof screen.orientation.addEventListener === 'function') {
+          screen.orientation.addEventListener('change', schedule);
+        }
+      } catch (_) {}
+      this._voiceOrientCleanup = () => {
         clearTimeout(timer);
         try { window.removeEventListener('orientationchange', schedule); } catch (_) {}
         try { window.removeEventListener('resize', schedule); } catch (_) {}
@@ -4825,6 +4925,7 @@
         v.peerSas = first.peerSas || '----';
         v.remoteMuted = !!first.remoteMuted;
         v.remoteVideoEnabled = !!first.remoteVideoEnabled;
+        v.remoteOrient = first.remoteOrient || null;
         v.remoteAllowControl = !!first.remoteAllowControl;
         const anyWebrtc = Array.from(v.participants.values()).some((cp) => cp.route === 'webrtc');
         const anyRelay = Array.from(v.participants.values()).some((cp) => cp.route === 'relay');
@@ -4851,6 +4952,7 @@
             status: cp.status,
             remoteMuted: !!cp.remoteMuted,
             remoteVideoEnabled: !!cp.remoteVideoEnabled,
+            remoteOrient: cp.remoteOrient || null,
             remoteAllowControl: !!cp.remoteAllowControl
           }))
         : [];
@@ -4866,6 +4968,7 @@
         muted: !!v.muted,
         videoEnabled: !!v.videoEnabled,
         remoteVideoEnabled: !!v.remoteVideoEnabled,
+        remoteOrient: v.remoteOrient || null,
         anyRemoteVideo: !!v.anyRemoteVideo,
         remoteMuted: !!v.remoteMuted,
         remoteAllowControl: !!v.remoteAllowControl,
@@ -4919,6 +5022,7 @@
             sessionId: v.sessionId,
             muted: !!v.muted,
             videoEnabled: !!v.videoEnabled,
+            orient: v.videoEnabled ? (v.orient || this._getVoiceLocalOrientation(v)) : null,
             allowRemoteControl: !!v.allowRemoteControl,
             memberIds
           });
@@ -5201,6 +5305,8 @@
       const want = !!enabled;
       if (!want) {
         v.videoEnabled = false;
+        v.orient = null;
+        this._detachVoiceOrientationWatcher();
         this._stopVoiceVideoRelayPump(v);
         for (const cp of v.participants.values()) {
           if (cp.videoSender) {
@@ -5234,6 +5340,8 @@
       if (rawStream) v.rawVideoStream = rawStream;
       v.localVideoTrack = nextTrack;
       v.videoEnabled = true;
+      v.orient = this._getVoiceLocalOrientation(v);
+      this._attachVoiceOrientationWatcher(v);
       const totalCount = v.participants.size + 1;
       for (const cp of v.participants.values()) {
         if (cp.voicePc) {
@@ -5492,6 +5600,7 @@
       if (!v) return;
       this.voiceSession = null;
       this._clearSessionGrace(v);
+      this._detachVoiceOrientationWatcher();
       this._stopVoiceRelayPump(v);
       this._stopVoiceVideoRelayPump(v);
       const pids = v.participants ? Array.from(v.participants.keys()) : [v.peerId];

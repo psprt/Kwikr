@@ -229,7 +229,7 @@ const server = http.createServer((req, res) => {
       ok: true,
       protocol: 'KTP/1',
       edge: false,
-      version: '4.3.1',
+      version: '4.3.2',
       capabilities: { tcp: true, proxy: true, lanTcp: true }
     }));
     return;
