@@ -1,4 +1,4 @@
-# Kwikr Transfer Protocol (KTP/1 · v4.0)
+# Kwikr Transfer Protocol (KTP/1 · v4.0 / App v4.4.1)
 
 KTP/1 is a lightweight, proxy-immune hybrid transfer, multi-party media, and remote-workspace protocol built for reliable operation across network proxies, VPNs, **TUN**, **Fake-IP**, and VM NAT environments.
 
@@ -19,7 +19,7 @@ KTP/1 is a lightweight, proxy-immune hybrid transfer, multi-party media, and rem
 - Transfer & Resume: `ktp-offer` (includes `chunkSize`), `ktp-accept` (with `resumeFrom`), `ktp-reject`, `ktp-ack`, `ktp-done`, `ktp-verified`, `ktp-cancel`.
 - Multi-Viewer Screen Share & Takeover: `ktp-media-*`, `ktp-media-orient` (auto-rotation telemetry), `ktp-media-announce`, `ktp-media-watch-req`, `ktp-media-takeover-req`/`res`, `ktp-pointer`.
 - Multi-Party Call Mesh: `ktp-voice-*`, `ktp-call-announce`, `ktp-call-join`.
-- Virtual Drive: `ktp-drive-announce`, `ktp-drive-list-req`/`res`, `ktp-drive-fetch-req`.
+- Virtual Drive: `ktp-drive-announce`, `ktp-drive-list-req`/`res`, `ktp-drive-fetch-req`, permission-gated `ktp-drive-write-req`/`res`/`chunk`.
 - Workspace Utilities: `ktp-handoff`, `ktp-term-bc`.
 
 ## 4. Gateway Endpoints
