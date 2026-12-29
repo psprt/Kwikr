@@ -2181,8 +2181,8 @@
     const count = v.participantCount || ((v.participants ? v.participants.length : 0) + 1);
     const anyVideo = hasActiveCallVideo(v);
     const kind = anyVideo
-      ? (count >= 3 ? t(`多人视频通话 (${count}人) ·`, `Group Video (${count}) ·`) : t('视频通话中 ·', 'Video call ·'))
-      : (count >= 3 ? t(`多人语音通话 (${count}人) ·`, `Group Voice (${count}) ·`) : t('通话中 ·', 'On call ·'));
+      ? (count >= 3 ? t(`多人视频通话 (${count} 人) ·`, `Group Video (${count}) ·`) : t('视频通话中 ·', 'Video call ·'))
+      : (count >= 3 ? t(`多人语音通话 (${count} 人) ·`, `Group Voice (${count}) ·`) : t('通话中 ·', 'On call ·'));
     if (v.status === 'reconnecting') {
       $('voice-banner-title').textContent = `${t('正在重连 ·', 'Reconnecting ·')} ${v.peerName}`;
     } else if (v.status === 'inviting') {
@@ -2443,7 +2443,7 @@
       return;
     }
     $('room-call-title').textContent = `${active.hostName} ${t('正在通话中', 'is on a call')}`;
-    $('room-call-count').textContent = `${active.count || 1}${t('人', '')}`;
+    $('room-call-count').textContent = `${active.count || 1}${t(' 人', '')}`;
     banner.dataset.callId = active.sessionId;
     banner.classList.add('active');
   });
@@ -4422,21 +4422,6 @@
     $('ho-url').addEventListener('input', autoFillHo);
     $('ho-url').addEventListener('paste', () => setTimeout(autoFillHo, 0));
   }
-  if ($('btn-ho-pdf')) $('btn-ho-pdf').onclick = () => $('ho-pdf-inp')?.click();
-  if ($('ho-pdf-inp')) $('ho-pdf-inp').onchange = async (e) => {
-    const f = e.target.files && e.target.files[0];
-    e.target.value = '';
-    if (!f) return;
-    const peers = client.getPeers();
-    if (!peers.length) { toast(t('当前没有在线设备', 'No online devices')); return; }
-    const dest = peers[0];
-    const page = $('ho-page')?.value.trim() || '';
-    const inksheetUrl = page ? `https://inksheet.pages.dev/#page=${page}` : 'https://inksheet.pages.dev/';
-    await client.sendFiles(dest.id, [f]).catch((err) => toast(fmtErr(err)));
-    await client.sendHandoff({ kind: 'pdf', title: f.name, url: inksheetUrl, page, fileName: f.name }, dest.id);
-    $('modal-handoff').classList.remove('open');
-    toast(t(`已推送 PDF 给 ${dest.name}，可用 InkSheet 打开`, `Sent PDF to ${dest.name} for InkSheet`));
-  };
   $('btn-open-handoff').onclick = () => $('modal-handoff').classList.add('open');
   $('btn-ho-send').onclick = async () => {
     const raw = $('ho-url').value.trim();
@@ -4451,12 +4436,10 @@
   client.on('handoff-recv', ({ peerName, item }) => {
     if (!item || !item.url) return;
     $('handoff-title').textContent = `${peerName}: ${item.title || t('接力链接', 'Handoff Link')}`;
-    $('handoff-detail').textContent = item.kind === 'pdf'
-      ? `${item.fileName || item.title}${item.page ? ` · P${item.page}` : ''} → InkSheet`
-      : item.url;
+    $('handoff-detail').textContent = item.url;
     const openBtn = $('handoff-open');
     openBtn.href = item.url;
-    openBtn.textContent = item.kind === 'pdf' ? t('用 InkSheet 打开', 'Open in InkSheet') : t('打开续看', 'Open');
+    openBtn.textContent = t('打开续看', 'Open');
     $('handoff-banner').classList.add('active');
     toast(t(`收到来自 ${peerName} 的接力链接`, `Handoff link from ${peerName}`));
   });
