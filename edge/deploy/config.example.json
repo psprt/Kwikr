@@ -1,0 +1,54 @@
+{
+  "listen": "127.0.0.1:8787",
+  "publicDir": "/www/kwikr",
+  "authToken": "CHANGE_ME_TO_A_STRONG_RANDOM_TOKEN",
+  "trustProxyHeaders": true,
+  "lanGroupCidrs": [
+    "192.168.8.0/24",
+    "100.64.0.0/10",
+    "fc00::/7"
+  ],
+  "allowedTcpCidrs": [
+    "192.168.8.0/24",
+    "100.64.0.0/10"
+  ],
+  "allowLoopbackTcp": false,
+  "allowPrivateProxy": false,
+  "turn": {
+    "enabled": false,
+    "listen": ":3478",
+    "publicIp": "",
+    "publicHost": "",
+    "realm": "kwikr-edge",
+    "username": "kwikr",
+    "password": "CHANGE_ME_STRONG_TURN_PASS",
+    "sharedSecret": "",
+    "relayMinPort": 50000,
+    "relayMaxPort": 50100,
+    "maxAllocations": 64,
+    "allocationTtlSec": 600,
+    "allowLoopbackPeers": false,
+    "allowPrivatePeers": false
+  },
+  "edgePeer": {
+    "enabled": true,
+    "name": "Brume 3 · Home Edge",
+    "deviceId": "kwikr-edge-router-01",
+    "joinLan": true,
+    "spaces": [],
+    "driveDir": "/overlay/kwikr-drive",
+    "driveName": "Home Drive",
+    "driveWritable": true,
+    "inboxDir": "/overlay/kwikr-drive/Inbox",
+    "autoAcceptInbox": true,
+    "maxUploadBytes": 2147483648
+  },
+  "wolHosts": [
+    {
+      "name": "desktop",
+      "mac": "AA:BB:CC:DD:EE:FF",
+      "broadcast": "192.168.8.255",
+      "port": 9
+    }
+  ]
+}

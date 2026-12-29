@@ -15,6 +15,13 @@
 - **Remote Assist (`远程协助`)**: Unified two-track assistance — **Live Web Assist** (exclusive owner of **smooth Catmull-Rom continuous laser pointer trails**, viewer-hidden floating **Document PiP Laser HUD**, optional **OS-level laser overlay** via companion `/laser` with capture exclusion, and encrypted voice toggle) and **VNC (RFB 3.3/3.7/3.8)** with single-file zero-dependency Python companion (`companion/kwikr-companion.py`) including built-in LAN `/tcp` WebSocket bridge.
 - **Polished Cross-Platform UX**: Complete `中文 / EN` parity with disciplined CJK-number spacing, accurate iOS vs iPadOS Safari detection, flat inline SVG lock & call icons, unified SVG `<select>` arrows across ChromeOS/iPadOS/macOS, strict device-ID peer deduplication (zero ghost/duplicate call tiles or jump-switching), busy guards & end-of-session sync, network-first HTML Service Worker (`kwikr-shell-v32`), full-bleed opaque Safari favicon icons, and responsive mobile/tablet layout.
 
+## Self-Hosted Edge Node (`edge/` · `kwikr-edge`)
+
+A zero-dependency single-binary **Go** daemon (`~7.3 MB` static `linux/arm64` compatible with OpenWrt `musl`) providing a private KTP/1 relay, 24×7 always-on E2EE LAN Drive & Inbox, SSRF-hardened `/tcp` & `/api/proxy` gateways, Wake-on-LAN, and an opt-in built-in pure-Go **STUN/TURN** UDP server (RFC 5389 / RFC 5766).
+
+- Documentation & OpenWrt `procd` / Nginx templates: [edge/README.md](./edge/README.md)
+- Prebuilt `linux-amd64` & `linux-arm64` static binaries are published automatically via GitHub Actions on each `v*` tag under **GitHub Releases** (never committed to git or deployed to Cloudflare Pages).
+
 ## Run Locally (Zero Dependencies)
 
 ```bash
