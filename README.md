@@ -19,7 +19,7 @@
 
 ## Self-Hosted Edge Node (`edge/` · `kwikr-edge` `v1.0.0`)
 
-A zero-dependency single-binary **Go** daemon statically linked for OpenWrt (`musl`), NAS boxes, and lightweight Linux hosts (`linux/arm64` **6.75 MB**, `linux/amd64` **7.17 MB**):
+A zero-dependency single-binary **Go** daemon statically linked for OpenWrt (`musl`), NAS boxes, and lightweight Linux hosts (`linux/arm64` **6.44 MiB**, `linux/amd64` **6.84 MiB** — shown as `6.44 MB` / `6.84 MB` on GitHub Releases):
 
 - **Pure Single-File Operation by Default**: Generates an ephemeral P-256 ECDH identity strictly in memory and logs to stderr only — **zero profile, cache, key, or log files written to disk** unless you explicitly configure `-drive` / `-inbox` (uploads use a temporary `.kwikr-part-<txId>` file inside the target directory, atomically renamed on completion or removed on cancel/shutdown).
 - **Private KTP/1 Relay & 24×7 Headless Peer**: Unified LAN / Tailscale / IPv6 room grouping (immune to `transparent proxy` / Fake-IP splitting), always-on encrypted **LAN Drive**, **Drop-to-Home Inbox**, `/status`, and `/wol`.
