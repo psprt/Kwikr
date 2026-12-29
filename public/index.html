@@ -1599,6 +1599,20 @@
       padding: 11px 16px;
     }
     .handoff-banner.active { display: flex; }
+    @keyframes kwRecPulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.86); }
+    }
+    .btn-rec { display: inline-flex; align-items: center; gap: 5px; }
+    .btn-rec .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: #EF4444; flex-shrink: 0; }
+    .btn-rec.recording { background: rgba(220, 38, 38, 0.18) !important; border-color: rgba(248, 113, 113, 0.65) !important; color: #FCA5A5 !important; }
+    .btn-rec.recording .rec-dot { animation: kwRecPulse 1.1s ease-in-out infinite; }
+    html[data-theme="light"] .btn.btn-rec.recording { color: #B91C1C !important; background: rgba(239, 68, 68, 0.1) !important; }
+    .burn-badge { font-family: var(--mono); font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: rgba(245, 158, 11, 0.16); color: #D97706; border: 1px solid rgba(245, 158, 11, 0.35); }
+    .hist-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); }
+    .hist-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+    .hist-name { font-size: 12.5px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .hist-meta { font-size: 11px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px; }
     /* Streamlined Kwikr v3.1 Drop Overlay & Peer Pinning */
     .drop-overlay {
       position: fixed;
@@ -1810,6 +1824,7 @@
         <button type="button" class="btn" id="btn-voice-cam" style="height:30px;font-size:11.5px;"><span data-zh>开摄像头</span><span data-en>Camera</span></button>
         <button type="button" class="btn" id="btn-voice-panel" style="height:30px;font-size:11.5px;"><span data-zh>视频面板</span><span data-en>Video Panel</span></button>
         <button type="button" class="btn" id="btn-voice-route-toggle" style="height:30px;font-size:11.5px;"><span data-zh>切中继</span><span data-en>Use Relay</span></button>
+        <button type="button" class="btn btn-rec" id="btn-rec-voice" style="height:30px;font-size:11.5px;"><span class="rec-dot"></span><span class="rec-lbl" data-zh>录制</span><span class="rec-lbl" data-en>Rec</span></button>
         <button type="button" class="btn" id="btn-voice-mute" style="height:30px;font-size:12px;">静音</button>
         <button type="button" class="btn danger" id="btn-voice-hangup" style="height:30px;font-size:12px;"><span data-zh>挂断</span><span data-en>Hang Up</span></button>
       </div>
@@ -1852,6 +1867,7 @@
           <button type="button" class="call-btn" id="btn-call-layout-mode" style="display:none;"><span data-zh>聚焦</span><span data-en>Spotlight</span></button>
           <button type="button" class="call-btn" id="btn-call-invite-more"><span data-zh>+ 邀请</span><span data-en>+ Invite</span></button>
           <button type="button" class="call-btn" id="btn-call-float"><span data-zh>悬浮</span><span data-en>Float</span></button>
+          <button type="button" class="call-btn btn-rec" id="btn-rec-call"><span class="rec-dot"></span><span class="rec-lbl" data-zh>录制</span><span class="rec-lbl" data-en>Rec</span></button>
           <button type="button" class="call-btn" id="btn-call-audio-dn"><span data-zh>音频降噪</span><span data-en>Audio DN</span></button>
           <button type="button" class="call-btn" id="btn-call-video-dn"><span data-zh>视频降噪</span><span data-en>Video DN</span></button>
         </div>
@@ -1884,6 +1900,7 @@
           <button type="button" class="btn" id="btn-share-pip" style="height:28px;font-size:11.5px;"><span data-zh>悬浮激光窗</span><span data-en>Laser PiP</span></button>
           <button type="button" class="btn" id="btn-share-os-laser" style="height:28px;font-size:11.5px;"><span data-zh>桌面激光</span><span data-en>OS Laser</span></button>
           <button type="button" class="btn" id="btn-share-voice" style="height:28px;font-size:11.5px;"><span data-zh>语音</span><span data-en>Voice</span></button>
+          <button type="button" class="btn btn-rec" id="btn-rec-share" style="height:28px;font-size:11.5px;"><span class="rec-dot"></span><span class="rec-lbl" data-zh>录制</span><span class="rec-lbl" data-en>Rec</span></button>
         </div>
       </div>
       <div class="row-wrap">
@@ -1956,6 +1973,12 @@
           </button>
           <button type="button" class="btn" id="btn-open-handoff" style="height:32px;font-size:12px;">
             <span data-zh>接力</span><span data-en>Handoff</span>
+          </button>
+          <button type="button" class="btn" id="btn-quick-clip" style="height:32px;font-size:12px;">
+            <span data-zh>发剪贴板</span><span data-en>Send Clip</span>
+          </button>
+          <button type="button" class="btn" id="btn-open-tx-history" style="height:32px;font-size:12px;">
+            <span data-zh>传输历史</span><span data-en>History</span>
           </button>
           <button type="button" class="btn" id="btn-open-drop-create" style="height:32px;font-size:12px;">
             <span data-zh>临时取件码</span><span data-en>Drop Code</span>
@@ -2487,6 +2510,7 @@
           <button type="button" class="viewer-btn" id="btn-viewer-zoom-in" title="放大">+</button>
           <button type="button" class="viewer-btn" id="btn-viewer-rot">旋转 0°</button>
           <button type="button" class="viewer-btn" id="btn-viewer-pip">PiP</button>
+          <button type="button" class="viewer-btn btn-rec" id="btn-rec-viewer"><span class="rec-dot"></span><span class="rec-lbl" data-zh>录制</span><span class="rec-lbl" data-en>Rec</span></button>
           <button type="button" class="viewer-btn" id="btn-viewer-mute"><span data-zh>静音</span><span data-en>Muted</span></button>
           <button type="button" class="viewer-btn" id="btn-viewer-fs"><span data-zh>全屏</span><span data-en>Fullscreen</span></button>
           <button type="button" class="viewer-btn danger" id="btn-viewer-stop"><span data-zh>断开</span><span data-en>Close</span></button>
@@ -2527,6 +2551,10 @@
       <div class="modal-body">
         <div class="msg-quote" id="text-reply-preview" style="display:none;"></div>
         <textarea class="inp" id="inp-text-body" data-ph-zh="输入文本、笔记或链接…" data-ph-en="Enter text, notes, or URL…" placeholder="输入文本、笔记或链接…"></textarea>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;">
+          <input type="checkbox" id="chk-text-burn" />
+          <span data-zh>阅后即焚（5分钟后自动销毁）</span><span data-en>Burn after 5 min</span>
+        </label>
         <div style="display:flex;gap:8px;justify-content:flex-end;">
           <button type="button" class="btn" data-close="modal-text"><span data-zh>取消</span><span data-en>Cancel</span></button>
           <button type="button" class="btn primary" id="btn-text-send"><span data-zh>加密发送</span><span data-en>Send Encrypted</span></button>
@@ -2767,7 +2795,25 @@
         </div>
         <div><label class="field-lbl"><span data-zh>标题备注</span><span data-en>Title</span></label><input class="inp" id="ho-title" data-ph-zh="继续阅读…" data-ph-en="Continue reading…" placeholder="继续阅读…" /></div>
         <button type="button" class="btn primary" id="btn-ho-send"><span data-zh>推送给在线设备</span><span data-en>Push to Online Devices</span></button>
+        <div style="border-top:1px solid var(--line);padding-top:10px;display:flex;flex-direction:column;gap:6px;">
+          <button type="button" class="btn" id="btn-ho-pdf"><span data-zh>选 PDF 发给对方用 InkSheet 打开</span><span data-en>Send PDF to Open in InkSheet</span></button>
+          <input type="file" id="ho-pdf-inp" accept=".pdf,application/pdf" style="display:none;" />
+        </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Transfer History Modal -->
+  <div class="modal-backdrop" id="modal-tx-history">
+    <div class="modal-card" style="max-width:560px;" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <span data-zh>传输历史</span><span data-en>Transfer History</span>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button type="button" class="pill-btn" id="btn-clear-tx-history" style="height:26px;font-size:11px;"><span data-zh>清空</span><span data-en>Clear</span></button>
+          <button type="button" class="pill-btn sq" data-close="modal-tx-history"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+        </div>
+      </div>
+      <div class="modal-body" id="tx-history-list" style="max-height:60dvh;overflow-y:auto;"></div>
     </div>
   </div>
 
@@ -3327,6 +3373,13 @@
             b.textContent = t('取消', 'Cancel');
             b.onclick = () => client.cancelTransfer(tx.txId);
             actSlot.appendChild(b);
+          } else if (tx.direction === 'out' && (tx.status === 'rejected' || tx.status === 'cancelled' || tx.status === 'error')) {
+            const rb = document.createElement('button');
+            rb.type = 'button'; rb.className = 'btn primary';
+            rb.style.height = '30px'; rb.style.fontSize = '12px';
+            rb.textContent = t('重发', 'Resend');
+            rb.onclick = () => window.kwikrWorkspace && window.kwikrWorkspace.resendTransfer(tx);
+            actSlot.appendChild(rb);
           }
           listEl.appendChild(card);
         }
@@ -3355,18 +3408,36 @@
           const isUrl = /^https?:\/\/\S+$/i.test((m.text || '').trim());
           card.innerHTML = `
             <div class="tx-top">
-              <div class="tx-sub" style="margin:0;"><strong></strong><span style="display:inline-flex;align-items:center;gap:3px;">${LOCK_SVG}<em style="font-style:normal;"></em></span><span>${dt}</span></div>
+              <div class="tx-sub" style="margin:0;"><strong></strong><span style="display:inline-flex;align-items:center;gap:3px;">${LOCK_SVG}<em style="font-style:normal;"></em></span><span>${dt}</span>${m.burnAt ? `<span class="burn-badge" data-burn-at="${m.burnAt}"></span>` : ''}</div>
               <div style="display:flex;gap:6px;" data-slot="act"></div>
             </div>
             ${m.replyTo ? '<div class="msg-quote"></div>' : ''}
             <div class="msg-body"></div>`;
           card.querySelector('strong').textContent = m.peerName;
           card.querySelector('em').textContent = m.sas || '';
+          if (m.burnAt) {
+            const bb = card.querySelector('.burn-badge');
+            const left = Math.max(0, Math.ceil((m.burnAt - Date.now()) / 1000));
+            if (bb) bb.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+          }
           if (m.replyTo) {
             card.querySelector('.msg-quote').textContent = `${m.replyTo.peerName ? m.replyTo.peerName + ': ' : ''}${String(m.replyTo.text || '').slice(0, 120)}`;
           }
           card.querySelector('.msg-body').textContent = m.text;
           const act = card.querySelector('[data-slot="act"]');
+          if (m.burnAt) {
+            const bn = document.createElement('button');
+            bn.type = 'button'; bn.className = 'btn danger';
+            bn.style.height = '28px'; bn.style.fontSize = '11.5px';
+            bn.textContent = t('销毁', 'Burn');
+            bn.onclick = () => {
+              m.text = '';
+              const i = state.msgs.indexOf(m);
+              if (i >= 0) state.msgs.splice(i, 1);
+              renderMsgs();
+            };
+            act.appendChild(bn);
+          }
           if (m.peerId) {
             const rpBtn = document.createElement('button');
             rpBtn.type = 'button'; rpBtn.className = 'btn';
@@ -3509,8 +3580,10 @@
         if (!body || !pid) return;
         try {
           const extra = state.textReplyTo ? { replyTo: state.textReplyTo } : {};
+          if ($('chk-text-burn')?.checked) extra.burnSec = 300;
           await client.sendText(pid, body, extra);
           state.textReplyTo = null;
+          if ($('chk-text-burn')) $('chk-text-burn').checked = false;
           const rp = $('text-reply-preview');
           if (rp) { rp.style.display = 'none'; rp.textContent = ''; }
           $('modal-text').classList.remove('open');
@@ -4238,9 +4311,40 @@
           toast(`${t('发送完成并已校验', 'Delivered & Verified')}: ${tx.name}`);
         }
       });
+      let burnSweepTimer = 0;
+      function sweepBurnMsgs() {
+        const now = Date.now();
+        let removed = false;
+        let hasBurn = false;
+        for (let i = state.msgs.length - 1; i >= 0; i--) {
+          const m = state.msgs[i];
+          if (!m.burnAt) continue;
+          if (now >= m.burnAt) {
+            m.text = '';
+            state.msgs.splice(i, 1);
+            removed = true;
+          } else {
+            hasBurn = true;
+          }
+        }
+        if (removed) {
+          renderMsgs();
+        } else if (hasBurn) {
+          document.querySelectorAll('.burn-badge[data-burn-at]').forEach((el) => {
+            const left = Math.max(0, Math.ceil((Number(el.dataset.burnAt) - now) / 1000));
+            el.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+          });
+        }
+        if (!hasBurn && burnSweepTimer) {
+          clearInterval(burnSweepTimer);
+          burnSweepTimer = 0;
+        }
+      }
       client.on('text-msg', (m) => {
+        if (m && m.burnSec > 0) m.burnAt = Date.now() + m.burnSec * 1000;
         state.msgs.push(m);
         renderMsgs();
+        if (m && m.burnAt && !burnSweepTimer) burnSweepTimer = setInterval(sweepBurnMsgs, 1000);
         toast(`${t('收到来自', 'Message from')} ${m.peerName}`);
       });
 

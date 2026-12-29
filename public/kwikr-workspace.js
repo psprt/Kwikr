@@ -95,8 +95,15 @@
     const text = e.clipboardData?.getData('text/plain');
     if (text && text.trim()) {
       e.preventDefault();
-      await client.sendText(targetPeer.id, text, { isClipboard: true }).catch(() => {});
-      toast(`${t('已发送剪贴板文本给', 'Sent clipboard text to')} ${targetPeer.name}`);
+      state.textTargetPeerId = targetPeer.id;
+      state.textReplyTo = null;
+      const rp = $('text-reply-preview');
+      if (rp) { rp.style.display = 'none'; rp.textContent = ''; }
+      $('modal-text-title').textContent = `${t('发送给', 'Send to')} ${targetPeer.name}`;
+      $('inp-text-body').value = text;
+      if ($('chk-text-burn')) $('chk-text-burn').checked = true;
+      $('modal-text').classList.add('open');
+      setTimeout(() => $('inp-text-body').focus(), 40);
     }
   });
 
@@ -4218,7 +4225,179 @@
     $('modal-drop-target').classList.add('open');
   });
 
-  /* ---------------- 11. Cross-Device Handoff ---------------- */
+  /* ---------------- 11. Cross-Device Handoff, History & Bundled Recorder ---------------- */
+  const TX_HIST_KEY = 'kwikr_tx_history_v1';
+  const TX_HIST_MAX = 40;
+  const recentOutgoingFiles = new Map(); // name:size -> File (capped 15 files <= 50MB)
+  const _origSendFiles = client.sendFiles.bind(client);
+  client.sendFiles = (peerId, fileList, extraMeta) => {
+    try {
+      for (const f of Array.from(fileList || [])) {
+        if (f && f.size <= 50 * 1024 * 1024) {
+          const k = `${f.name}:${f.size}`;
+          recentOutgoingFiles.set(k, f);
+          if (recentOutgoingFiles.size > 15) {
+            const firstKey = recentOutgoingFiles.keys().next().value;
+            recentOutgoingFiles.delete(firstKey);
+          }
+        }
+      }
+    } catch (_) {}
+    return _origSendFiles(peerId, fileList, extraMeta);
+  };
+
+  function loadTxHistory() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(TX_HIST_KEY) || '[]');
+      return Array.isArray(arr) ? arr : [];
+    } catch (_) { return []; }
+  }
+  function saveTxHistory(arr) {
+    try { localStorage.setItem(TX_HIST_KEY, JSON.stringify(arr.slice(0, TX_HIST_MAX))); } catch (_) {}
+  }
+  function recordTxHistory(tx) {
+    if (!tx || tx.isDriveWrite || !tx.txId) return;
+    if (!['done', 'rejected', 'cancelled', 'error'].includes(tx.status)) return;
+    const arr = loadTxHistory().filter((x) => x.txId !== tx.txId);
+    arr.unshift({
+      txId: tx.txId,
+      direction: tx.direction,
+      name: tx.name,
+      size: tx.size || 0,
+      peerId: tx.peerId || '',
+      peerName: tx.peerName || '',
+      route: tx.route || 'relay',
+      status: tx.status,
+      verified: !!tx.verified,
+      ts: tx.ts || Date.now()
+    });
+    saveTxHistory(arr);
+  }
+  client.on('tx-update', recordTxHistory);
+  client.on('tx-complete', recordTxHistory);
+
+  function resendTransfer(tx) {
+    if (!tx) return;
+    const peers = client.getPeers();
+    const target = peers.find((p) => p.id === tx.peerId) || peers.find((p) => p.name === tx.peerName) || (peers.length === 1 ? peers[0] : null);
+    const cachedFile = recentOutgoingFiles.get(`${tx.name}:${tx.size}`);
+    if (cachedFile && target) {
+      client.sendFiles(target.id, [cachedFile]).catch((err) => toast(fmtErr(err)));
+      toast(`${t('正在重发', 'Resending')}: ${tx.name}`);
+      $('modal-tx-history')?.classList.remove('open');
+      return;
+    }
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.onchange = () => {
+      const f = inp.files && inp.files[0];
+      if (!f) return;
+      const livePeers = client.getPeers();
+      const dest = livePeers.find((p) => p.id === tx.peerId) || livePeers.find((p) => p.name === tx.peerName) || livePeers[0];
+      if (!dest) { toast(t('当前没有在线设备', 'No online devices')); return; }
+      client.sendFiles(dest.id, [f]).catch((err) => toast(fmtErr(err)));
+      $('modal-tx-history')?.classList.remove('open');
+    };
+    inp.click();
+  }
+
+  function renderTxHistory() {
+    const listEl = $('tx-history-list');
+    if (!listEl) return;
+    const arr = loadTxHistory();
+    listEl.innerHTML = '';
+    if (!arr.length) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'font-size:12.5px;color:var(--muted);padding:16px 0;text-align:center;';
+      empty.textContent = t('暂无历史传输记录', 'No transfer history yet');
+      listEl.appendChild(empty);
+      return;
+    }
+    for (const item of arr) {
+      const row = document.createElement('div');
+      row.className = 'hist-row';
+      const main = document.createElement('div');
+      main.className = 'hist-main';
+      const nm = document.createElement('div');
+      nm.className = 'hist-name';
+      nm.textContent = `${item.direction === 'out' ? '↑ ' : '↓ '}${item.name}`;
+      const meta = document.createElement('div');
+      meta.className = 'hist-meta';
+      const stTxt = item.status === 'done'
+        ? (item.verified ? t('已完成 · SHA-256', 'Done · SHA-256') : t('已完成', 'Done'))
+        : (item.status === 'rejected' ? t('已拒绝', 'Declined') : (item.status === 'cancelled' ? t('已取消', 'Cancelled') : t('失败', 'Error')));
+      const timeStr = new Date(item.ts || Date.now()).toLocaleString();
+      meta.textContent = `${item.peerName || '-'} · ${fmtBytes(item.size || 0)} · ${item.route === 'p2p' ? 'P2P' : 'Relay'} · ${stTxt} · ${timeStr}`;
+      main.append(nm, meta);
+      row.appendChild(main);
+      if (item.direction === 'out') {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn primary';
+        btn.style.cssText = 'height:28px;font-size:11.5px;flex-shrink:0;';
+        btn.textContent = t('重发', 'Resend');
+        btn.onclick = () => resendTransfer(item);
+        row.appendChild(btn);
+      }
+      listEl.appendChild(row);
+    }
+  }
+  if ($('btn-open-tx-history')) $('btn-open-tx-history').onclick = () => {
+    renderTxHistory();
+    $('modal-tx-history')?.classList.add('open');
+  };
+  if ($('btn-clear-tx-history')) $('btn-clear-tx-history').onclick = () => {
+    saveTxHistory([]);
+    renderTxHistory();
+    toast(t('已清空传输历史', 'Transfer history cleared'));
+  };
+
+  if ($('btn-quick-clip')) $('btn-quick-clip').onclick = async () => {
+    const peers = client.getPeers();
+    if (!peers.length) { toast(t('当前没有在线设备', 'No online devices')); return; }
+    let prefs = {};
+    try { prefs = JSON.parse(localStorage.getItem('kwikr_peer_prefs') || '{}'); } catch (_) {}
+    const targetPeer = peers.find((p) => prefs[p.name]?.pinned) || peers[0];
+    let clipTxt = '';
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+        clipTxt = (await navigator.clipboard.readText()) || '';
+      }
+    } catch (_) {}
+    state.textTargetPeerId = targetPeer.id;
+    state.textReplyTo = null;
+    const rp = $('text-reply-preview');
+    if (rp) { rp.style.display = 'none'; rp.textContent = ''; }
+    $('modal-text-title').textContent = `${t('发送给', 'Send to')} ${targetPeer.name}`;
+    $('inp-text-body').value = clipTxt;
+    if ($('chk-text-burn')) $('chk-text-burn').checked = true;
+    $('modal-text').classList.add('open');
+    setTimeout(() => $('inp-text-body').focus(), 40);
+  };
+
+  function parseSmartHandoffMeta(rawUrl) {
+    const out = { tsStr: '', page: '' };
+    const s = String(rawUrl || '').trim();
+    if (!s) return out;
+    try {
+      const u = new URL(s);
+      const tVal = u.searchParams.get('t') || u.searchParams.get('start') || '';
+      if (tVal) {
+        if (/^\d+$/.test(tVal)) {
+          const secs = Number(tVal);
+          const m = Math.floor(secs / 60);
+          const sc = secs % 60;
+          out.tsStr = `${String(m).padStart(2, '0')}:${String(sc).padStart(2, '0')}`;
+        } else {
+          out.tsStr = tVal;
+        }
+      }
+      const pm = (u.hash || '').match(/page=(\d+)/i) || (u.searchParams.get('page') ? [null, u.searchParams.get('page')] : null);
+      if (pm && pm[1]) out.page = pm[1];
+    } catch (_) {}
+    return out;
+  }
+
   function normalizeHandoffUrl(rawUrl, tsStr, pageStr) {
     let url = String(rawUrl || '').trim();
     if (!url) return '';
@@ -4234,6 +4413,30 @@
     } catch (_) {}
     return url;
   }
+  if ($('ho-url')) {
+    const autoFillHo = () => {
+      const meta = parseSmartHandoffMeta($('ho-url').value);
+      if (meta.tsStr && $('ho-ts') && !$('ho-ts').value.trim()) $('ho-ts').value = meta.tsStr;
+      if (meta.page && $('ho-page') && !$('ho-page').value.trim()) $('ho-page').value = meta.page;
+    };
+    $('ho-url').addEventListener('input', autoFillHo);
+    $('ho-url').addEventListener('paste', () => setTimeout(autoFillHo, 0));
+  }
+  if ($('btn-ho-pdf')) $('btn-ho-pdf').onclick = () => $('ho-pdf-inp')?.click();
+  if ($('ho-pdf-inp')) $('ho-pdf-inp').onchange = async (e) => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    const peers = client.getPeers();
+    if (!peers.length) { toast(t('当前没有在线设备', 'No online devices')); return; }
+    const dest = peers[0];
+    const page = $('ho-page')?.value.trim() || '';
+    const inksheetUrl = page ? `https://inksheet.pages.dev/#page=${page}` : 'https://inksheet.pages.dev/';
+    await client.sendFiles(dest.id, [f]).catch((err) => toast(fmtErr(err)));
+    await client.sendHandoff({ kind: 'pdf', title: f.name, url: inksheetUrl, page, fileName: f.name }, dest.id);
+    $('modal-handoff').classList.remove('open');
+    toast(t(`已推送 PDF 给 ${dest.name}，可用 InkSheet 打开`, `Sent PDF to ${dest.name} for InkSheet`));
+  };
   $('btn-open-handoff').onclick = () => $('modal-handoff').classList.add('open');
   $('btn-ho-send').onclick = async () => {
     const raw = $('ho-url').value.trim();
@@ -4248,10 +4451,244 @@
   client.on('handoff-recv', ({ peerName, item }) => {
     if (!item || !item.url) return;
     $('handoff-title').textContent = `${peerName}: ${item.title || t('接力链接', 'Handoff Link')}`;
-    $('handoff-detail').textContent = item.url;
-    $('handoff-open').href = item.url;
+    $('handoff-detail').textContent = item.kind === 'pdf'
+      ? `${item.fileName || item.title}${item.page ? ` · P${item.page}` : ''} → InkSheet`
+      : item.url;
+    const openBtn = $('handoff-open');
+    openBtn.href = item.url;
+    openBtn.textContent = item.kind === 'pdf' ? t('用 InkSheet 打开', 'Open in InkSheet') : t('打开续看', 'Open');
     $('handoff-banner').classList.add('active');
     toast(t(`收到来自 ${peerName} 的接力链接`, `Handoff link from ${peerName}`));
+  });
+
+  /* ---- Zero-Idle-Overhead Bundled Local Recorder (Audio + Video + Screen Share) ---- */
+  function pickRecorderMime(hasVideo) {
+    if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') return '';
+    const candidates = hasVideo
+      ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4']
+      : ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'];
+    return candidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+  }
+
+  let recState = null; // null when idle -> 0% CPU/RAM
+  function syncRecButtons() {
+    const active = !!recState;
+    const secs = active ? Math.max(0, Math.floor((Date.now() - recState.startedAt) / 1000)) : 0;
+    const txt = active ? `${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}` : t('录制', 'Rec');
+    ['btn-rec-voice', 'btn-rec-call', 'btn-rec-share', 'btn-rec-viewer'].forEach((id) => {
+      const btn = $(id);
+      if (!btn) return;
+      btn.classList.toggle('recording', active);
+      btn.querySelectorAll('.rec-lbl').forEach((sp) => { sp.textContent = txt; });
+    });
+  }
+
+  function stopLocalRecording() {
+    if (!recState) return;
+    const st = recState;
+    recState = null;
+    if (st.drawTimer) { clearInterval(st.drawTimer); st.drawTimer = 0; }
+    if (st.uiTimer) { clearInterval(st.uiTimer); st.uiTimer = 0; }
+    try { if (st.recorder && st.recorder.state !== 'inactive') st.recorder.stop(); } catch (_) {}
+    if (st.outVideoEl) { try { st.outVideoEl.pause(); st.outVideoEl.srcObject = null; } catch (_) {} }
+    if (st.canvasStream) { st.canvasStream.getTracks().forEach((tr) => { try { tr.stop(); } catch (_) {} }); }
+    if (st.audioCtx) { try { st.audioCtx.close(); } catch (_) {} }
+    syncRecButtons();
+  }
+
+  function drawContainOn(ctx, src, dx, dy, dw, dh, rotDeg = 0) {
+    if (!src) return;
+    const sw = src.tagName === 'VIDEO' ? src.videoWidth : src.width;
+    const sh = src.tagName === 'VIDEO' ? src.videoHeight : src.height;
+    if (!sw || !sh) return;
+    const swapped = (rotDeg % 180) === 90;
+    const effW = swapped ? sh : sw;
+    const effH = swapped ? sw : sh;
+    const scale = Math.min(dw / effW, dh / effH);
+    const rw = sw * scale;
+    const rh = sh * scale;
+    ctx.save();
+    ctx.translate(dx + dw / 2, dy + dh / 2);
+    if (rotDeg) ctx.rotate((rotDeg * Math.PI) / 180);
+    ctx.drawImage(src, -rw / 2, -rh / 2, rw, rh);
+    ctx.restore();
+  }
+
+  function toggleLocalRecording() {
+    if (recState) {
+      stopLocalRecording();
+      toast(t('录制已停止，正在保存文件…', 'Recording stopped, saving…'));
+      return;
+    }
+    if (typeof MediaRecorder === 'undefined') {
+      toast(t('当前浏览器不支持本地录制', 'MediaRecorder is not supported'));
+      return;
+    }
+    const hasCall = !!client.voiceSession;
+    const hasOutShare = !!client.outgoingShare;
+    const hasInShare = !!client.incomingShare;
+    if (!hasCall && !hasOutShare && !hasInShare) {
+      toast(t('请先开始通话或共享屏幕', 'Start a call or screen share first'));
+      return;
+    }
+    const hasVideo = hasOutShare || hasInShare || hasActiveCallVideo(client.voiceSession);
+    const mimeType = pickRecorderMime(hasVideo);
+    const tracks = [];
+
+    // Mix all active audio streams safely
+    let audioCtx = null;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        audioCtx = new AC();
+        const dest = audioCtx.createMediaStreamDestination();
+        const attachAudio = (stream) => {
+          if (!stream || !stream.getAudioTracks || !stream.getAudioTracks().length) return;
+          try { audioCtx.createMediaStreamSource(stream).connect(dest); } catch (_) {}
+        };
+        if (client.voiceSession && !client.voiceSession.muted && client.voiceSession.localStream) {
+          attachAudio(client.voiceSession.localStream);
+        }
+        if (voiceAudio && voiceAudio.srcObject) attachAudio(voiceAudio.srcObject);
+        for (const e of remoteAudioMap.values()) {
+          if (e && e.audioEl && e.audioEl.srcObject) attachAudio(e.audioEl.srcObject);
+        }
+        if (client.outgoingShare && client.outgoingShare.stream) attachAudio(client.outgoingShare.stream);
+        if (client.incomingShare && client.incomingShare.stream) attachAudio(client.incomingShare.stream);
+        dest.stream.getAudioTracks().forEach((tr) => tracks.push(tr));
+      }
+    } catch (_) {}
+
+    let canvasStream = null;
+    let drawTimer = 0;
+    let outVideoEl = null;
+    if (hasVideo) {
+      const cvs = document.createElement('canvas');
+      cvs.width = 1280;
+      cvs.height = 720;
+      const ctx = cvs.getContext('2d', { alpha: false });
+      if (hasOutShare && client.outgoingShare?.stream) {
+        outVideoEl = document.createElement('video');
+        outVideoEl.muted = true;
+        outVideoEl.playsInline = true;
+        outVideoEl.srcObject = client.outgoingShare.stream;
+        outVideoEl.play().catch(() => {});
+      }
+      const renderFrame = () => {
+        ctx.fillStyle = '#06080D';
+        ctx.fillRect(0, 0, cvs.width, cvs.height);
+        const vWrap = $('viewer-stage');
+        const inShareSrc = client.incomingShare
+          ? (vWrap?.classList.contains('mode-relay') ? $('viewer-canvas') : $('viewer-video'))
+          : null;
+        const screenSrc = (outVideoEl && outVideoEl.videoWidth > 0) ? outVideoEl : inShareSrc;
+        const screenRot = screenSrc === inShareSrc ? viewerRotation : 0;
+
+        // Collect active call camera tiles
+        const camSrcs = [];
+        const cWrap = $('call-video-wrap');
+        if (client.voiceSession && hasActiveCallVideo(client.voiceSession)) {
+          if (cWrap && cWrap.classList.contains('group-mode')) {
+            $('call-group-grid')?.querySelectorAll('.call-tile').forEach((tl) => {
+              const el = tl.classList.contains('has-canvas') ? tl.querySelector('canvas.tile-cvs') : tl.querySelector('video.tile-vid');
+              if (el && (tl.classList.contains('has-video') || tl.classList.contains('has-canvas'))) {
+                const pid = tl.dataset.tileId;
+                const nw = el.tagName === 'VIDEO' ? el.videoWidth : el.width;
+                const nh = el.tagName === 'VIDEO' ? el.videoHeight : el.height;
+                const rot = pid && pid !== 'local' ? getPeerCallRotation(pid, nw, nh).total : 0;
+                camSrcs.push({ el, rot });
+              }
+            });
+          } else {
+            const rv = cWrap?.classList.contains('mode-relay') ? $('call-remote-canvas') : $('call-remote-video');
+            const lv = $('call-local-video');
+            if (client.voiceSession.remoteVideoEnabled && rv) {
+              const nw = rv.tagName === 'VIDEO' ? rv.videoWidth : rv.width;
+              const nh = rv.tagName === 'VIDEO' ? rv.videoHeight : rv.height;
+              camSrcs.push({ el: rv, rot: getPeerCallRotation(client.voiceSession.peerId, nw, nh).total });
+            }
+            if (client.voiceSession.videoEnabled && lv && lv.videoWidth > 0) {
+              camSrcs.push({ el: lv, rot: 0 });
+            }
+          }
+        }
+
+        if (screenSrc) {
+          drawContainOn(ctx, screenSrc, 0, 0, 1280, 720, screenRot);
+          if (camSrcs.length) {
+            const pw = 300, ph = 180, px = 1280 - pw - 18, py = 720 - ph - 18;
+            ctx.fillStyle = 'rgba(11,17,27,0.88)';
+            ctx.fillRect(px - 2, py - 2, pw + 4, ph + 4);
+            drawContainOn(ctx, camSrcs[0].el, px, py, pw, ph, camSrcs[0].rot);
+          }
+        } else if (camSrcs.length === 1) {
+          drawContainOn(ctx, camSrcs[0].el, 0, 0, 1280, 720, camSrcs[0].rot);
+        } else if (camSrcs.length === 2) {
+          drawContainOn(ctx, camSrcs[0].el, 0, 0, 636, 720, camSrcs[0].rot);
+          drawContainOn(ctx, camSrcs[1].el, 644, 0, 636, 720, camSrcs[1].rot);
+        } else if (camSrcs.length >= 3) {
+          const cols = 2, rows = Math.ceil(Math.min(4, camSrcs.length) / 2);
+          const cw = 1280 / cols, ch = 720 / rows;
+          camSrcs.slice(0, 4).forEach((c, i) => {
+            drawContainOn(ctx, c.el, (i % cols) * cw + 2, Math.floor(i / cols) * ch + 2, cw - 4, ch - 4, c.rot);
+          });
+        }
+      };
+      renderFrame();
+      drawTimer = setInterval(renderFrame, Math.round(1000 / 24));
+      canvasStream = cvs.captureStream(24);
+      canvasStream.getVideoTracks().forEach((tr) => tracks.push(tr));
+    }
+
+    if (!tracks.length) {
+      if (audioCtx) try { audioCtx.close(); } catch (_) {}
+      toast(t('没有可录制的音视频轨道', 'No active audio/video tracks to record'));
+      return;
+    }
+    const stream = new MediaStream(tracks);
+    const chunks = [];
+    let recorder;
+    try {
+      recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+    } catch (_) {
+      recorder = new MediaRecorder(stream);
+    }
+    recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+    recorder.onstop = () => {
+      if (!chunks.length) return;
+      const finalMime = recorder.mimeType || mimeType || (hasVideo ? 'video/webm' : 'audio/webm');
+      const ext = finalMime.includes('mp4') ? 'mp4' : 'webm';
+      const ts = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+      const blob = new Blob(chunks, { type: finalMime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `kwikr-rec-${ts}.${ext}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      toast(`${t('录制已保存', 'Recording saved')}: kwikr-rec-${ts}.${ext}`);
+    };
+    recorder.start(1000);
+    recState = {
+      recorder,
+      audioCtx,
+      canvasStream,
+      outVideoEl,
+      drawTimer,
+      startedAt: Date.now(),
+      uiTimer: setInterval(() => {
+        if (!client.voiceSession && !client.outgoingShare && !client.incomingShare) {
+          stopLocalRecording();
+          return;
+        }
+        syncRecButtons();
+      }, 1000)
+    };
+    syncRecButtons();
+    toast(hasVideo ? t('开始本地合成录制（音视频/投屏）', 'Recording started (audio + video/screen)') : t('开始本地录音', 'Audio recording started'));
+  }
+  ['btn-rec-voice', 'btn-rec-call', 'btn-rec-share', 'btn-rec-viewer'].forEach((id) => {
+    if ($(id)) $(id).onclick = toggleLocalRecording;
   });
 
   /* ---------------- 12. Public Hooks & Extended kwikrDebug ---------------- */
@@ -4285,6 +4722,7 @@
     focusCallPanel, setCallFloating, setCallFloatClean, hasActiveCallVideo, syncCallFloatBtn, applyViewerTransform, resetViewerTransform,
     syncViewerOrientation, computeAutoRotation, toggleViewerFullscreen, exitViewerFullscreen,
     warmRelayPip, pushRelayPipFrame, exitViewerPipIfActive,
+    resendTransfer, toggleLocalRecording, parseSmartHandoffMeta, pickRecorderMime,
     getViewerRotation: () => viewerRotation
   };
   if (window.kwikrDebug) {

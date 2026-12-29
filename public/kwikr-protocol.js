@@ -1947,7 +1947,8 @@
             replyTo: obj.replyTo && typeof obj.replyTo === 'object' ? obj.replyTo : null,
             ts: obj.ts || Date.now(),
             isClipboard: !!obj.isClipboard,
-            dropCode: obj.dropCode || ''
+            dropCode: obj.dropCode || '',
+            burnSec: Number(obj.burnSec) || 0
           });
         } catch (e) {
           console.warn('[kwikr] failed to decrypt text', e);
