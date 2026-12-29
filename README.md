@@ -1,32 +1,59 @@
 # Kwikr
 
-**Kwikr** is a focused, proxy-proof, end-to-end encrypted cross-platform transfer, multi-party call, remote assistance & workspace (`v1.0.0`, powered by **KTP/1**, `kwikr-shell-v32`) — organized into 5 clean tabs: **Transfer · LAN Drive · Cloud · SSH · Assist**.
+**Kwikr** is a proxy-proof, end-to-end encrypted cross-platform transfer, multi-party call, remote assistance, and workspace suite (`v1.0.0`, powered by **KTP/1**) — organized into 5 clean tabs: **Transfer · LAN Drive · Cloud · SSH · Assist**.
 
 - **Live App**: [https://kwikr.pages.dev/](https://kwikr.pages.dev/)
 - **Source Repo**: [https://github.com/psprt/Kwikr](https://github.com/psprt/Kwikr)
+- **Releases (`kwikr-edge` Binaries)**: [https://github.com/psprt/Kwikr/releases/latest](https://github.com/psprt/Kwikr/releases/latest)
+- **Protocol Spec**: [PROTOCOL.md](./PROTOCOL.md)
 
 ## Core Capabilities
 
-- **Transfer (`互传`)**: Auto LAN discovery + 6-digit Personal Space + in-app QR scanner (`BarcodeDetector` + local `jsQR`), global drag-and-drop overlay, **broadcast send to all online peers**, **transfer history & 1-click resend**, **batch ZIP download**, folder ZIP transfer, chunk-level breakpoint resume (`ktp-resume`), `Ctrl/Cmd + V` clipboard text/image drop, **burn-after-read encrypted clipboard (`5 分钟后自动销毁`)**, **reply-quoted encrypted text messages**, ephemeral dead-drops (`#d=XXXXXX`), cross-device **Handoff (`接力`)**, pinned/aliased devices, and clean flat inline SVG iconography.
-- **Screen Cast & Multi-Party Calls**: Clean **Screen Cast** (`Native`/`1080p`/`720p`/`Eco` live quality switching, `detail` contentHint, true 90° auto-orientation & manual rotate, zoom `+/−`, Safari/Relay zero-freeze PiP, fullscreen auto-hide controls, **share takeover consent modal** always on top), **self-healing 3+ party Video & Voice Call Mesh** (camera auto-orient & manual rotate, instant relay bootstrap, lazy WebRTC P2P stability, seamless reconnect handoff, **zero-bar resizable corner-drag floating call PiP** with bidirectional restore while audio-only stays minimized, PiP / Side-by-Side / Top-Bottom layouts, Fit/Cover & stream swap, optional audio/video denoise, remote mic/camera control), and **bundled real-time A/V + screen recording**.
+- **Transfer (`互传`)**: Auto LAN discovery + 6-digit Personal Space + in-app QR scanner (`BarcodeDetector` + local `jsQR`), global drag-and-drop overlay, **broadcast send to all online peers**, **transfer history & 1-click resend**, **batch & folder ZIP transfer**, chunk-level breakpoint resume (`ktp-resume`), `Ctrl/Cmd + V` clipboard text/image drop, **burn-after-read encrypted clipboard (`5 分钟后自动销毁`)**, **reply-quoted encrypted text messages**, ephemeral dead-drops (`#d=XXXXXX`), cross-device **Handoff (`接力`)**, and pinned/aliased devices.
+- **Screen Cast & Multi-Party Calls**: Clean **Screen Cast** (`Native` / `1080p` / `720p` / `Eco` live quality switching, `detail` contentHint, true 90° auto-orientation & manual rotate, zoom `+/−`, Safari/Relay zero-freeze PiP, fullscreen auto-hide controls, and **always-on-top share takeover consent**), **self-healing 3+ party Video & Voice Call Mesh** (camera auto-orient & manual rotate, instant relay bootstrap, lazy WebRTC P2P stability, seamless reconnect handoff, **zero-bar resizable corner-drag floating call PiP** with bidirectional restore while audio-only stays minimized, PiP / Side-by-Side / Top-Bottom layouts, Fit/Cover & stream swap, optional audio/video denoise, remote mic/camera control), **custom TURN server settings** for strict WAN NAT traversal, and **bundled real-time A/V + screen recording**.
 - **LAN Drive (`共享盘`)**: Zero-config virtual shared folder (`File System Access API` or directory fallback) — browse trees, preview inline, download on demand, and **permission-gated write / upload** (prompting the host or controlled by persistent settings toggles).
 - **Cloud Mount (`云盘`)**: WebDAV & S3-compatible (pure WebCrypto AWS SigV4) browser with 1-click forward to any online Kwikr peer.
 - **WebSSH + SFTP v3 (`SSH`)**: Pure WebCrypto SSH2 (`ecdh-sha2-nistp256`, `aes256-gcm@openssh.com` / CTR + HMAC) supporting password, `keyboard-interactive`, and **private key auth** (PKCS#8 Ed25519 / ECDSA P-256 / RSA & OpenSSH Ed25519), local bookmarks, live encrypted terminal broadcast, built-in **TCP banner probe**, clear/copy/reconnect controls, and SFTP v3 browser.
-- **Remote Assist (`远程协助`)**: Unified two-track assistance — **Live Web Assist** (exclusive owner of **smooth Catmull-Rom continuous laser pointer trails**, viewer-hidden floating **Document PiP Laser HUD**, optional **OS-level laser overlay** via companion `/laser` with capture exclusion, and encrypted voice toggle) and **VNC (RFB 3.3/3.7/3.8)** with single-file zero-dependency Python companion (`companion/kwikr-companion.py`) including built-in LAN `/tcp` WebSocket bridge.
-- **Polished Cross-Platform UX**: Complete `中文 / EN` parity with disciplined CJK-number spacing, accurate iOS vs iPadOS Safari detection, flat inline SVG lock & call icons, unified SVG `<select>` arrows across ChromeOS/iPadOS/macOS, strict device-ID peer deduplication (zero ghost/duplicate call tiles or jump-switching), busy guards & end-of-session sync, network-first HTML Service Worker (`kwikr-shell-v32`), full-bleed opaque Safari favicon icons, and responsive mobile/tablet layout.
+- **Remote Assist (`远程协助`)**: Unified two-track assistance — **Live Web Assist** (**smooth Catmull-Rom continuous laser pointer trails**, viewer-hidden floating **Document PiP Laser HUD**, optional **OS-level laser overlay** via companion `/laser` with capture exclusion, and encrypted voice toggle) and **VNC (RFB 3.3/3.7/3.8)** with single-file zero-dependency Python companion (`companion/kwikr-companion.py`) including a built-in LAN `/tcp` WebSocket bridge.
+- **Cross-Platform Craft**: Complete `中文 / EN` parity with disciplined CJK-number spacing, accurate iOS vs iPadOS Safari detection, flat inline SVG iconography, unified SVG `<select>` arrows across ChromeOS/iPadOS/macOS, strict `deviceId` peer deduplication (zero ghost/duplicate call tiles or jump-switching), network-first HTML Service Worker (`kwikr-shell-v32`), full-bleed opaque Safari favicons, and responsive mobile/tablet layouts.
 
-## Self-Hosted Edge Node (`edge/` · `kwikr-edge`)
+## Self-Hosted Edge Node (`edge/` · `kwikr-edge` `v1.0.0`)
 
-A zero-dependency single-binary **Go** daemon (`~7.3 MB` static `linux/arm64` compatible with OpenWrt `musl`) providing a private KTP/1 relay, 24×7 always-on E2EE LAN Drive & Inbox, SSRF-hardened `/tcp` & `/api/proxy` gateways, Wake-on-LAN, and an opt-in built-in pure-Go **STUN/TURN** UDP server (RFC 5389 / RFC 5766).
+A zero-dependency single-binary **Go** daemon statically linked for OpenWrt (`musl`), NAS boxes, and lightweight Linux hosts (`linux/arm64` **6.75 MB**, `linux/amd64` **7.17 MB**):
 
-- Documentation & OpenWrt `procd` / Nginx templates: [edge/README.md](./edge/README.md)
-- Prebuilt `linux-amd64` & `linux-arm64` static binaries are published automatically via GitHub Actions on each `v*` tag under **GitHub Releases** (never committed to git or deployed to Cloudflare Pages).
+- **Pure Single-File Operation by Default**: Generates an ephemeral P-256 ECDH identity strictly in memory and logs to stderr only — **zero profile, cache, key, or log files written to disk** unless you explicitly configure `-drive` / `-inbox` (uploads use a temporary `.kwikr-part-<txId>` file inside the target directory, atomically renamed on completion or removed on cancel/shutdown).
+- **Private KTP/1 Relay & 24×7 Headless Peer**: Unified LAN / Tailscale / IPv6 room grouping (immune to `transparent proxy` / Fake-IP splitting), always-on encrypted **LAN Drive**, **Drop-to-Home Inbox**, `/status`, and `/wol`.
+- **Hardened Gateways**: `/tcp` WebSocket ↔ TCP bridge (CIDR allowlist + DNS rebinding guard), `/api/proxy` SSRF-hardened CORS proxy, `/api/wol`, and `/api/health`.
+- **Opt-In Built-In Pure-Go STUN/TURN (RFC 5389 / RFC 5766)**: Disabled by default; supports static credentials, HMAC-SHA1 `sharedSecret`, `publicIp`, or **dynamic public IP DDNS auto-refresh (`turn.publicHost`)** with SSRF protection blocking relays to loopback/private/metadata ranges.
+- **Automated Releases**: Prebuilt `kwikr-edge-linux-amd64`, `kwikr-edge-linux-arm64`, and `SHA256SUMS.txt` are built and published by GitHub Actions ([`.github/workflows/release-edge.yml`](./.github/workflows/release-edge.yml)) on each `v*` tag — never committed to git or deployed to Cloudflare Pages.
+- **Docs & Templates**: [edge/README.md](./edge/README.md) (CLI flags, `config.example.json`, OpenWrt `procd` init script, Nginx TLS proxy config).
 
-## Run Locally (Zero Dependencies)
+## Repository Layout
+
+```text
+public/         Zero-build PWA frontend (index.html, KTP/1 protocol, SSH/VNC/Cloud/AV/QR, sw.js)
+functions/      Cloudflare Pages Functions (/ws, /tcp, /api/health, /api/proxy)
+src/worker.js   Optional Cloudflare Workers Durable Object entry
+server/         Zero-dependency local Node.js dev & relay server (kwikr-server.mjs)
+companion/      Zero-dependency Python desktop companion for VNC /tcp & OS laser overlay
+edge/           Zero-dependency Go edge daemon (KTP/1 relay, E2EE peer, STUN/TURN, tests & deploy/)
+```
+
+## Run, Test & Build Locally
 
 ```bash
+# Local web app + relay server (zero dependencies)
 node server/kwikr-server.mjs --port 8787
-python3 companion/kwikr-companion.py --port 5908  # optional desktop companion
+
+# Optional desktop companion (VNC LAN bridge + OS laser overlay)
+python3 companion/kwikr-companion.py --port 5908
+
+# Run kwikr-edge Go tests (race detector) & JS ↔ Go E2EE interop tests
+cd edge && go test -v -race ./...
+node ./test_js_interop.mjs
+
+# Cross-compile static linux/amd64 + linux/arm64 binaries into edge/dist/
+bash edge/deploy/build.sh
 ```
 
 ## License
