@@ -19,7 +19,7 @@ import (
 
 const (
 	edgeVersion = "1.0.0"
-	ktpAppVer   = "4.4.1"
+	ktpAppVer   = "1.0.0"
 )
 
 var allowedProxyMethods = map[string]bool{

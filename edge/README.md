@@ -1,8 +1,8 @@
 # kwikr-edge
 
-`kwikr-edge` 是一个**零第三方依赖的单文件 Go 边缘节点**，专为 OpenWrt 路由器（如 GL-MT5000 / `arm64`）、NAS 或轻量 Linux 主机设计，完整实现 Kwikr `KTP/1 v4.0`（App `v4.4.1`）信令中继与端到端加密虚拟节点。
+`kwikr-edge` 是一个**零第三方依赖的单文件 Go 边缘节点**（`v1.0.0`），专为 OpenWrt 路由器（如 GL-MT5000 / `arm64`）、NAS 或轻量 Linux 主机设计，完整实现 Kwikr `KTP/1`（App `v1.0.0`）信令中继与端到端加密虚拟节点。
 
-A zero-dependency single-binary Go daemon implementing the Kwikr `KTP/1 v4.0` (App `v4.4.1`) signaling relay, hardened gateway, and an always-on headless E2EE peer for OpenWrt routers, NAS boxes, and lightweight Linux hosts.
+A zero-dependency single-binary Go daemon (`v1.0.0`) implementing the Kwikr `KTP/1` (App `v1.0.0`) signaling relay, hardened gateway, and an always-on headless E2EE peer for OpenWrt routers, NAS boxes, and lightweight Linux hosts.
 
 ## 功能特性 / Features
 

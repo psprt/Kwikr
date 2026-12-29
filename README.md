@@ -1,6 +1,6 @@
 # Kwikr
 
-**Kwikr** is a focused, proxy-proof, end-to-end encrypted cross-platform transfer, multi-party call, remote assistance & workspace powered by **KTP/1 v4.0** (`v4.4.1`, `kwikr-shell-v32`) — organized into 5 clean tabs: **Transfer · LAN Drive · Cloud · SSH · Assist**.
+**Kwikr** is a focused, proxy-proof, end-to-end encrypted cross-platform transfer, multi-party call, remote assistance & workspace (`v1.0.0`, powered by **KTP/1**, `kwikr-shell-v32`) — organized into 5 clean tabs: **Transfer · LAN Drive · Cloud · SSH · Assist**.
 
 - **Live App**: [https://kwikr.pages.dev/](https://kwikr.pages.dev/)
 - **Source Repo**: [https://github.com/psprt/Kwikr](https://github.com/psprt/Kwikr)
