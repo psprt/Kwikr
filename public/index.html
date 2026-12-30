@@ -3246,11 +3246,17 @@
             renderPeers();
           };
           card.querySelector('[data-act="file"]').onclick = () => {
+            const curPeer = state.peers.get(p.id) || p;
             state.fileTargetPeerId = p.id;
+            state.fileTargetPeerName = curPeer.name || '';
+            state.fileTargetDeviceId = curPeer.deviceId || '';
             $('file-picker').click();
           };
           card.querySelector('[data-act="folder"]').onclick = () => {
+            const curPeer = state.peers.get(p.id) || p;
             state.fileTargetPeerId = p.id;
+            state.fileTargetPeerName = curPeer.name || '';
+            state.fileTargetDeviceId = curPeer.deviceId || '';
             $('folder-picker').click();
           };
           card.querySelector('[data-act="voice"]').onclick = () => {
@@ -3558,13 +3564,44 @@
         toast(t('已切回自动局域网', 'Switched to Auto LAN'));
       };
 
-      /* File picker & Text send */
+      /* File picker & Text send (snapshot FileList BEFORE clearing .value for iOS Safari WebKit!) */
+      async function resolveTargetPeerAfterPicker(origPid, deviceId, peerName) {
+        const matchNow = () => {
+          const peers = client.getPeers();
+          if (origPid && peers.find((p) => p.id === origPid)) return origPid;
+          if (deviceId) {
+            const byDev = peers.find((p) => p.deviceId && p.deviceId === deviceId);
+            if (byDev) return byDev.id;
+          }
+          if (peerName) {
+            const byName = peers.find((p) => p.name === peerName);
+            if (byName) return byName.id;
+          }
+          return '';
+        };
+        let found = matchNow();
+        if (found) return found;
+        // iOS Safari may suspend WS while native Photos/Files sheet is open — wait up to 4s to reconnect
+        const deadline = Date.now() + 4000;
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 250));
+          found = matchNow();
+          if (found) return found;
+        }
+        return origPid || '';
+      }
+
       $('file-picker').onchange = async (e) => {
-        const files = e.target.files;
-        const pid = state.fileTargetPeerId;
+        const files = Array.from(e.target.files || []);
+        const origPid = state.fileTargetPeerId;
+        const devId = state.fileTargetDeviceId || '';
+        const peerName = state.fileTargetPeerName || '';
         e.target.value = '';
-        if (!files || !files.length || !pid) return;
+        if (!files.length || !origPid) return;
         try {
+          toast(`${t('正在加密准备发送', 'Preparing to send')} (${files.length})…`);
+          const pid = await resolveTargetPeerAfterPicker(origPid, devId, peerName);
+          if (!pid) throw new Error(t('目标设备已离线，请重新选择', 'Target device offline'));
           await client.sendFiles(pid, files);
         } catch (err) {
           toast(fmtErr(err));

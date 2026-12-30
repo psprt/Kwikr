@@ -2939,7 +2939,7 @@
   }
 
   $('btn-drop-create').onclick = () => {
-    const files = $('drop-file-input').files;
+    const files = Array.from($('drop-file-input').files || []);
     const text = $('drop-text-input').value;
     if ((!files || !files.length) && !text.trim()) {
       toast(t('请选择文件或输入要分享的文本', 'Choose a file or enter text to share'));
@@ -4139,8 +4139,9 @@
   }
   $('btn-broadcast-file').onclick = () => $('broadcast-picker').click();
   $('broadcast-picker').onchange = async (e) => {
-    const files = e.target.files; e.target.value = '';
-    if (files && files.length) await broadcastFilesToAll(files);
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length) await broadcastFilesToAll(files);
   };
 
   // Batch Download All Verified Received Files as ZIP

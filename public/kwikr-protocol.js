@@ -63,6 +63,29 @@
   const DC_LOW_WATER = 384 * 1024;
   const WS_HIGH_WATER = 1536 * 1024;
 
+  const IS_IOS_OR_SAFARI = typeof navigator !== 'undefined' && (
+    /iPad|iPhone|iPod/.test(navigator.userAgent || '') ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ||
+    (/Safari/i.test(navigator.userAgent || '') && !/Chrome|Chromium|Edg|OPR|CriOS|FxiOS/i.test(navigator.userAgent || ''))
+  );
+
+  function readBlobAsArrayBuffer(blob) {
+    if (blob && typeof blob.arrayBuffer === 'function') {
+      return blob.arrayBuffer().catch(() => new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(fr.result);
+        fr.onerror = () => reject(fr.error || new Error('FileReader failed'));
+        fr.readAsArrayBuffer(blob);
+      }));
+    }
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(fr.result);
+      fr.onerror = () => reject(fr.error || new Error('FileReader failed'));
+      fr.readAsArrayBuffer(blob);
+    });
+  }
+
   /* Background-immune timer via inline Blob Worker (avoids 1fps tab throttling) */
   let _bgWorker = null;
   let _bgTimerId = 1;
@@ -1642,9 +1665,10 @@
 
     _negotiateChunkSize(peer) {
       if (!peer) return SAFE_CHUNK_SIZE;
-      if (this.opts.transportMode === 'relay' || peer.route !== 'p2p') return FAST_CHUNK_SIZE;
+      if (IS_IOS_OR_SAFARI) return SAFE_CHUNK_SIZE;
+      if (this.opts.transportMode === 'relay') return FAST_CHUNK_SIZE;
       const sctpMax = peer.pc && peer.pc.sctp && peer.pc.sctp.maxMessageSize ? peer.pc.sctp.maxMessageSize : 0;
-      if (sctpMax >= 200 * 1024) return FAST_CHUNK_SIZE;
+      if (peer.route === 'p2p' && sctpMax >= 200 * 1024) return FAST_CHUNK_SIZE;
       return SAFE_CHUNK_SIZE;
     }
 
@@ -1690,13 +1714,16 @@
       const dcLimit = realtimeActive ? 512 * 1024 : DC_HIGH_WATER;
       const wsLimit = realtimeActive ? 256 * 1024 : WS_HIGH_WATER;
       if (this.opts.transportMode !== 'relay' && peer.dc && peer.dc.readyState === 'open') {
-        while (peer.dc.bufferedAmount > dcLimit && !tx.cancelled) {
-          await this._waitDcDrain(peer.dc, tx);
+        const sctpMax = (peer.pc && peer.pc.sctp && peer.pc.sctp.maxMessageSize) ? peer.pc.sctp.maxMessageSize - 64 : 64000;
+        if (frameU8.byteLength <= Math.max(16384, sctpMax)) {
+          while (peer.dc.bufferedAmount > dcLimit && !tx.cancelled) {
+            await this._waitDcDrain(peer.dc, tx);
+          }
+          try {
+            peer.dc.send(frameU8);
+            return 'p2p';
+          } catch (_) {}
         }
-        try {
-          peer.dc.send(frameU8);
-          return 'p2p';
-        } catch (_) {}
       }
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
         while (this.ws.bufferedAmount > wsLimit && !tx.cancelled) {
@@ -6140,7 +6167,7 @@
           const start = i * chunkSize;
           const end = Math.min(tx.size, start + chunkSize);
           return end > start
-            ? tx.file.slice(start, end).arrayBuffer().then((b) => new Uint8Array(b))
+            ? readBlobAsArrayBuffer(tx.file.slice(start, end)).then((b) => new Uint8Array(b))
             : Promise.resolve(new Uint8Array(0));
         };
         // Pipelined parallel AES-GCM batch encryption (TX_BATCH=6) + sequential SHA-256 & ordered send
