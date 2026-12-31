@@ -1,0 +1,1320 @@
+/**
+ * Kwikr Control Board
+ * Unified adapter auto-detecting Kwik Control API, sing-box, mihomo, and Clash External Controllers.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+(function () {
+  'use strict';
+
+  const app = window.kwikrApp;
+  if (!app) return;
+  const { $, t, toast, fmtBytes } = app;
+
+  const PROFILES_KEY = 'kwikr_board_profiles';
+  const LAST_KEY = 'kwikr_board_last';
+  const GROUP_TYPES = new Set(['selector', 'urltest', 'fallback', 'loadbalance', 'relay', 'url-test', 'load-balance']);
+
+  const CHEV_SVG = '<svg class="kb-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>';
+
+  const state = {
+    inited: false,
+    api: 'http://127.0.0.1:10811',
+    secret: '',
+    detectedCore: '',     // 'kwik' | 'sing-box' | 'mihomo' | 'clash'
+    detectedVersion: '',
+    demo: '',             // '' | 'kwik' | 'sing-box'
+    connected: false,
+    statusKind: '',
+    statusZh: '未连接',
+    statusEn: 'Disconnected',
+    subTab: 'overview',
+    connTab: 'active',
+    sortNodesByDelay: false,
+    chartPaused: false,
+    connsPaused: false,
+    logsPaused: false,
+    expandedGroups: new Set(),
+    es: null,
+    wsTraffic: null,
+    wsConns: null,
+    wsLogs: null,
+    wsMemory: null,
+    pollTimer: null,
+    demoTimer: null,
+    prevUp: 0,
+    prevDown: 0,
+    prevTs: 0,
+    memoryBytes: 0,
+    txSeries: new Array(60).fill(0),
+    rxSeries: new Array(60).fill(0),
+    health: null,
+    runtimeCfg: null,
+    groups: [],
+    proxiesMap: {},
+    conns: [],
+    closedConns: [],
+    prevConnMap: new Map(),
+    rules: [],
+    ruleProviders: [],
+    proxyProviders: [],
+    logs: [],
+    reqs: [],
+    sbEvents: [],
+    ktpData: null,
+    mode: 'rule',
+    gatewayOn: false,
+  };
+
+  function esc(s) {
+    return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function baseUrl() {
+    return (state.api || '').trim().replace(/\/+$/, '');
+  }
+
+  function wsUrl(path) {
+    const b = baseUrl();
+    const u = b.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://') + path;
+    if (!state.secret) return u;
+    return u + (u.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(state.secret);
+  }
+
+  function headersFor(core, hasBody) {
+    const h = {};
+    if (hasBody) h['Content-Type'] = 'application/json';
+    if (state.secret) {
+      if (core === 'kwik') h['X-Kwik-Secret'] = state.secret;
+      h['Authorization'] = 'Bearer ' + state.secret;
+    }
+    return h;
+  }
+
+  // Safe text-first parser: handles 204 No Content and empty bodies without throwing SyntaxError!
+  async function req(core, method, path, body, timeoutMs) {
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => ctrl.abort(), timeoutMs || 8000);
+    try {
+      const opts = {
+        method,
+        headers: headersFor(core, body !== undefined),
+        signal: ctrl.signal,
+      };
+      if (body !== undefined) {
+        opts.body = typeof body === 'string' ? body : JSON.stringify(body);
+      }
+      const res = await fetch(baseUrl() + path, opts);
+      const raw = await res.text();
+      let data = raw;
+      if (raw && raw.trim()) {
+        try { data = JSON.parse(raw); } catch (_) {}
+      } else {
+        data = null;
+      }
+      if (!res.ok) {
+        const msg = (data && typeof data === 'object' && (data.error || data.message)) || ('HTTP ' + res.status);
+        throw new Error(msg);
+      }
+      return data;
+    } finally {
+      clearTimeout(tid);
+    }
+  }
+
+  function setStatus(kind, zh, en) {
+    state.statusKind = kind || '';
+    state.statusZh = zh;
+    state.statusEn = en;
+    const dot = $('kb-conn-dot');
+    const lbl = $('kb-conn-label');
+    if (dot) dot.className = 'conn-dot ' + state.statusKind;
+    if (lbl) lbl.textContent = t(zh, en);
+  }
+
+  function coreDisplayName(kind) {
+    switch (kind) {
+      case 'kwik': return 'Kwik';
+      case 'sing-box': return 'sing-box';
+      case 'mihomo': return 'mihomo';
+      case 'clash': return 'Clash';
+      default: return '';
+    }
+  }
+
+  function formatCleanVersion(kind, rawVer) {
+    const label = coreDisplayName(kind);
+    const v = String(rawVer || '').trim();
+    if (!v) return label;
+    const low = v.toLowerCase();
+    if (low.startsWith(label.toLowerCase())) return v;
+    return `${label} ${v}`;
+  }
+
+  function showMixedHint(show) {
+    const el = $('kb-mixed-hint');
+    if (el) el.style.display = show ? 'block' : 'none';
+  }
+
+  function isMixedContentRisk(urlStr) {
+    if (location.protocol !== 'https:') return false;
+    try {
+      const u = new URL(urlStr);
+      if (u.protocol !== 'http:') return false;
+      const h = u.hostname;
+      return h !== 'localhost' && h !== '127.0.0.1' && h !== '::1';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function disconnect() {
+    if (state.es) { state.es.close(); state.es = null; }
+    for (const key of ['wsTraffic', 'wsConns', 'wsLogs', 'wsMemory']) {
+      if (state[key]) { try { state[key].close(); } catch (_) {} state[key] = null; }
+    }
+    if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+    if (state.demoTimer) { clearInterval(state.demoTimer); state.demoTimer = null; }
+    state.connected = false;
+    state.demo = '';
+    state.prevConnMap = new Map();
+    showMixedHint(false);
+  }
+
+  function switchSubTab(sub) {
+    state.subTab = sub;
+    document.querySelectorAll('.kb-subtab[data-kb-tab]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.kbTab === sub);
+    });
+    document.querySelectorAll('.kb-panel').forEach((p) => {
+      p.classList.toggle('active', p.id === 'kb-panel-' + sub);
+    });
+    if (sub === 'overview') drawSpark();
+  }
+
+  function updateCoreUI() {
+    const isKwik = state.detectedCore === 'kwik';
+    const hasCore = Boolean(state.detectedCore);
+    if ($('kb-kwik-controls')) $('kb-kwik-controls').style.display = isKwik ? 'flex' : 'none';
+    if ($('kb-clash-controls')) $('kb-clash-controls').style.display = (!isKwik && hasCore) ? 'flex' : 'none';
+    if ($('kb-extras-kwik')) $('kb-extras-kwik').style.display = isKwik ? 'flex' : 'none';
+    if ($('kb-extras-ext')) $('kb-extras-ext').style.display = (!isKwik && hasCore) ? 'flex' : 'none';
+    const badge = $('kb-core-badge');
+    if (badge) {
+      if (!hasCore) {
+        badge.style.display = 'none';
+        badge.textContent = '';
+      } else {
+        badge.style.display = 'inline-flex';
+        badge.className = 'kb-badge info';
+        badge.textContent = coreDisplayName(state.detectedCore);
+      }
+    }
+  }
+
+  /* ---------------- Accurate Silent Auto-Detection ---------------- */
+  async function detectCore() {
+    // 1. Probe Kwik /health
+    try {
+      const h = await req('kwik', 'GET', '/health', undefined, 2500);
+      if (h && typeof h === 'object' && ('inbounds' in h || 'outbounds' in h || 'sandbox_active' in h)) {
+        return { kind: 'kwik', version: h.version || '', health: h };
+      }
+    } catch (_) {}
+
+    // 2. Probe External Controller /version + /configs in parallel
+    const [verRes, cfgRes] = await Promise.allSettled([
+      req('clash', 'GET', '/version', undefined, 3000),
+      req('clash', 'GET', '/configs', undefined, 3000),
+    ]);
+    if (verRes.status === 'fulfilled' && verRes.value && typeof verRes.value === 'object' && 'version' in verRes.value) {
+      const v = verRes.value;
+      const cfg = (cfgRes.status === 'fulfilled' && cfgRes.value && typeof cfgRes.value === 'object') ? cfgRes.value : {};
+      const vs = String(v.version || '').toLowerCase();
+      let kind = 'clash';
+      if (vs.includes('sing-box')) {
+        kind = 'sing-box';
+      } else if (vs.includes('mihomo') || (v.meta === true && ('mixed-port' in cfg || 'socks-port' in cfg || 'bind-address' in cfg))) {
+        kind = 'mihomo';
+      } else if (v.meta === true) {
+        kind = 'sing-box';
+      }
+      return { kind, version: String(v.version || ''), cfg };
+    }
+    throw new Error(t('无法识别控制器 API（请检查地址、Secret 与 CORS）', 'Could not detect controller API (check URL, secret, and CORS)'));
+  }
+
+  /* ---------------- Connect ---------------- */
+  async function connect() {
+    disconnect();
+    state.api = ($('kb-api-inp')?.value || '').trim() || 'http://127.0.0.1:10811';
+    state.secret = ($('kb-secret-inp')?.value || '').trim();
+    try {
+      localStorage.setItem(LAST_KEY, JSON.stringify({ api: state.api, secret: state.secret }));
+    } catch (_) {}
+
+    if (isMixedContentRisk(state.api)) showMixedHint(true);
+    setStatus('', '连接中…', 'Connecting…');
+    try {
+      const det = await detectCore();
+      state.detectedCore = det.kind;
+      state.detectedVersion = det.version;
+      state.connected = true;
+      state.expandedGroups = new Set();
+      updateCoreUI();
+      if (det.kind === 'kwik') {
+        await connectKwik(det.health);
+      } else {
+        await connectExternalController(det.cfg);
+      }
+      const label = coreDisplayName(det.kind);
+      setStatus('ok', `已连接 · ${label}`, `Connected · ${label}`);
+      toast(`${t('已连接', 'Connected')}: ${formatCleanVersion(det.kind, det.version)}`);
+    } catch (err) {
+      state.connected = false;
+      state.detectedCore = '';
+      updateCoreUI();
+      setStatus('err', '连接失败', 'Failed');
+      if (isMixedContentRisk(state.api)) showMixedHint(true);
+      toast(`${t('连接失败', 'Connect failed')}: ${err?.message || err}`);
+    }
+  }
+
+  /* ---------------- Kwik Adapter ---------------- */
+  async function connectKwik(initialHealth) {
+    renderKwikHealth(initialHealth || await req('kwik', 'GET', '/health'));
+    await Promise.allSettled([
+      refreshKwikConns(),
+      refreshKwikReqs(),
+      refreshKwikMetrics(),
+      refreshKwikKtp(),
+      refreshKwikSandbox(),
+    ]);
+    const es = new EventSource(baseUrl() + '/events' + (state.secret ? '?secret=' + encodeURIComponent(state.secret) : ''));
+    es.addEventListener('metrics', (e) => {
+      try { renderKwikHealth(JSON.parse(e.data)); } catch (_) {}
+    });
+    es.addEventListener('request', (e) => {
+      try {
+        state.reqs.unshift(JSON.parse(e.data));
+        if (state.reqs.length > 150) state.reqs.pop();
+        if (!state.logsPaused) {
+          renderRulesAndLogs();
+        }
+      } catch (_) {}
+    });
+    es.addEventListener('gateway', (e) => {
+      try {
+        const g = JSON.parse(e.data);
+        state.gatewayOn = Boolean(g.enabled);
+        updateGatewayBtn();
+      } catch (_) {}
+    });
+    es.onerror = () => setStatus('err', 'SSE 重连中', 'SSE Reconnecting');
+    es.onopen = () => setStatus('ok', '已连接 · Kwik', 'Connected · Kwik');
+    state.es = es;
+    state.pollTimer = setInterval(() => {
+      if (state.connected && state.detectedCore === 'kwik' && !state.demo && !state.connsPaused) {
+        refreshKwikConns().catch(() => {});
+      }
+    }, 2500);
+  }
+
+  function renderKwikHealth(h) {
+    state.health = h;
+    const now = Date.now();
+    const up = Number(h.total_up_bytes) || 0;
+    const down = Number(h.total_down_bytes) || 0;
+    if (state.prevTs > 0 && now > state.prevTs) {
+      const dt = (now - state.prevTs) / 1000;
+      pushTraffic(Math.max(0, (up - state.prevUp) / dt), Math.max(0, (down - state.prevDown) / dt));
+    }
+    state.prevUp = up;
+    state.prevDown = down;
+    state.prevTs = now;
+    state.gatewayOn = Boolean(h.gateway_active);
+    updateGatewayBtn();
+    const ts = (h.tun_stats && h.tun_stats[0]) || { active_tcp: 0, active_udp: 0, dns_queries: 0, ipv6_packets: 0 };
+    updateStatsCards({
+      totalTx: up,
+      totalRx: down,
+      connsActive: h.active_connections || 0,
+      connsSub: `${h.total_connections || 0} ${t('累计', 'total')}`,
+      extraLabel: 'TUN / IPv6 / DNS',
+      extraVal: `${ts.active_tcp || 0} / ${ts.active_udp || 0}`,
+      extraSub: `DNS ${ts.dns_queries || 0} · v6 ${ts.ipv6_packets || 0}`,
+      ver: formatCleanVersion('kwik', h.version),
+      verSub: `up ${h.uptime_sec || 0}s · reloads ${h.reload_count || 0}`,
+    });
+    state.groups = (h.groups || []).map((g, idx) => {
+      if (state.expandedGroups.size === 0 && idx < 2) state.expandedGroups.add(g.tag);
+      return {
+        name: g.tag,
+        type: g.type,
+        now: g.selected,
+        members: (g.members || []).map((m) => ({ name: m, type: 'outbound', delay: null })),
+      };
+    });
+    renderGroups();
+  }
+
+  async function refreshKwikConns() {
+    const d = await req('kwik', 'GET', '/connections');
+    state.conns = (d?.connections || []).map((c) => ({
+      id: c.id,
+      net: c.network,
+      target: `${c.host}:${c.port}`,
+      rule: c.rule_summary || '—',
+      chain: c.outbound,
+      up: c.up_bytes || 0,
+      down: c.down_bytes || 0,
+      ageSec: Math.round((c.duration_ms || 0) / 1000),
+      startMs: Date.now() - (c.duration_ms || 0),
+    }));
+    renderConns();
+  }
+
+  async function refreshKwikReqs() {
+    const d = await req('kwik', 'GET', '/requests?limit=100');
+    state.reqs = d?.requests || [];
+    state.closedConns = state.reqs.filter((r) => r.status !== 'open').slice(0, 100).map((r) => ({
+      id: r.id,
+      net: r.network || 'tcp',
+      target: `${r.host}:${r.port}`,
+      rule: r.rule_summary || r.status || '—',
+      chain: r.outbound,
+      up: r.up_bytes || 0,
+      down: r.down_bytes || 0,
+      ageSec: Math.round((r.duration_ms || 0) / 1000),
+    }));
+    renderRulesAndLogs();
+  }
+
+  async function refreshKwikMetrics() {
+    const txt = await req('kwik', 'GET', '/metrics');
+    if ($('kb-metrics-box')) $('kb-metrics-box').textContent = typeof txt === 'string' ? txt : JSON.stringify(txt, null, 2);
+  }
+
+  async function refreshKwikKtp() {
+    state.ktpData = await req('kwik', 'GET', '/ktp/status');
+    renderKwikExtras();
+  }
+
+  async function refreshKwikSandbox() {
+    const d = await req('kwik', 'GET', '/sandbox/audit?limit=80');
+    state.sbEvents = d?.events || [];
+    renderKwikExtras();
+  }
+
+  /* ---------------- External Controller Adapter (sing-box / mihomo / Clash) ---------------- */
+  async function connectExternalController(initialCfg) {
+    state.runtimeCfg = initialCfg || {};
+    if (state.runtimeCfg.mode) {
+      state.mode = String(state.runtimeCfg.mode).toLowerCase();
+      updateModeButtons();
+    }
+    renderExternalConfigInspector();
+
+    const [proxiesRes, rulesRes, rpRes, ppRes] = await Promise.allSettled([
+      req(state.detectedCore, 'GET', '/proxies'),
+      req(state.detectedCore, 'GET', '/rules'),
+      req(state.detectedCore, 'GET', '/providers/rules'),
+      req(state.detectedCore, 'GET', '/providers/proxies'),
+    ]);
+    if (proxiesRes.status === 'fulfilled' && proxiesRes.value) {
+      parseExternalProxies(proxiesRes.value.proxies || {});
+    }
+    if (rulesRes.status === 'fulfilled' && rulesRes.value) {
+      state.rules = rulesRes.value.rules || [];
+    }
+    state.ruleProviders = (rpRes.status === 'fulfilled' && rpRes.value && rpRes.value.providers)
+      ? Object.entries(rpRes.value.providers).map(([name, info]) => ({ kind: 'rule', name, ...info }))
+      : [];
+    state.proxyProviders = (ppRes.status === 'fulfilled' && ppRes.value && ppRes.value.providers)
+      ? Object.entries(ppRes.value.providers).map(([name, info]) => ({ kind: 'proxy', name, ...info }))
+      : [];
+
+    updateStatsCards({
+      totalTx: 0,
+      totalRx: 0,
+      connsActive: 0,
+      connsSub: 'WS live',
+      extraLabel: t('模式 / 内存', 'Mode / Memory'),
+      extraVal: state.mode.toUpperCase(),
+      extraSub: `${state.rules.length} ${t('条规则', 'rules')}`,
+      ver: formatCleanVersion(state.detectedCore, state.detectedVersion),
+      verSub: coreDisplayName(state.detectedCore),
+    });
+    renderGroups();
+    renderRulesAndLogs();
+    renderProviders();
+
+    // Open WebSockets for traffic, connections, logs, memory
+    try {
+      const wt = new WebSocket(wsUrl('/traffic'));
+      wt.onmessage = (e) => {
+        try {
+          const d = JSON.parse(e.data);
+          pushTraffic(Number(d.up) || 0, Number(d.down) || 0);
+        } catch (_) {}
+      };
+      state.wsTraffic = wt;
+    } catch (_) {}
+
+    try {
+      const wc = new WebSocket(wsUrl('/connections'));
+      wc.onmessage = (e) => {
+        if (state.connsPaused) return;
+        try { parseExternalConns(JSON.parse(e.data)); } catch (_) {}
+      };
+      state.wsConns = wc;
+    } catch (_) {
+      refreshExternalConns().catch(() => {});
+    }
+
+    try {
+      const wl = new WebSocket(wsUrl('/logs?level=info'));
+      wl.onmessage = (e) => {
+        if (state.logsPaused) return;
+        try {
+          const d = JSON.parse(e.data);
+          state.logs.unshift({
+            time: new Date().toTimeString().slice(0, 8),
+            level: String(d.type || 'info').toLowerCase(),
+            payload: String(d.payload || ''),
+          });
+          if (state.logs.length > 250) state.logs.pop();
+          if (state.subTab === 'logs') renderLogs();
+        } catch (_) {}
+      };
+      state.wsLogs = wl;
+    } catch (_) {}
+
+    try {
+      const wm = new WebSocket(wsUrl('/memory'));
+      wm.onmessage = (e) => {
+        try {
+          const d = JSON.parse(e.data);
+          state.memoryBytes = Number(d.inuse) || 0;
+          const el = $('kb-st-extra-sub');
+          if (el && state.memoryBytes > 0) {
+            el.textContent = `${fmtBytes(state.memoryBytes)} · ${state.rules.length} ${t('规则', 'rules')}`;
+          }
+        } catch (_) {}
+      };
+      state.wsMemory = wm;
+    } catch (_) {}
+  }
+
+  function parseExternalProxies(map) {
+    state.proxiesMap = map || {};
+    const orderFromGlobal = Array.isArray(map?.GLOBAL?.all) ? map.GLOBAL.all : [];
+    const seen = new Set();
+    const orderedNames = [];
+    for (const n of orderFromGlobal) {
+      if (map[n] && !seen.has(n)) { seen.add(n); orderedNames.push(n); }
+    }
+    for (const n of Object.keys(map)) {
+      if (n !== 'GLOBAL' && !seen.has(n)) { seen.add(n); orderedNames.push(n); }
+    }
+    if (map.GLOBAL && !seen.has('GLOBAL')) orderedNames.push('GLOBAL');
+
+    const groups = [];
+    for (const name of orderedNames) {
+      const item = map[name];
+      if (!item || typeof item !== 'object') continue;
+      const typ = String(item.type || '').toLowerCase();
+      if (!GROUP_TYPES.has(typ) && !Array.isArray(item.all)) continue;
+      const members = (item.all || []).map((m) => {
+        const node = map[m] || {};
+        const hist = Array.isArray(node.history) ? node.history : [];
+        const last = hist.length ? hist[hist.length - 1] : null;
+        return {
+          name: m,
+          type: node.type || 'Node',
+          delay: last && typeof last.delay === 'number' ? last.delay : null,
+        };
+      });
+      groups.push({ name, type: item.type || 'Selector', now: item.now || '', members });
+    }
+    // Keep primary groups expanded on first load; collapse GLOBAL unless global mode
+    if (state.expandedGroups.size === 0) {
+      groups.forEach((g, idx) => {
+        if ((g.name !== 'GLOBAL' && idx < 4) || (g.name === 'GLOBAL' && state.mode === 'global')) {
+          state.expandedGroups.add(g.name);
+        }
+      });
+    }
+    state.groups = groups;
+  }
+
+  async function refreshExternalProxies() {
+    const p = await req(state.detectedCore, 'GET', '/proxies');
+    if (p && p.proxies) parseExternalProxies(p.proxies);
+    renderGroups();
+  }
+
+  function parseExternalConns(d) {
+    const up = Number(d.uploadTotal) || 0;
+    const down = Number(d.downloadTotal) || 0;
+    const list = Array.isArray(d.connections) ? d.connections : [];
+    const nextMap = new Map();
+    const formatted = list.map((c) => {
+      const md = c.metadata || {};
+      const host = md.host || md.destinationIP || '?';
+      const port = md.destinationPort || '';
+      const chain = Array.isArray(c.chains) ? c.chains.slice().reverse().join(' → ') : '';
+      const startMs = c.start ? Date.parse(c.start) : Date.now();
+      const item = {
+        id: c.id,
+        net: md.network || md.type || 'tcp',
+        target: port ? `${host}:${port}` : host,
+        process: md.process || md.processPath || '',
+        rule: [c.rule, c.rulePayload].filter(Boolean).join(': ') || '—',
+        chain,
+        up: c.upload || 0,
+        down: c.download || 0,
+        ageSec: Math.max(0, Math.round((Date.now() - startMs) / 1000)),
+        startMs,
+      };
+      nextMap.set(c.id, item);
+      return item;
+    });
+    // Track recently closed connections
+    for (const [id, prev] of state.prevConnMap.entries()) {
+      if (!nextMap.has(id)) {
+        state.closedConns.unshift(prev);
+        if (state.closedConns.length > 100) state.closedConns.pop();
+      }
+    }
+    state.prevConnMap = nextMap;
+    state.conns = formatted;
+    if ($('kb-st-total')) $('kb-st-total').textContent = `${t('累计', 'Total')} ${fmtBytes(up)} / ${fmtBytes(down)}`;
+    if ($('kb-st-conns')) $('kb-st-conns').textContent = String(formatted.length);
+    if ($('kb-st-conns-sub')) $('kb-st-conns-sub').textContent = `${state.closedConns.length} ${t('已关闭', 'closed')}`;
+    renderConns();
+  }
+
+  async function refreshExternalConns() {
+    const d = await req(state.detectedCore, 'GET', '/connections');
+    if (d && typeof d === 'object') parseExternalConns(d);
+  }
+
+  function renderExternalConfigInspector() {
+    const cfg = state.runtimeCfg || {};
+    if ($('kb-cfg-out')) $('kb-cfg-out').textContent = JSON.stringify(cfg, null, 2);
+    if ($('kb-chk-allowlan')) $('kb-chk-allowlan').checked = Boolean(cfg['allow-lan']);
+    if ($('kb-cfg-loglevel') && cfg['log-level']) $('kb-cfg-loglevel').value = String(cfg['log-level']).toLowerCase();
+  }
+
+  /* ---------------- Dual Demo Modes ---------------- */
+  function startDemo(kind) {
+    disconnect();
+    state.demo = kind;
+    state.detectedCore = kind;
+    state.detectedVersion = kind === 'kwik' ? '0.6.1-alpha.1' : '1.15.0 (demo)';
+    state.connected = true;
+    state.expandedGroups = new Set();
+    updateCoreUI();
+    state.txSeries = Array.from({ length: 60 }, (_, i) => 95000 + Math.sin(i / 4) * 45000 + Math.random() * 18000);
+    state.rxSeries = Array.from({ length: 60 }, (_, i) => 460000 + Math.cos(i / 3) * 165000 + Math.random() * 60000);
+
+    if (kind === 'kwik') {
+      setStatus('demo', '演示 · Kwik', 'Demo · Kwik');
+      state.gatewayOn = true;
+      updateGatewayBtn();
+      renderKwikHealth({
+        version: '0.6.1-alpha.1', uptime_sec: 5412, reload_count: 2,
+        active_connections: 3, total_connections: 942, total_up_bytes: 120401000, total_down_bytes: 980340200,
+        gateway_active: true,
+        tun_stats: [{ active_tcp: 2, active_udp: 1, dns_queries: 380, ipv6_packets: 96 }],
+        groups: [
+          { tag: 'auto-group', type: 'urltest', selected: 'edge-jp', members: ['edge-jp', 'edge-sg', 'direct'] },
+          { tag: 'remote-exit', type: 'selector', selected: 'home-ktp', members: ['home-ktp', 'direct'] },
+        ],
+      });
+      state.conns = [
+        { id: 'c-101', net: 'tcp', target: 'api.github.com:443', rule: 'preset:github', chain: 'edge-jp', up: 18420, down: 142910, ageSec: 12, startMs: Date.now() - 12000 },
+        { id: 'c-102', net: 'tcp', target: 'api.openai.com:443', rule: 'preset:openai', chain: 'edge-jp', up: 6420, down: 49201, ageSec: 4, startMs: Date.now() - 4000 },
+        { id: 'c-103', net: 'udp', target: '[2001:db8::42]:443', rule: 'final', chain: 'edge-sg', up: 9120, down: 28411, ageSec: 21, startMs: Date.now() - 21000 },
+      ];
+      state.closedConns = [{ id: 'c-99', net: 'tcp', target: 'nas.lan:80', rule: 'ip_cidr:192.168.0.0/16', chain: 'direct', up: 900, down: 42100, ageSec: 3 }];
+      state.reqs = [
+        { time: new Date().toISOString(), status: 'open', host: 'api.github.com', port: 443, outbound: 'edge-jp', rule_summary: 'preset:github' },
+        { time: new Date().toISOString(), status: 'closed', host: 'nas.lan', port: 80, outbound: 'direct', rule_summary: 'ip_cidr:192.168.0.0/16' },
+      ];
+      state.logs = state.reqs.map((r) => ({ time: (r.time || '').slice(11, 19), level: 'info', payload: `${r.host}:${r.port} -> ${r.outbound} (${r.rule_summary})` }));
+      state.sbEvents = [
+        { time: new Date().toISOString(), allowed: true, target: 'api.openai.com:443', reason: 'preset:openai' },
+        { time: new Date().toISOString(), allowed: false, target: '169.254.169.254:80', reason: 'blocked_private_or_metadata_ip' },
+      ];
+      state.ktpData = {
+        enabled: true, activeStreams: 2, directUpgraded: 11,
+        capabilities: { exitNode: true, exitUdp: true, directUdp: true, grants: true, funnel: true, ssh: true },
+      };
+      if ($('kb-metrics-box')) $('kb-metrics-box').textContent = 'kwik_connections_active 3\nkwik_bytes_tx_total 120401000\nkwik_bytes_rx_total 980340200\nkwik_tun_ipv6_packets_total 96';
+      renderKwikExtras();
+    } else {
+      setStatus('demo', '演示 · sing-box', 'Demo · sing-box');
+      state.mode = 'rule';
+      updateModeButtons();
+      state.runtimeCfg = { mode: 'rule', 'allow-lan': true, 'log-level': 'info' };
+      renderExternalConfigInspector();
+      state.groups = [
+        { name: 'Proxy', type: 'Selector', now: 'JP-01', members: [{ name: 'Auto-Fast', type: 'URLTest', delay: 42 }, { name: 'JP-01', type: 'AnyTLS', delay: 58 }, { name: 'SG-02', type: 'TUIC', delay: 81 }, { name: 'US-01', type: 'Shadowsocks', delay: 162 }, { name: 'DIRECT', type: 'Direct', delay: 4 }] },
+        { name: 'AI', type: 'Selector', now: 'US-01', members: [{ name: 'US-01', type: 'Shadowsocks', delay: 162 }, { name: 'JP-01', type: 'AnyTLS', delay: 58 }] },
+      ];
+      state.expandedGroups.add('Proxy');
+      state.expandedGroups.add('AI');
+      state.conns = [
+        { id: 'ec-1', net: 'tcp', target: 'github.com:443', rule: 'DomainSuffix: github.com', chain: 'Proxy → JP-01', up: 24100, down: 382100, ageSec: 18, startMs: Date.now() - 18000 },
+        { id: 'ec-2', net: 'udp', target: 'dns.google:443', rule: 'Final', chain: 'Proxy → SG-02', up: 4100, down: 9800, ageSec: 7, startMs: Date.now() - 7000 },
+      ];
+      state.closedConns = [{ id: 'ec-0', net: 'tcp', target: 'example.com:80', rule: 'DomainSuffix', chain: 'DIRECT', up: 512, down: 4096, ageSec: 2 }];
+      state.rules = [
+        { type: 'DomainSuffix', payload: 'openai.com', proxy: 'AI' },
+        { type: 'DomainSuffix', payload: 'github.com', proxy: 'Proxy' },
+        { type: 'RuleSet', payload: 'geoip-cn', proxy: 'DIRECT' },
+      ];
+      state.logs = [
+        { time: new Date().toTimeString().slice(0, 8), level: 'info', payload: '[TCP] github.com:443 match DomainSuffix using Proxy[JP-01]' },
+        { time: new Date().toTimeString().slice(0, 8), level: 'warning', payload: '[UDP] probe retry timeout on node-bak' },
+      ];
+      updateStatsCards({
+        totalTx: 88210000, totalRx: 642300000,
+        connsActive: 2, connsSub: '1 closed',
+        extraLabel: t('模式 / 内存', 'Mode / Memory'), extraVal: 'RULE', extraSub: '42.3 MiB · 3 rules',
+        ver: formatCleanVersion('sing-box', '1.15.0 (demo)'), verSub: 'sing-box',
+      });
+    }
+    renderGroups();
+    renderConns();
+    renderRulesAndLogs();
+    renderLogs();
+    renderProviders();
+    drawSpark();
+    state.demoTimer = setInterval(() => {
+      if (state.chartPaused) return;
+      pushTraffic(
+        Math.max(8000, 95000 + (Math.random() - 0.5) * 75000),
+        Math.max(15000, 440000 + (Math.random() - 0.5) * 220000)
+      );
+    }, 1000);
+    toast(t('已开启演示模式', 'Demo preview active'));
+  }
+
+  /* ---------------- Rendering ---------------- */
+  function pushTraffic(tx, rx) {
+    if (state.chartPaused) return;
+    state.txSeries.push(tx); state.txSeries.shift();
+    state.rxSeries.push(rx); state.rxSeries.shift();
+    if ($('kb-st-rate')) $('kb-st-rate').textContent = `${fmtBytes(tx)}/s · ${fmtBytes(rx)}/s`;
+    drawSpark();
+  }
+
+  function updateStatsCards(s) {
+    const map = {
+      'kb-st-total': `${t('累计', 'Total')} ${fmtBytes(s.totalTx)} / ${fmtBytes(s.totalRx)}`,
+      'kb-st-conns': String(s.connsActive),
+      'kb-st-conns-sub': s.connsSub,
+      'kb-st-extra-label': s.extraLabel,
+      'kb-st-extra': s.extraVal,
+      'kb-st-extra-sub': s.extraSub,
+      'kb-st-ver': s.ver,
+      'kb-st-ver-sub': s.verSub,
+    };
+    for (const [id, val] of Object.entries(map)) {
+      if ($(id)) $(id).textContent = val;
+    }
+  }
+
+  function updateGatewayBtn() {
+    if (!$('kb-btn-gateway')) return;
+    $('kb-btn-gateway').textContent = state.gatewayOn ? t('网关模式: 开', 'Gateway: ON') : t('网关模式: 关', 'Gateway: OFF');
+  }
+
+  function updateModeButtons() {
+    document.querySelectorAll('.kb-mode-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.kbMode === state.mode);
+    });
+    if ($('kb-st-extra') && state.detectedCore !== 'kwik') {
+      $('kb-st-extra').textContent = state.mode.toUpperCase();
+    }
+  }
+
+  function drawSpark() {
+    const c = $('kb-spark');
+    if (!c) return;
+    const ctx = c.getContext('2d');
+    const w = c.width, h = c.height;
+    ctx.clearRect(0, 0, w, h);
+    const maxVal = Math.max(1024, ...state.txSeries, ...state.rxSeries) * 1.15;
+    const cs = getComputedStyle(document.documentElement);
+    const lineCol = cs.getPropertyValue('--line').trim() || 'rgba(128,128,128,0.2)';
+    const mutedCol = cs.getPropertyValue('--muted').trim() || '#666';
+    const txCol = cs.getPropertyValue('--ok').trim() || '#059669';
+    const rxCol = cs.getPropertyValue('--accent').trim() || '#0284C7';
+    ctx.strokeStyle = lineCol; ctx.lineWidth = 1;
+    for (let i = 1; i < 4; i++) {
+      const y = (h / 4) * i;
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    }
+    const drawSeries = (arr, col, fillAlpha) => {
+      ctx.beginPath();
+      arr.forEach((v, i) => {
+        const x = (i / (arr.length - 1)) * w;
+        const y = h - 8 - (v / maxVal) * (h - 24);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = col; ctx.lineWidth = 2.1; ctx.stroke();
+      ctx.lineTo(w, h); ctx.lineTo(0, h); ctx.closePath();
+      ctx.save(); ctx.globalAlpha = fillAlpha; ctx.fillStyle = col; ctx.fill(); ctx.restore();
+    };
+    drawSeries(state.rxSeries, rxCol, 0.14);
+    drawSeries(state.txSeries, txCol, 0.10);
+    ctx.fillStyle = mutedCol;
+    ctx.font = '11px ui-monospace, monospace';
+    ctx.fillText(fmtBytes(maxVal) + '/s', 8, 15);
+  }
+
+  function renderGroups() {
+    const el = $('kb-groups');
+    if (!el) return;
+    const q = ($('kb-node-filter')?.value || '').trim().toLowerCase();
+    const isExt = Boolean(state.detectedCore && state.detectedCore !== 'kwik');
+    const filtered = state.groups.map((g) => {
+      const groupHit = !q || g.name.toLowerCase().includes(q);
+      let members = g.members.filter((m) => groupHit || m.name.toLowerCase().includes(q));
+      if (state.sortNodesByDelay) {
+        members = members.slice().sort((a, b) => {
+          const da = a.delay && a.delay > 0 ? a.delay : 999999;
+          const db = b.delay && b.delay > 0 ? b.delay : 999999;
+          return da - db;
+        });
+      }
+      return { ...g, members };
+    }).filter((g) => !q || g.name.toLowerCase().includes(q) || g.members.length > 0);
+
+    if (!filtered.length) {
+      el.innerHTML = `<div class="kb-card kb-muted">${t('暂无策略组或无匹配节点', 'No policy groups or matching nodes')}</div>`;
+      return;
+    }
+
+    el.innerHTML = filtered.map((g) => {
+      const expanded = state.expandedGroups.has(g.name) || Boolean(q);
+      return `<div class="kb-group ${expanded ? 'expanded' : ''}" data-kb-gcard="${esc(g.name)}">
+        <div class="kb-group-hdr" role="button" tabindex="0" data-kb-toggle="${esc(g.name)}">
+          <div class="kb-group-left">
+            ${CHEV_SVG}
+            <strong style="font-size:13.5px;">${esc(g.name)}</strong>
+            <span class="kb-badge info">${esc(g.type)}</span>
+            <span class="kb-badge muted">${g.members.length}</span>
+            <span class="kb-badge ok kb-mono" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;">${esc(g.now || '—')}</span>
+          </div>
+          <div class="kb-group-right">
+            ${isExt ? `<button type="button" class="pill-btn" data-kb-test-grp="${esc(g.name)}" style="height:26px;font-size:11px;">${t('测速', 'Test')}</button>` : ''}
+          </div>
+        </div>
+        <div class="kb-group-body">
+          <div class="kb-node-grid">
+            ${g.members.map((m) => {
+              const dCls = m.delay === 0 ? 'err' : m.delay && m.delay < 150 ? 'ok' : m.delay && m.delay < 400 ? 'warn' : m.delay ? 'err' : '';
+              const dTxt = m.delay === null ? '' : m.delay === 0 ? 'timeout' : `${m.delay}ms`;
+              const isAct = m.name === g.now;
+              return `<div class="kb-node ${isAct ? 'active' : ''}" role="button" tabindex="0" data-kb-grp="${esc(g.name)}" data-kb-mem="${esc(m.name)}">
+                <div class="kb-node-name" title="${esc(m.name)}">${esc(m.name)}</div>
+                <div class="kb-node-meta">
+                  <span>${esc(m.type || 'Node')}</span>
+                  ${isExt
+                    ? `<button type="button" class="kb-node-ping ${dCls}" data-kb-ping="${esc(m.name)}" data-kb-ping-grp="${esc(g.name)}" title="Ping">${dTxt || 'ping'}</button>`
+                    : `<span class="kb-delay ${dCls}">${dTxt}</span>`}
+                </div>
+              </div>`;
+            }).join('')}
+          </div>
+        </div>
+      </div>`;
+    }).join('');
+
+    el.querySelectorAll('[data-kb-toggle]').forEach((hdr) => {
+      hdr.onclick = (e) => {
+        if (e.target.closest('[data-kb-test-grp]')) return;
+        const name = hdr.dataset.kbToggle;
+        if (state.expandedGroups.has(name)) state.expandedGroups.delete(name);
+        else state.expandedGroups.add(name);
+        hdr.closest('.kb-group')?.classList.toggle('expanded');
+      };
+    });
+    el.querySelectorAll('[data-kb-test-grp]').forEach((btn) => {
+      btn.onclick = (e) => { e.stopPropagation(); testGroupDelay(btn.dataset.kbTestGrp); };
+    });
+    el.querySelectorAll('[data-kb-ping]').forEach((btn) => {
+      btn.onclick = (e) => { e.stopPropagation(); testSingleNode(btn.dataset.kbPingGrp, btn.dataset.kbPing); };
+    });
+    el.querySelectorAll('[data-kb-grp]').forEach((card) => {
+      card.onclick = () => selectMember(card.dataset.kbGrp, card.dataset.kbMem);
+    });
+  }
+
+  async function selectMember(group, member) {
+    if (state.demo) {
+      const g = state.groups.find((x) => x.name === group);
+      if (g) g.now = member;
+      renderGroups();
+      toast(`${group} → ${member}`);
+      return;
+    }
+    try {
+      if (state.detectedCore === 'kwik') {
+        await req('kwik', 'POST', '/select', { group, outbound: member });
+      } else {
+        await req(state.detectedCore, 'PUT', '/proxies/' + encodeURIComponent(group), { name: member });
+        refreshExternalProxies().catch(() => {});
+      }
+      const g = state.groups.find((x) => x.name === group);
+      if (g) g.now = member;
+      renderGroups();
+      toast(`${group} → ${member}`);
+    } catch (err) {
+      toast(`${t('切换失败', 'Switch failed')}: ${err?.message || err}`);
+    }
+  }
+
+  function delayTestUrl() {
+    return ($('kb-test-url')?.value || '').trim() || 'https://www.gstatic.com/generate_204';
+  }
+
+  async function testSingleNode(groupName, nodeName) {
+    const g = state.groups.find((x) => x.name === groupName);
+    const m = g?.members.find((x) => x.name === nodeName);
+    if (!m) return;
+    if (state.demo) {
+      m.delay = 25 + Math.floor(Math.random() * 190);
+      renderGroups();
+      return;
+    }
+    try {
+      const d = await req(state.detectedCore, 'GET', `/proxies/${encodeURIComponent(nodeName)}/delay?timeout=5000&url=${encodeURIComponent(delayTestUrl())}`, undefined, 6500);
+      m.delay = (d && typeof d.delay === 'number') ? d.delay : 0;
+    } catch (_) {
+      m.delay = 0;
+    }
+    renderGroups();
+  }
+
+  async function testGroupDelay(groupName) {
+    const g = state.groups.find((x) => x.name === groupName);
+    if (!g) return;
+    if (state.demo) {
+      g.members.forEach((m) => { m.delay = 25 + Math.floor(Math.random() * 240); });
+      renderGroups();
+      toast(`${t('测速完成', 'Delay test done')}: ${groupName}`);
+      return;
+    }
+    toast(`${t('测速中', 'Testing')}: ${groupName}…`);
+    const url = delayTestUrl();
+    // Try batch /group/{name}/delay first (faster on mihomo/sing-box); fall back to per-node probes.
+    let batchOK = false;
+    try {
+      const res = await req(state.detectedCore, 'GET', `/group/${encodeURIComponent(groupName)}/delay?timeout=5000&url=${encodeURIComponent(url)}`, undefined, 8000);
+      if (res && typeof res === 'object' && Object.keys(res).length > 0) {
+        g.members.forEach((m) => {
+          if (typeof res[m.name] === 'number') m.delay = res[m.name];
+        });
+        batchOK = true;
+      }
+    } catch (_) {}
+    if (!batchOK) {
+      await Promise.allSettled(g.members.map(async (m) => {
+        try {
+          const d = await req(state.detectedCore, 'GET', `/proxies/${encodeURIComponent(m.name)}/delay?timeout=5000&url=${encodeURIComponent(url)}`, undefined, 6500);
+          m.delay = (d && typeof d.delay === 'number') ? d.delay : 0;
+        } catch (_) {
+          m.delay = 0;
+        }
+      }));
+    }
+    renderGroups();
+  }
+
+  function renderConns() {
+    const body = $('kb-conn-body');
+    if (!body) return;
+    const isClosed = state.connTab === 'closed';
+    const src = isClosed ? state.closedConns : state.conns;
+    const q = ($('kb-conn-filter')?.value || '').trim().toLowerCase();
+    const sortBy = $('kb-conn-sort')?.value || 'time';
+    let list = src.filter((c) => !q || `${c.target} ${c.chain} ${c.rule} ${c.process || ''}`.toLowerCase().includes(q));
+    list = list.slice().sort((a, b) => {
+      if (sortBy === 'down') return (b.down || 0) - (a.down || 0);
+      if (sortBy === 'up') return (b.up || 0) - (a.up || 0);
+      if (sortBy === 'host') return a.target.localeCompare(b.target);
+      return (b.startMs || 0) - (a.startMs || 0);
+    });
+    body.innerHTML = list.length ? list.map((c) => `
+      <tr>
+        <td><span class="kb-badge info">${esc(c.net)}</span></td>
+        <td class="kb-mono">${esc(c.target)}${c.process ? `<div class="kb-muted">${esc(c.process)}</div>` : ''}</td>
+        <td class="kb-mono kb-muted">${esc(c.rule || '—')}</td>
+        <td class="kb-mono">${esc(c.chain)}</td>
+        <td class="kb-mono">${fmtBytes(c.up)} / ${fmtBytes(c.down)}</td>
+        <td class="kb-mono">${c.ageSec || 0}s</td>
+        <td>${isClosed ? '' : `<button type="button" class="pill-btn" data-kb-kill="${esc(c.id)}" style="height:24px;font-size:11px;color:var(--danger);">Kill</button>`}</td>
+      </tr>
+    `).join('') : `<tr><td colspan="7" class="kb-muted">${isClosed ? t('暂无已关闭连接', 'No closed connections') : t('暂无活跃连接', 'No active connections')}</td></tr>`;
+
+    body.querySelectorAll('[data-kb-kill]').forEach((b) => {
+      b.onclick = async () => {
+        const id = b.dataset.kbKill;
+        if (state.demo) {
+          const hit = state.conns.find((x) => x.id === id);
+          if (hit) state.closedConns.unshift(hit);
+          state.conns = state.conns.filter((x) => x.id !== id);
+          renderConns();
+          return;
+        }
+        try {
+          await req(state.detectedCore, 'DELETE', '/connections/' + encodeURIComponent(id));
+          if (state.detectedCore === 'kwik') refreshKwikConns();
+          else refreshExternalConns();
+        } catch (err) { toast(err?.message || String(err)); }
+      };
+    });
+  }
+
+  function renderRulesAndLogs() {
+    const rBody = $('kb-rules-body');
+    const rCount = $('kb-rules-count');
+    const q = ($('kb-rules-filter')?.value || '').trim().toLowerCase();
+    if (rBody) {
+      if (state.detectedCore === 'kwik') {
+        const list = state.reqs.filter((r) => !q || `${r.host} ${r.outbound} ${r.rule_summary}`.toLowerCase().includes(q));
+        if (rCount) rCount.textContent = String(list.length);
+        rBody.innerHTML = list.length ? list.slice(0, 120).map((r) => `
+          <tr>
+            <td class="kb-mono">${esc((r.time || '').slice(11, 19))}</td>
+            <td class="kb-mono">${esc(r.host)}:${esc(r.port)}</td>
+            <td class="kb-mono">${esc(r.outbound)}</td>
+            <td class="kb-mono kb-muted">${esc(r.rule_summary || r.status || '—')}</td>
+          </tr>
+        `).join('') : `<tr><td colspan="4" class="kb-muted">${t('暂无请求日志', 'No request logs')}</td></tr>`;
+      } else {
+        const list = state.rules.filter((r) => !q || `${r.type} ${r.payload} ${r.proxy}`.toLowerCase().includes(q));
+        if (rCount) rCount.textContent = String(list.length);
+        rBody.innerHTML = list.length ? list.slice(0, 200).map((r) => `
+          <tr>
+            <td><span class="kb-badge info">${esc(r.type)}</span></td>
+            <td class="kb-mono">${esc(r.payload)}</td>
+            <td class="kb-mono">${esc(r.proxy)}</td>
+            <td class="kb-mono kb-muted">${r.size !== undefined ? r.size : '—'}</td>
+          </tr>
+        `).join('') : `<tr><td colspan="4" class="kb-muted">${t('暂无规则', 'No rules loaded')}</td></tr>`;
+      }
+    }
+    renderLogs();
+  }
+
+  function renderProviders() {
+    const card = $('kb-providers-card');
+    const listEl = $('kb-providers-list');
+    if (!card || !listEl) return;
+    const all = [...state.ruleProviders, ...state.proxyProviders];
+    if (!all.length) {
+      card.style.display = 'none';
+      return;
+    }
+    card.style.display = 'block';
+    listEl.innerHTML = all.map((p) => `
+      <div class="kb-prof-row">
+        <div>
+          <strong>${esc(p.name)}</strong> <span class="kb-badge muted">${p.kind === 'rule' ? 'RULE' : 'PROXY'}</span>
+          <div class="kb-muted kb-mono">${p.ruleCount ? p.ruleCount + ' rules' : (p.proxies ? p.proxies.length + ' nodes' : '')} ${p.updatedAt ? '· ' + esc(String(p.updatedAt).slice(0, 10)) : ''}</div>
+        </div>
+        <button type="button" class="pill-btn" data-kb-upd-prov="${esc(p.name)}" data-kb-upd-kind="${p.kind}" style="height:26px;font-size:11px;">${t('更新', 'Update')}</button>
+      </div>
+    `).join('');
+    listEl.querySelectorAll('[data-kb-upd-prov]').forEach((b) => {
+      b.onclick = async () => {
+        const path = b.dataset.kbUpdKind === 'rule' ? '/providers/rules/' : '/providers/proxies/';
+        try {
+          await req(state.detectedCore, 'PUT', path + encodeURIComponent(b.dataset.kbUpdProv));
+          toast(`${t('已更新', 'Updated')}: ${b.dataset.kbUpdProv}`);
+        } catch (err) { toast(err?.message || String(err)); }
+      };
+    });
+  }
+
+  function renderLogs() {
+    const box = $('kb-logs-list');
+    if (!box) return;
+    const lvl = $('kb-log-level')?.value || 'all';
+    const q = ($('kb-log-filter')?.value || '').trim().toLowerCase();
+    const list = state.logs.filter((l) => (lvl === 'all' || l.level === lvl) && (!q || l.payload.toLowerCase().includes(q)));
+    box.innerHTML = list.length ? list.slice(0, 150).map((l) => {
+      const cls = l.level === 'error' ? 'err' : l.level === 'warning' || l.level === 'warn' ? 'warn' : l.level === 'debug' ? 'muted' : 'info';
+      return `<div class="kb-log-row"><span class="kb-muted">${esc(l.time)}</span><span class="kb-badge ${cls}">${esc(l.level.toUpperCase())}</span><span style="word-break:break-word;">${esc(l.payload)}</span></div>`;
+    }).join('') : `<div class="kb-muted" style="padding:10px;">${t('暂无日志', 'No logs yet')}</div>`;
+  }
+
+  function renderKwikExtras() {
+    if ($('kb-sb-body')) {
+      $('kb-sb-body').innerHTML = state.sbEvents.length ? state.sbEvents.slice(0, 40).map((e) => `
+        <tr>
+          <td class="kb-mono">${esc((e.time || '').slice(11, 19))}</td>
+          <td><span class="kb-badge ${e.allowed ? 'ok' : 'err'}">${e.allowed ? 'ALLOW' : 'DENY'}</span></td>
+          <td class="kb-mono">${esc(e.target)}</td>
+          <td class="kb-mono kb-muted">${esc(e.reason || '—')}</td>
+        </tr>
+      `).join('') : `<tr><td colspan="4" class="kb-muted">${t('暂无审计事件', 'No audit events')}</td></tr>`;
+    }
+    if ($('kb-ktp-caps') && state.ktpData) {
+      const caps = state.ktpData.capabilities || {};
+      $('kb-ktp-caps').innerHTML = Object.entries(caps).map(([k, v]) =>
+        `<span class="kb-badge ${v ? 'ok' : 'warn'}">${esc(k)}:${v ? 'ON' : 'OFF'}</span>`
+      ).join('') + (state.ktpData.directUpgraded ? `<span class="kb-badge info">direct:${state.ktpData.directUpgraded}</span>` : '');
+    }
+  }
+
+  /* ---------------- Profiles ---------------- */
+  function loadProfiles() {
+    try { return JSON.parse(localStorage.getItem(PROFILES_KEY) || '[]'); } catch (_) { return []; }
+  }
+  function saveProfiles(arr) {
+    try { localStorage.setItem(PROFILES_KEY, JSON.stringify(arr)); } catch (_) {}
+  }
+  function renderProfiles() {
+    const el = $('kb-profiles-list');
+    if (!el) return;
+    const arr = loadProfiles();
+    el.innerHTML = arr.length ? arr.map((p, i) => `
+      <div class="kb-prof-row">
+        <div><strong>${esc(p.name)}</strong><div class="kb-mono kb-muted">${esc(p.api)}</div></div>
+        <div class="row-wrap" style="gap:6px;">
+          <button type="button" class="pill-btn" data-kb-use="${i}" style="height:26px;font-size:11px;">${t('使用', 'Use')}</button>
+          <button type="button" class="pill-btn" data-kb-del="${i}" style="height:26px;font-size:11px;color:var(--danger);">×</button>
+        </div>
+      </div>
+    `).join('') : '';
+    el.querySelectorAll('[data-kb-use]').forEach((b) => {
+      b.onclick = () => {
+        const p = loadProfiles()[Number(b.dataset.kbUse)];
+        if (!p) return;
+        $('kb-api-inp').value = p.api;
+        $('kb-secret-inp').value = p.secret || '';
+        connect();
+      };
+    });
+    el.querySelectorAll('[data-kb-del]').forEach((b) => {
+      b.onclick = () => {
+        const list = loadProfiles();
+        list.splice(Number(b.dataset.kbDel), 1);
+        saveProfiles(list);
+        renderProfiles();
+      };
+    });
+  }
+
+  function applyReactiveChrome() {
+    setStatus(state.statusKind, state.statusZh, state.statusEn);
+    updateGatewayBtn();
+    if ($('kb-btn-sort-nodes')) $('kb-btn-sort-nodes').textContent = state.sortNodesByDelay ? t('排序: 延迟', 'Sort: Delay') : t('排序: 默认', 'Sort: Default');
+    if ($('kb-btn-pause-chart')) $('kb-btn-pause-chart').textContent = state.chartPaused ? t('继续', 'Resume') : t('暂停', 'Pause');
+    if ($('kb-btn-pause-conns')) $('kb-btn-pause-conns').textContent = state.connsPaused ? t('继续', 'Resume') : t('暂停', 'Pause');
+    if ($('kb-btn-pause-logs')) $('kb-btn-pause-logs').textContent = state.logsPaused ? t('继续', 'Resume') : t('暂停', 'Pause');
+    if ($('kb-node-filter')) $('kb-node-filter').placeholder = t('搜索策略组 / 节点…', 'Search groups / nodes…');
+    if ($('kb-conn-filter')) $('kb-conn-filter').placeholder = t('筛选目标 / 规则 / 链路…', 'Filter host / rule / chain…');
+    if ($('kb-log-filter')) $('kb-log-filter').placeholder = t('搜索日志…', 'Search logs…');
+    if ($('kb-rules-filter')) $('kb-rules-filter').placeholder = t('筛选规则…', 'Filter rules…');
+    renderGroups();
+    renderConns();
+    renderRulesAndLogs();
+    renderProviders();
+    renderProfiles();
+    renderKwikExtras();
+    drawSpark();
+  }
+
+  /* ---------------- Init ---------------- */
+  function init() {
+    if (state.inited) return;
+    state.inited = true;
+
+    try {
+      const last = JSON.parse(localStorage.getItem(LAST_KEY) || '{}');
+      if (last.api) state.api = last.api;
+      if (last.secret) state.secret = last.secret;
+    } catch (_) {}
+
+    if ($('kb-api-inp')) $('kb-api-inp').value = state.api;
+    if ($('kb-secret-inp')) $('kb-secret-inp').value = state.secret;
+
+    if ($('kb-btn-connect')) $('kb-btn-connect').onclick = connect;
+    if ($('kb-btn-demo-kwik')) $('kb-btn-demo-kwik').onclick = () => startDemo('kwik');
+    if ($('kb-btn-demo-ext')) $('kb-btn-demo-ext').onclick = () => startDemo('sing-box');
+    if ($('kb-node-filter')) $('kb-node-filter').oninput = renderGroups;
+    if ($('kb-conn-filter')) $('kb-conn-filter').oninput = renderConns;
+    if ($('kb-conn-sort')) $('kb-conn-sort').onchange = renderConns;
+    if ($('kb-rules-filter')) $('kb-rules-filter').oninput = renderRulesAndLogs;
+    if ($('kb-log-level')) $('kb-log-level').onchange = renderLogs;
+    if ($('kb-log-filter')) $('kb-log-filter').oninput = renderLogs;
+
+    if ($('kb-btn-sort-nodes')) $('kb-btn-sort-nodes').onclick = () => { state.sortNodesByDelay = !state.sortNodesByDelay; applyReactiveChrome(); };
+    if ($('kb-btn-expand-all')) $('kb-btn-expand-all').onclick = () => { state.groups.forEach((g) => state.expandedGroups.add(g.name)); renderGroups(); };
+    if ($('kb-btn-collapse-all')) $('kb-btn-collapse-all').onclick = () => { state.expandedGroups.clear(); renderGroups(); };
+    if ($('kb-btn-refresh-proxies')) $('kb-btn-refresh-proxies').onclick = () => {
+      if (state.demo) return renderGroups();
+      if (state.detectedCore === 'kwik') req('kwik', 'GET', '/health').then(renderKwikHealth).catch((e) => toast(e.message));
+      else if (state.detectedCore) refreshExternalProxies().catch((e) => toast(e.message));
+    };
+
+    if ($('kb-btn-pause-chart')) $('kb-btn-pause-chart').onclick = () => { state.chartPaused = !state.chartPaused; applyReactiveChrome(); };
+    if ($('kb-btn-pause-conns')) $('kb-btn-pause-conns').onclick = () => { state.connsPaused = !state.connsPaused; applyReactiveChrome(); };
+    if ($('kb-btn-pause-logs')) $('kb-btn-pause-logs').onclick = () => { state.logsPaused = !state.logsPaused; applyReactiveChrome(); };
+    if ($('kb-btn-clear-logs')) $('kb-btn-clear-logs').onclick = () => { state.logs = []; renderLogs(); };
+
+    if ($('kb-conn-tab-active')) $('kb-conn-tab-active').onclick = () => {
+      state.connTab = 'active';
+      $('kb-conn-tab-active').classList.add('active');
+      $('kb-conn-tab-closed').classList.remove('active');
+      renderConns();
+    };
+    if ($('kb-conn-tab-closed')) $('kb-conn-tab-closed').onclick = () => {
+      state.connTab = 'closed';
+      $('kb-conn-tab-closed').classList.add('active');
+      $('kb-conn-tab-active').classList.remove('active');
+      renderConns();
+    };
+
+    if ($('kb-btn-save-prof')) $('kb-btn-save-prof').onclick = () => {
+      const api = ($('kb-api-inp')?.value || '').trim();
+      if (!api) return;
+      const secret = ($('kb-secret-inp')?.value || '').trim();
+      const label = state.detectedCore ? coreDisplayName(state.detectedCore) : 'API';
+      const arr = loadProfiles();
+      arr.push({ name: `${label} · ${api.replace(/^https?:\/\//, '')}`, api, secret });
+      saveProfiles(arr);
+      renderProfiles();
+      toast(t('已保存后端节点', 'Backend saved'));
+    };
+
+    if ($('kb-btn-kill-all')) $('kb-btn-kill-all').onclick = async () => {
+      if (state.demo) { state.closedConns.unshift(...state.conns); state.conns = []; renderConns(); return; }
+      try {
+        if (state.detectedCore === 'kwik') { await req('kwik', 'POST', '/connections/kill', { id: 'all' }); refreshKwikConns(); }
+        else { await req(state.detectedCore, 'DELETE', '/connections'); refreshExternalConns(); }
+        toast(t('已断开全部连接', 'All connections killed'));
+      } catch (err) { toast(err?.message || String(err)); }
+    };
+
+    if ($('kb-btn-reload')) $('kb-btn-reload').onclick = async () => {
+      if (state.demo) { toast(t('演示模式：规则已重载', 'Demo: rules reloaded')); return; }
+      try {
+        const r = await req('kwik', 'POST', '/reload', {});
+        toast(`Reloaded #${r?.reload_count ?? 1}`);
+      } catch (err) { toast(err?.message || String(err)); }
+    };
+
+    if ($('kb-btn-gateway')) $('kb-btn-gateway').onclick = async () => {
+      const next = !state.gatewayOn;
+      if (state.demo) { state.gatewayOn = next; updateGatewayBtn(); return; }
+      try {
+        const r = await req('kwik', 'POST', '/gateway', { enabled: next });
+        state.gatewayOn = Boolean(r?.enabled);
+        updateGatewayBtn();
+      } catch (err) { toast(err?.message || String(err)); }
+    };
+
+    document.querySelectorAll('.kb-mode-btn').forEach((btn) => {
+      btn.onclick = async () => {
+        const mode = btn.dataset.kbMode;
+        if (state.demo) { state.mode = mode; updateModeButtons(); return; }
+        try {
+          await req(state.detectedCore, 'PATCH', '/configs', { mode });
+          state.mode = mode;
+          updateModeButtons();
+          toast(`${t('已切换模式', 'Mode set')}: ${mode}`);
+        } catch (err) { toast(err?.message || String(err)); }
+      };
+    });
+
+    if ($('kb-btn-flush-fakeip')) $('kb-btn-flush-fakeip').onclick = async () => {
+      if (state.demo) { toast(t('演示模式：FakeIP 缓存已清空', 'Demo: FakeIP cache flushed')); return; }
+      try {
+        await req(state.detectedCore, 'POST', '/cache/fakeip/flush');
+        toast(t('已清空 FakeIP 缓存', 'FakeIP cache flushed'));
+      } catch (err) { toast(err?.message || String(err)); }
+    };
+
+    if ($('kb-btn-reload-ext')) $('kb-btn-reload-ext').onclick = async () => {
+      if (state.demo) { toast(t('演示模式：配置已重载', 'Demo: config reloaded')); return; }
+      try {
+        await req(state.detectedCore, 'PUT', '/configs?force=true', {});
+        toast(t('已触发配置重载', 'Config reload requested'));
+      } catch (err) { toast(err?.message || String(err)); }
+    };
+
+    if ($('kb-btn-dns-query')) $('kb-btn-dns-query').onclick = async () => {
+      const name = ($('kb-dns-name')?.value || '').trim();
+      const type = $('kb-dns-type')?.value || 'A';
+      if (!name) return;
+      if (state.demo) { $('kb-dns-out').textContent = JSON.stringify({ Question: [{ Name: name, Qtype: type }], Answer: [{ data: '93.184.216.34' }] }, null, 2); return; }
+      try {
+        const d = await req(state.detectedCore, 'GET', `/dns/query?name=${encodeURIComponent(name)}&type=${encodeURIComponent(type)}`);
+        $('kb-dns-out').textContent = JSON.stringify(d, null, 2);
+      } catch (err) { $('kb-dns-out').textContent = err?.message || String(err); }
+    };
+
+    if ($('kb-chk-allowlan')) $('kb-chk-allowlan').onchange = async () => {
+      const val = Boolean($('kb-chk-allowlan').checked);
+      if (state.demo) return;
+      try { await req(state.detectedCore, 'PATCH', '/configs', { 'allow-lan': val }); toast(`allow-lan: ${val}`); }
+      catch (err) { toast(err?.message || String(err)); }
+    };
+
+    if ($('kb-cfg-loglevel')) $('kb-cfg-loglevel').onchange = async () => {
+      const val = $('kb-cfg-loglevel').value;
+      if (state.demo) return;
+      try { await req(state.detectedCore, 'PATCH', '/configs', { 'log-level': val }); toast(`log-level: ${val}`); }
+      catch (err) { toast(err?.message || String(err)); }
+    };
+
+    if ($('kb-btn-nl')) $('kb-btn-nl').onclick = async () => {
+      const intent = ($('kb-nl-inp')?.value || '').trim();
+      if (!intent) return;
+      if (state.demo) { $('kb-nl-out').textContent = JSON.stringify({ domain_suffix: ['github.com'], outbound: 'direct' }, null, 2); return; }
+      try {
+        const r = await req('kwik', 'POST', '/nl-rule', { intent });
+        $('kb-nl-out').textContent = r?.jsonc || JSON.stringify(r, null, 2);
+      } catch (err) { $('kb-nl-out').textContent = err?.message || String(err); }
+    };
+
+    if ($('kb-btn-explain')) $('kb-btn-explain').onclick = async () => {
+      const host = ($('kb-exp-host')?.value || '').trim();
+      if (!host) return;
+      if (state.demo) { $('kb-exp-out').textContent = JSON.stringify({ host, port: 443, outbound: 'edge-jp', rule_summary: 'preset:openai' }, null, 2); return; }
+      try {
+        const r = await req('kwik', 'GET', `/explain?host=${encodeURIComponent(host)}&port=443`);
+        $('kb-exp-out').textContent = JSON.stringify(r, null, 2);
+      } catch (err) { $('kb-exp-out').textContent = err?.message || String(err); }
+    };
+
+    document.querySelectorAll('.kb-subtab[data-kb-tab]').forEach((b) => {
+      b.onclick = () => switchSubTab(b.dataset.kbTab);
+    });
+
+    // React instantly to Kwikr topbar ZH/EN & Light/Dark toggles
+    new MutationObserver(() => applyReactiveChrome()).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-lang', 'data-theme'],
+    });
+
+    applyReactiveChrome();
+    updateCoreUI();
+  }
+
+  window.kwikrBoard = {
+    onShow: () => { init(); drawSpark(); },
+    startDemo,
+    connect,
+  };
+})();

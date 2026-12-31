@@ -48,6 +48,7 @@
     if (resolved === 'cloud') renderCloudProfiles();
     if (resolved === 'assist') renderAssistPeers();
     if (resolved === 'edge') initEdgeTab();
+    if (resolved === 'board' && window.kwikrBoard) window.kwikrBoard.onShow();
   }
   document.querySelectorAll('#ws-tabs .ws-tab').forEach((b) => {
     b.onclick = () => switchTab(b.dataset.tab);
@@ -4354,18 +4355,85 @@
     toast(t('已清空传输历史', 'Transfer history cleared'));
   };
 
+  let clipImgPreviewUrl = null;
+  function clearClipImageFile() {
+    state.clipImageFile = null;
+    if (clipImgPreviewUrl) {
+      try { URL.revokeObjectURL(clipImgPreviewUrl); } catch (_) {}
+      clipImgPreviewUrl = null;
+    }
+    const wrap = $('text-img-preview-wrap');
+    const img = $('text-img-preview');
+    if (wrap) wrap.style.display = 'none';
+    if (img) img.removeAttribute('src');
+  }
+  function setClipImageFile(file) {
+    clearClipImageFile();
+    if (!file) return;
+    state.clipImageFile = file;
+    clipImgPreviewUrl = URL.createObjectURL(file);
+    const wrap = $('text-img-preview-wrap');
+    const img = $('text-img-preview');
+    const meta = $('text-img-meta');
+    if (img) img.src = clipImgPreviewUrl;
+    if (meta) meta.textContent = `${file.name} · ${fmtBytes(file.size)}`;
+    if (wrap) wrap.style.display = 'flex';
+  }
+  window.kwikrClearClipImage = clearClipImageFile;
+  if ($('btn-text-img-clear')) $('btn-text-img-clear').onclick = clearClipImageFile;
+  document.querySelectorAll('[data-close="modal-text"]').forEach((btn) => {
+    btn.addEventListener('click', clearClipImageFile);
+  });
+  if ($('modal-text')) {
+    $('modal-text').addEventListener('paste', (e) => {
+      const items = Array.from(e.clipboardData?.items || []);
+      const imgItem = items.find((it) => it.kind === 'file' && it.type && it.type.startsWith('image/'));
+      if (!imgItem) return;
+      const blob = imgItem.getAsFile();
+      if (!blob) return;
+      e.preventDefault();
+      const rawExt = (blob.type.split('/')[1] || 'png').toLowerCase();
+      const ext = rawExt === 'jpeg' ? 'jpg' : rawExt.replace(/[^a-z0-9]/g, '') || 'png';
+      setClipImageFile(new File([blob], `clipboard-${Date.now()}.${ext}`, { type: blob.type || 'image/png' }));
+      toast(t('已识别剪贴板图片', 'Clipboard image attached'));
+    });
+  }
+
   if ($('btn-quick-clip')) $('btn-quick-clip').onclick = async () => {
     const peers = client.getPeers();
     if (!peers.length) { toast(t('当前没有在线设备', 'No online devices')); return; }
     let prefs = {};
     try { prefs = JSON.parse(localStorage.getItem('kwikr_peer_prefs') || '{}'); } catch (_) {}
     const targetPeer = peers.find((p) => prefs[p.name]?.pinned) || peers[0];
+    clearClipImageFile();
     let clipTxt = '';
+    let foundImg = false;
     try {
-      if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
-        clipTxt = (await navigator.clipboard.readText()) || '';
+      if (navigator.clipboard && typeof navigator.clipboard.read === 'function') {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const imgType = (item.types || []).find((tp) => tp.startsWith('image/'));
+          if (imgType && !foundImg) {
+            const blob = await item.getType(imgType);
+            const rawExt = (imgType.split('/')[1] || 'png').toLowerCase();
+            const ext = rawExt === 'jpeg' ? 'jpg' : rawExt.replace(/[^a-z0-9]/g, '') || 'png';
+            setClipImageFile(new File([blob], `clipboard-${Date.now()}.${ext}`, { type: imgType }));
+            foundImg = true;
+          }
+          if (!clipTxt && (item.types || []).includes('text/plain')) {
+            const txtBlob = await item.getType('text/plain');
+            clipTxt = (await txtBlob.text()) || '';
+          }
+        }
       }
     } catch (_) {}
+    if (!clipTxt && !foundImg) {
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+          clipTxt = (await navigator.clipboard.readText()) || '';
+        }
+      } catch (_) {}
+    }
     state.textTargetPeerId = targetPeer.id;
     state.textReplyTo = null;
     const rp = $('text-reply-preview');

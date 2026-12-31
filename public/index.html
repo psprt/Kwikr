@@ -428,7 +428,8 @@
     .viewer-btn.danger { background: rgba(220, 38, 38, 0.22); border-color: rgba(248, 113, 113, 0.45); color: #FCA5A5; }
     select.viewer-btn,
     select.call-btn,
-    select.inp {
+    select.inp,
+    select.kb-inp {
       appearance: none;
       -webkit-appearance: none;
       background-repeat: no-repeat;
@@ -440,12 +441,15 @@
     select.call-btn {
       background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23E2E8F0' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     }
-    select.inp {
+    select.inp,
+    select.kb-inp {
       background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23475569' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     }
-    html[data-theme="dark"] select.inp {
+    html[data-theme="dark"] select.inp,
+    html[data-theme="dark"] select.kb-inp {
       background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23CBD5E1' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     }
+    select.kb-inp option { background: var(--card); color: var(--ink); }
     select.viewer-btn option,
     select.call-btn option { background: #141923; color: #F2F4F8; }
     .lock-ico {
@@ -1733,6 +1737,71 @@
       .viewer-head { padding: 8px 10px; gap: 6px; }
       .viewer-foot { padding: 6px 10px; font-size: 11px; }
     }
+
+    /* Control Board (.kb-*) */
+    .kb-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; box-shadow: var(--shadow-card); }
+    .kb-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+    .kb-mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+    .kb-muted { color: var(--muted); font-size: 12px; }
+    .kb-inp { height: 34px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); font-size: 12.5px; outline: none; }
+    .kb-inp:focus { border-color: var(--accent); }
+    .kb-subtabs { display: flex; align-items: center; gap: 6px; overflow-x: auto; padding: 2px 0; scrollbar-width: none; }
+    .kb-subtabs::-webkit-scrollbar { display: none; }
+    .kb-subtab { appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 5px; border: 1px solid var(--line); background: var(--card); color: var(--ink-2); height: 32px; line-height: 1; padding: 0 13px; border-radius: 999px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; flex-shrink: 0; vertical-align: middle; transition: background 0.14s, color 0.14s, border-color 0.14s; }
+    .kb-subtab:hover { border-color: var(--line-strong); color: var(--ink); }
+    .kb-subtab.active { background: var(--btn-bg); color: var(--btn-fg); border-color: transparent; }
+    .kb-panel { display: none; flex-direction: column; gap: 12px; }
+    .kb-panel.active { display: flex; }
+    .kb-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+    .kb-stat-val { font-size: 16.5px; font-weight: 700; margin-top: 3px; }
+    .kb-spark { width: 100%; height: 170px; display: block; border-radius: 10px; background: var(--surface); }
+    .kb-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .kb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 10px; }
+    .kb-acc-list { display: flex; flex-direction: column; gap: 10px; }
+    .kb-group { background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-card); overflow: hidden; }
+    .kb-group-hdr { width: 100%; appearance: none; border: none; background: transparent; color: var(--ink); padding: 12px 15px; display: flex; align-items: center; justify-content: space-between; gap: 10px; cursor: pointer; text-align: left; }
+    .kb-group-hdr:hover { background: var(--surface); }
+    .kb-group-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+    .kb-group-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+    .kb-chev { width: 15px; height: 15px; color: var(--muted); transition: transform 0.16s ease; flex-shrink: 0; }
+    .kb-group.expanded .kb-chev { transform: rotate(90deg); }
+    .kb-group-body { display: none; padding: 0 15px 15px; border-top: 1px solid var(--line); }
+    .kb-group.expanded .kb-group-body { display: block; padding-top: 12px; }
+    .kb-node-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 8px; }
+    .kb-node { position: relative; border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 10px; padding: 9px 10px; cursor: pointer; text-align: left; display: flex; flex-direction: column; gap: 5px; transition: border-color 0.14s, background 0.14s; }
+    .kb-node:hover { border-color: var(--line-strong); }
+    .kb-node.active { background: var(--accent-soft); border-color: var(--accent); }
+    .kb-node-name { font-size: 12.5px; font-weight: 650; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .kb-node-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10.5px; color: var(--muted); }
+    .kb-node-ping { appearance: none; border: none; background: transparent; color: var(--muted); padding: 1px 4px; border-radius: 5px; cursor: pointer; font-family: var(--mono); font-size: 10.5px; }
+    .kb-node-ping:hover { background: var(--card); color: var(--ink); }
+    .kb-delay { font-family: var(--mono); font-size: 10.5px; font-weight: 700; }
+    .kb-delay.ok { color: var(--ok); }
+    .kb-delay.warn { color: var(--warn); }
+    .kb-delay.err { color: var(--danger); }
+    .kb-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 700; font-family: var(--mono); line-height: 1.3; }
+    .kb-badge.ok { background: var(--ok-soft); color: var(--ok); }
+    .kb-badge.warn { background: var(--warn-soft); color: var(--warn); }
+    .kb-badge.err { background: rgba(220,38,38,0.14); color: var(--danger); }
+    .kb-badge.info { background: var(--accent-soft); color: var(--accent); }
+    .kb-badge.muted { background: var(--chip-bg); color: var(--muted); }
+    .kb-table-wrap { overflow-x: auto; }
+    .kb-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .kb-table th, .kb-table td { text-align: left; padding: 8px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+    .kb-table th { font-size: 11px; color: var(--muted); }
+    .kb-code { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); font-size: 11.5px; overflow: auto; max-height: 260px; white-space: pre-wrap; word-break: break-word; }
+    .kb-log-row { display: flex; gap: 8px; padding: 4px 6px; border-bottom: 1px solid var(--line); font-family: var(--mono); font-size: 11.5px; align-items: baseline; }
+    .kb-log-row:last-child { border-bottom: none; }
+    .kb-mode-btn.active { background: var(--accent); color: #FFFFFF; border-color: transparent; }
+    .kb-prof-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); }
+    .kb-hint { display: none; padding: 9px 12px; border-radius: 10px; background: var(--warn-soft); color: var(--ink); font-size: 12px; }
+    @media (max-width: 760px) {
+      .kb-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .kb-node-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 480px) {
+      .kb-node-grid { grid-template-columns: 1fr; }
+    }
   </style>
 </head>
 <body>
@@ -1961,6 +2030,10 @@
       <button type="button" class="ws-tab" data-tab="edge">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/></svg>
         <span data-zh>边缘服务</span><span data-en>Edge</span>
+      </button>
+      <button type="button" class="ws-tab" data-tab="board">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        <span data-zh>面板</span><span data-en>Board</span>
       </button>
     </nav>
 
@@ -2307,6 +2380,232 @@
       </section>
     </div>
 
+    <!-- TAB 7: CONTROL BOARD -->
+    <div class="ws-view" id="view-board">
+      <div class="kb-card" style="display:flex;flex-direction:column;gap:10px;">
+        <div class="kb-card-head" style="margin-bottom:0;">
+          <div class="row-wrap" style="gap:8px;align-items:center;">
+            <strong style="font-size:15px;"><span data-zh>控制面板</span><span data-en>Control Board</span></strong>
+            <span class="kb-badge muted" id="kb-core-badge" style="display:none;"></span>
+            <span class="conn-pill" style="cursor:default;"><span class="conn-dot" id="kb-conn-dot"></span><span id="kb-conn-label"><span data-zh>未连接</span><span data-en>Disconnected</span></span></span>
+          </div>
+          <div class="row-wrap" style="gap:6px;">
+            <button type="button" class="pill-btn" id="kb-btn-demo-kwik" style="height:28px;font-size:11.5px;"><span data-zh>演示 Kwik</span><span data-en>Demo Kwik</span></button>
+            <button type="button" class="pill-btn" id="kb-btn-demo-ext" style="height:28px;font-size:11.5px;"><span data-zh>演示 sing-box</span><span data-en>Demo sing-box</span></button>
+          </div>
+        </div>
+        <div class="row-wrap" style="gap:8px;">
+          <input id="kb-api-inp" class="kb-inp" type="url" value="http://127.0.0.1:10811" placeholder="http://127.0.0.1:10811 / http://192.168.1.1:9090" style="flex:2;min-width:210px;" />
+          <input id="kb-secret-inp" class="kb-inp" type="password" placeholder="Secret / Token" autocomplete="off" style="flex:1;min-width:120px;" />
+          <button type="button" class="btn primary" id="kb-btn-connect" style="height:34px;"><span data-zh>连接</span><span data-en>Connect</span></button>
+          <button type="button" class="btn" id="kb-btn-save-prof" style="height:34px;"><span data-zh>保存</span><span data-en>Save</span></button>
+        </div>
+        <div class="kb-hint" id="kb-mixed-hint">
+          <span data-zh>提示：当前页面为 <code>https://</code>，浏览器可能会拦截对局域网 <code>http://</code> IP 的直连（Mixed Content）。本地测试请通过 <code>http://127.0.0.1:8788</code> 打开，或为控制器启用 HTTPS 反代。</span>
+          <span data-en>Tip: Browsers block <code>http://</code> LAN requests from an <code>https://</code> origin (Mixed Content). Test locally via <code>http://127.0.0.1:8788</code> or put your controller behind HTTPS.</span>
+        </div>
+        <div id="kb-profiles-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+      </div>
+
+      <div class="kb-subtabs" role="tablist">
+        <button type="button" class="kb-subtab active" data-kb-tab="overview"><span data-zh>概览</span><span data-en>Overview</span></button>
+        <button type="button" class="kb-subtab" data-kb-tab="policies"><span data-zh>策略组</span><span data-en>Policies</span></button>
+        <button type="button" class="kb-subtab" data-kb-tab="conns"><span data-zh>连接</span><span data-en>Connections</span></button>
+        <button type="button" class="kb-subtab" data-kb-tab="rules"><span data-zh>规则</span><span data-en>Rules</span></button>
+        <button type="button" class="kb-subtab" data-kb-tab="logs"><span data-zh>日志</span><span data-en>Logs</span></button>
+        <button type="button" class="kb-subtab" id="kb-tab-extras" data-kb-tab="extras"><span data-zh>诊断</span><span data-en>Tools</span></button>
+      </div>
+
+      <div class="kb-panel active" id="kb-panel-overview">
+        <div class="kb-stats">
+          <div class="kb-card"><div class="kb-muted"><span data-zh>实时速率 (TX / RX)</span><span data-en>Live Rate (TX / RX)</span></div><div class="kb-stat-val kb-mono" id="kb-st-rate">0 B/s · 0 B/s</div><div class="kb-muted kb-mono" id="kb-st-total">—</div></div>
+          <div class="kb-card"><div class="kb-muted"><span data-zh>活跃连接</span><span data-en>Active Conns</span></div><div class="kb-stat-val kb-mono" id="kb-st-conns">0</div><div class="kb-muted kb-mono" id="kb-st-conns-sub">—</div></div>
+          <div class="kb-card"><div class="kb-muted" id="kb-st-extra-label"><span data-zh>模式 / 内存</span><span data-en>Mode / Memory</span></div><div class="kb-stat-val kb-mono" id="kb-st-extra">—</div><div class="kb-muted kb-mono" id="kb-st-extra-sub">—</div></div>
+          <div class="kb-card"><div class="kb-muted"><span data-zh>后端版本</span><span data-en>Version</span></div><div class="kb-stat-val kb-mono" id="kb-st-ver">—</div><div class="kb-muted kb-mono" id="kb-st-ver-sub">—</div></div>
+        </div>
+        <div class="kb-card">
+          <div class="kb-card-head">
+            <div class="row-wrap" style="gap:8px;align-items:center;">
+              <strong><span data-zh>实时吞吐波形</span><span data-en>Live Throughput</span></strong>
+              <span class="kb-muted kb-mono" id="kb-spark-legend">TX · RX</span>
+            </div>
+            <div class="row-wrap" style="gap:6px;">
+              <button type="button" class="pill-btn" id="kb-btn-pause-chart" style="height:28px;font-size:11.5px;"><span data-zh>暂停</span><span data-en>Pause</span></button>
+              <div class="row-wrap" id="kb-kwik-controls" style="display:none;gap:6px;">
+                <button type="button" class="pill-btn" id="kb-btn-gateway" style="height:28px;font-size:11.5px;">Gateway: OFF</button>
+                <button type="button" class="btn primary" id="kb-btn-reload" style="height:28px;font-size:11.5px;"><span data-zh>热重载规则</span><span data-en>Reload</span></button>
+              </div>
+              <div class="row-wrap" id="kb-clash-controls" style="display:none;gap:6px;">
+                <button type="button" class="pill-btn kb-mode-btn" data-kb-mode="rule" style="height:28px;font-size:11.5px;">Rule</button>
+                <button type="button" class="pill-btn kb-mode-btn" data-kb-mode="global" style="height:28px;font-size:11.5px;">Global</button>
+                <button type="button" class="pill-btn kb-mode-btn" data-kb-mode="direct" style="height:28px;font-size:11.5px;">Direct</button>
+                <button type="button" class="pill-btn" id="kb-btn-flush-fakeip" style="height:28px;font-size:11.5px;"><span data-zh>清空 FakeIP</span><span data-en>Flush FakeIP</span></button>
+                <button type="button" class="btn primary" id="kb-btn-reload-ext" style="height:28px;font-size:11.5px;"><span data-zh>重载配置</span><span data-en>Reload</span></button>
+              </div>
+            </div>
+          </div>
+          <canvas id="kb-spark" class="kb-spark" width="880" height="170"></canvas>
+        </div>
+      </div>
+
+      <div class="kb-panel" id="kb-panel-policies">
+        <div class="kb-card" style="padding:10px 14px;">
+          <div class="kb-toolbar">
+            <input id="kb-node-filter" class="kb-inp" type="search" placeholder="Search groups / nodes…" style="flex:1;min-width:150px;" />
+            <input id="kb-test-url" class="kb-inp kb-mono" type="url" value="https://www.gstatic.com/generate_204" title="Latency test URL" style="flex:1.4;min-width:190px;" />
+            <button type="button" class="pill-btn" id="kb-btn-sort-nodes" style="height:32px;font-size:11.5px;"><span data-zh>排序: 默认</span><span data-en>Sort: Default</span></button>
+            <button type="button" class="pill-btn" id="kb-btn-expand-all" style="height:32px;font-size:11.5px;"><span data-zh>展开全部</span><span data-en>Expand All</span></button>
+            <button type="button" class="pill-btn" id="kb-btn-collapse-all" style="height:32px;font-size:11.5px;"><span data-zh>收起全部</span><span data-en>Collapse All</span></button>
+            <button type="button" class="btn primary" id="kb-btn-refresh-proxies" style="height:32px;font-size:12px;"><span data-zh>刷新</span><span data-en>Refresh</span></button>
+          </div>
+        </div>
+        <div class="kb-acc-list" id="kb-groups"></div>
+      </div>
+
+      <div class="kb-panel" id="kb-panel-conns">
+        <div class="kb-card">
+          <div class="kb-card-head">
+            <div class="kb-toolbar">
+              <button type="button" class="kb-subtab active" id="kb-conn-tab-active"><span data-zh>活跃</span><span data-en>Active</span></button>
+              <button type="button" class="kb-subtab" id="kb-conn-tab-closed"><span data-zh>已关闭</span><span data-en>Closed</span></button>
+              <input id="kb-conn-filter" class="kb-inp" type="search" placeholder="Filter host / chain / rule…" style="min-width:180px;" />
+              <select id="kb-conn-sort" class="kb-inp" aria-label="Sort connections">
+                <option value="time">Sort: Time</option>
+                <option value="down">Sort: Download</option>
+                <option value="up">Sort: Upload</option>
+                <option value="host">Sort: Host</option>
+              </select>
+            </div>
+            <div class="kb-toolbar">
+              <button type="button" class="pill-btn" id="kb-btn-pause-conns" style="height:30px;font-size:11.5px;"><span data-zh>暂停</span><span data-en>Pause</span></button>
+              <button type="button" class="btn" id="kb-btn-kill-all" style="height:30px;font-size:12px;color:var(--danger);"><span data-zh>全部断开</span><span data-en>Kill All</span></button>
+            </div>
+          </div>
+          <div class="kb-table-wrap">
+            <table class="kb-table">
+              <thead><tr><th>NET</th><th>TARGET</th><th>RULE</th><th>CHAIN</th><th>TX / RX</th><th>AGE</th><th></th></tr></thead>
+              <tbody id="kb-conn-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="kb-panel" id="kb-panel-rules">
+        <div class="kb-card">
+          <div class="kb-card-head">
+            <div class="row-wrap" style="gap:8px;align-items:center;">
+              <strong><span data-zh>规则 / 请求明细</span><span data-en>Rules / Requests</span></strong>
+              <span class="kb-badge muted" id="kb-rules-count">0</span>
+            </div>
+            <input id="kb-rules-filter" class="kb-inp" type="search" placeholder="Filter…" style="min-width:170px;" />
+          </div>
+          <div class="kb-table-wrap">
+            <table class="kb-table">
+              <thead><tr><th>TYPE / TIME</th><th>MATCH / TARGET</th><th>POLICY</th><th>NOTE</th></tr></thead>
+              <tbody id="kb-rules-body"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="kb-card" id="kb-providers-card" style="display:none;">
+          <div class="kb-card-head"><strong><span data-zh>规则集与节点提供者</span><span data-en>Rule &amp; Proxy Providers</span></strong></div>
+          <div class="kb-grid" id="kb-providers-list"></div>
+        </div>
+      </div>
+
+      <div class="kb-panel" id="kb-panel-logs">
+        <div class="kb-card">
+          <div class="kb-card-head">
+            <div class="kb-toolbar">
+              <select id="kb-log-level" class="kb-inp" aria-label="Log level">
+                <option value="all">All</option>
+                <option value="debug">Debug</option>
+                <option value="info">Info</option>
+                <option value="warning">Warning</option>
+                <option value="error">Error</option>
+              </select>
+              <input id="kb-log-filter" class="kb-inp" type="search" placeholder="Search logs…" style="min-width:180px;" />
+            </div>
+            <div class="kb-toolbar">
+              <button type="button" class="pill-btn" id="kb-btn-pause-logs" style="height:30px;font-size:11.5px;"><span data-zh>暂停</span><span data-en>Pause</span></button>
+              <button type="button" class="btn" id="kb-btn-clear-logs" style="height:30px;font-size:12px;"><span data-zh>清空</span><span data-en>Clear</span></button>
+            </div>
+          </div>
+          <div id="kb-logs-list" style="max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--surface);padding:4px 8px;"></div>
+        </div>
+      </div>
+
+      <div class="kb-panel" id="kb-panel-extras">
+        <!-- Kwik-specific diagnostics -->
+        <div id="kb-extras-kwik" style="display:none;flex-direction:column;gap:12px;">
+          <div class="kb-grid">
+            <div class="kb-card">
+              <div class="kb-card-head"><strong><span data-zh>路由解释 (/explain)</span><span data-en>Route Explain</span></strong></div>
+              <div class="row-wrap" style="gap:6px;margin-bottom:8px;">
+                <input id="kb-exp-host" class="kb-inp" value="api.openai.com" style="flex:1;" />
+                <button type="button" class="btn primary" id="kb-btn-explain" style="height:34px;"><span data-zh>查询</span><span data-en>Explain</span></button>
+              </div>
+              <pre class="kb-code kb-mono" id="kb-exp-out"></pre>
+            </div>
+            <div class="kb-card">
+              <div class="kb-card-head"><strong><span data-zh>NL 规则编译 (/nl-rule)</span><span data-en>NL Rule Compiler</span></strong></div>
+              <div class="row-wrap" style="gap:6px;margin-bottom:8px;">
+                <input id="kb-nl-inp" class="kb-inp" value="route github through direct" style="flex:1;" />
+                <button type="button" class="btn primary" id="kb-btn-nl" style="height:34px;"><span data-zh>编译</span><span data-en>Compile</span></button>
+              </div>
+              <pre class="kb-code kb-mono" id="kb-nl-out"></pre>
+            </div>
+          </div>
+          <div class="kb-card">
+            <div class="kb-card-head"><strong>KTP/1 &amp; AI Sandbox</strong><div class="row-wrap" id="kb-ktp-caps" style="gap:6px;"></div></div>
+            <div class="kb-table-wrap">
+              <table class="kb-table">
+                <thead><tr><th>TIME</th><th>DECISION</th><th>TARGET</th><th>REASON</th></tr></thead>
+                <tbody id="kb-sb-body"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="kb-card">
+            <div class="kb-card-head"><strong>Prometheus (/metrics)</strong></div>
+            <pre class="kb-code kb-mono" id="kb-metrics-box"># Connect to Kwik core</pre>
+          </div>
+        </div>
+
+        <!-- External Controller diagnostics (DNS Query + Live Config) -->
+        <div id="kb-extras-ext" style="display:none;flex-direction:column;gap:12px;">
+          <div class="kb-card">
+            <div class="kb-card-head"><strong><span data-zh>DNS 查询工具 (/dns/query)</span><span data-en>DNS Query (/dns/query)</span></strong></div>
+            <div class="kb-toolbar" style="margin-bottom:8px;">
+              <input id="kb-dns-name" class="kb-inp" value="example.com" placeholder="domain" style="flex:2;min-width:160px;" />
+              <select id="kb-dns-type" class="kb-inp">
+                <option value="A">A</option>
+                <option value="AAAA">AAAA</option>
+                <option value="CNAME">CNAME</option>
+                <option value="TXT">TXT</option>
+              </select>
+              <button type="button" class="btn primary" id="kb-btn-dns-query" style="height:34px;"><span data-zh>查询</span><span data-en>Query</span></button>
+            </div>
+            <pre class="kb-code kb-mono" id="kb-dns-out"></pre>
+          </div>
+          <div class="kb-card">
+            <div class="kb-card-head">
+              <strong><span data-zh>运行配置快照 (/configs)</span><span data-en>Runtime Config (/configs)</span></strong>
+              <div class="kb-toolbar">
+                <label class="kb-muted" style="display:inline-flex;align-items:center;gap:5px;"><input type="checkbox" id="kb-chk-allowlan" /> <span data-zh>允许局域网</span><span data-en>Allow LAN</span></label>
+                <select id="kb-cfg-loglevel" class="kb-inp" style="height:30px;">
+                  <option value="silent">silent</option>
+                  <option value="error">error</option>
+                  <option value="warning">warning</option>
+                  <option value="info">info</option>
+                  <option value="debug">debug</option>
+                </select>
+              </div>
+            </div>
+            <pre class="kb-code kb-mono" id="kb-cfg-out"></pre>
+          </div>
+        </div>
+      </div>
+    </div>
+
   </main>
 
   <!-- Global Full-Page Drag-and-Drop Overlay -->
@@ -2595,7 +2894,15 @@
       </div>
       <div class="modal-body">
         <div class="msg-quote" id="text-reply-preview" style="display:none;"></div>
-        <textarea class="inp" id="inp-text-body" data-ph-zh="输入文本、笔记或链接…" data-ph-en="Enter text, notes, or URL…" placeholder="输入文本、笔记或链接…"></textarea>
+        <div id="text-img-preview-wrap" style="display:none;align-items:center;gap:10px;padding:8px 10px;border-radius:10px;background:var(--surface);border:1px solid var(--line);">
+          <img id="text-img-preview" alt="Clipboard preview" style="width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid var(--line);flex-shrink:0;" />
+          <div style="flex:1;min-width:0;">
+            <div id="text-img-meta" style="font-size:12px;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">—</div>
+            <div style="font-size:11px;color:var(--muted);"><span data-zh>将作为加密剪贴板图片直接发送</span><span data-en>Will send directly as encrypted clipboard image</span></div>
+          </div>
+          <button type="button" class="pill-btn" id="btn-text-img-clear" style="height:26px;font-size:11px;flex-shrink:0;"><span data-zh>移除</span><span data-en>Remove</span></button>
+        </div>
+        <textarea class="inp" id="inp-text-body" data-ph-zh="输入文本、链接，或按 Ctrl/⌘ + V 粘贴截图…" data-ph-en="Enter text, URL, or press Ctrl/⌘ + V to paste an image…" placeholder="输入文本、链接，或按 Ctrl/⌘ + V 粘贴截图…"></textarea>
         <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;">
           <input type="checkbox" id="chk-text-burn" />
           <span data-zh>阅后即焚（5 分钟后自动销毁）</span><span data-en>Burn after 5 min</span>
@@ -3654,17 +3961,30 @@
       };
       $('btn-text-send').onclick = async () => {
         const body = $('inp-text-body').value.trim();
+        const clipImg = state.clipImageFile || null;
         const pid = state.textTargetPeerId;
-        if (!body || !pid) return;
+        if ((!body && !clipImg) || !pid) return;
         try {
-          const extra = state.textReplyTo ? { replyTo: state.textReplyTo } : {};
-          if ($('chk-text-burn')?.checked) extra.burnSec = 300;
-          await client.sendText(pid, body, extra);
+          if (clipImg) {
+            await client.sendFiles(pid, [clipImg], { isClipboard: true });
+          }
+          if (body) {
+            const extra = state.textReplyTo ? { replyTo: state.textReplyTo } : {};
+            if ($('chk-text-burn')?.checked) extra.burnSec = 300;
+            await client.sendText(pid, body, extra);
+          }
+          if (typeof window.kwikrClearClipImage === 'function') window.kwikrClearClipImage();
           state.textReplyTo = null;
           if ($('chk-text-burn')) $('chk-text-burn').checked = false;
           const rp = $('text-reply-preview');
           if (rp) { rp.style.display = 'none'; rp.textContent = ''; }
           $('modal-text').classList.remove('open');
+          $('inp-text-body').value = '';
+          toast(clipImg && !body ? t('正在发送剪贴板图片…', 'Sending clipboard image…') : t('已加密发送', 'Sent encrypted'));
+        } catch (err) {
+          toast(fmtErr(err));
+        }
+      };
           toast(t('已端到端加密发送', 'Sent securely'));
         } catch (err) {
           toast(fmtErr(err));
@@ -4712,5 +5032,6 @@
   </script>
   <script src="./kwikr-av.js"></script>
   <script src="./kwikr-workspace.js"></script>
+  <script src="./kwikr-board.js"></script>
 </body>
 </html>
