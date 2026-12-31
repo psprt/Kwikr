@@ -23,7 +23,6 @@
     secret: '',
     detectedCore: '',     // 'kwik' | 'sing-box' | 'mihomo' | 'clash'
     detectedVersion: '',
-    demo: '',             // '' | 'kwik' | 'sing-box'
     connected: false,
     statusKind: '',
     statusZh: '未连接',
@@ -41,7 +40,6 @@
     wsLogs: null,
     wsMemory: null,
     pollTimer: null,
-    demoTimer: null,
     prevUp: 0,
     prevDown: 0,
     prevTs: 0,
@@ -63,6 +61,7 @@
     sbEvents: [],
     ktpData: null,
     mode: 'rule',
+    modes: ['rule', 'global', 'direct'],
     gatewayOn: false,
   };
 
@@ -174,9 +173,7 @@
       if (state[key]) { try { state[key].close(); } catch (_) {} state[key] = null; }
     }
     if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
-    if (state.demoTimer) { clearInterval(state.demoTimer); state.demoTimer = null; }
     state.connected = false;
-    state.demo = '';
     state.prevConnMap = new Map();
     showMixedHint(false);
   }
@@ -314,7 +311,7 @@
     es.onopen = () => setStatus('ok', '已连接 · Kwik', 'Connected · Kwik');
     state.es = es;
     state.pollTimer = setInterval(() => {
-      if (state.connected && state.detectedCore === 'kwik' && !state.demo && !state.connsPaused) {
+      if (state.connected && state.detectedCore === 'kwik' && !state.connsPaused) {
         refreshKwikConns().catch(() => {});
       }
     }, 2500);
@@ -409,10 +406,9 @@
   /* ---------------- External Controller Adapter (sing-box / mihomo / Clash) ---------------- */
   async function connectExternalController(initialCfg) {
     state.runtimeCfg = initialCfg || {};
-    if (state.runtimeCfg.mode) {
-      state.mode = String(state.runtimeCfg.mode).toLowerCase();
-      updateModeButtons();
-    }
+    state.mode = String(state.runtimeCfg.mode || 'rule').trim() || 'rule';
+    state.modes = extractModes(state.runtimeCfg, []);
+    renderModeButtons();
     renderExternalConfigInspector();
 
     const [proxiesRes, rulesRes, rpRes, ppRes] = await Promise.allSettled([
@@ -427,6 +423,9 @@
     if (rulesRes.status === 'fulfilled' && rulesRes.value) {
       state.rules = rulesRes.value.rules || [];
     }
+    // Re-sync mode list using both /configs mode-list and any ClashMode rules
+    state.modes = extractModes(state.runtimeCfg, state.rules);
+    renderModeButtons();
     state.ruleProviders = (rpRes.status === 'fulfilled' && rpRes.value && rpRes.value.providers)
       ? Object.entries(rpRes.value.providers).map(([name, info]) => ({ kind: 'rule', name, ...info }))
       : [];
@@ -540,7 +539,7 @@
     // Keep primary groups expanded on first load; collapse GLOBAL unless global mode
     if (state.expandedGroups.size === 0) {
       groups.forEach((g, idx) => {
-        if ((g.name !== 'GLOBAL' && idx < 4) || (g.name === 'GLOBAL' && state.mode === 'global')) {
+        if ((g.name !== 'GLOBAL' && idx < 4) || (g.name === 'GLOBAL' && String(state.mode).toLowerCase() === 'global')) {
           state.expandedGroups.add(g.name);
         }
       });
@@ -607,100 +606,84 @@
     if ($('kb-cfg-loglevel') && cfg['log-level']) $('kb-cfg-loglevel').value = String(cfg['log-level']).toLowerCase();
   }
 
-  /* ---------------- Dual Demo Modes ---------------- */
-  function startDemo(kind) {
-    disconnect();
-    state.demo = kind;
-    state.detectedCore = kind;
-    state.detectedVersion = kind === 'kwik' ? '0.6.1-alpha.1' : '1.15.0 (demo)';
-    state.connected = true;
-    state.expandedGroups = new Set();
-    updateCoreUI();
-    state.txSeries = Array.from({ length: 60 }, (_, i) => 95000 + Math.sin(i / 4) * 45000 + Math.random() * 18000);
-    state.rxSeries = Array.from({ length: 60 }, (_, i) => 460000 + Math.cos(i / 3) * 165000 + Math.random() * 60000);
-
-    if (kind === 'kwik') {
-      setStatus('demo', '演示 · Kwik', 'Demo · Kwik');
-      state.gatewayOn = true;
-      updateGatewayBtn();
-      renderKwikHealth({
-        version: '0.6.1-alpha.1', uptime_sec: 5412, reload_count: 2,
-        active_connections: 3, total_connections: 942, total_up_bytes: 120401000, total_down_bytes: 980340200,
-        gateway_active: true,
-        tun_stats: [{ active_tcp: 2, active_udp: 1, dns_queries: 380, ipv6_packets: 96 }],
-        groups: [
-          { tag: 'auto-group', type: 'urltest', selected: 'edge-jp', members: ['edge-jp', 'edge-sg', 'direct'] },
-          { tag: 'remote-exit', type: 'selector', selected: 'home-ktp', members: ['home-ktp', 'direct'] },
-        ],
-      });
-      state.conns = [
-        { id: 'c-101', net: 'tcp', target: 'api.github.com:443', rule: 'preset:github', chain: 'edge-jp', up: 18420, down: 142910, ageSec: 12, startMs: Date.now() - 12000 },
-        { id: 'c-102', net: 'tcp', target: 'api.openai.com:443', rule: 'preset:openai', chain: 'edge-jp', up: 6420, down: 49201, ageSec: 4, startMs: Date.now() - 4000 },
-        { id: 'c-103', net: 'udp', target: '[2001:db8::42]:443', rule: 'final', chain: 'edge-sg', up: 9120, down: 28411, ageSec: 21, startMs: Date.now() - 21000 },
-      ];
-      state.closedConns = [{ id: 'c-99', net: 'tcp', target: 'nas.lan:80', rule: 'ip_cidr:192.168.0.0/16', chain: 'direct', up: 900, down: 42100, ageSec: 3 }];
-      state.reqs = [
-        { time: new Date().toISOString(), status: 'open', host: 'api.github.com', port: 443, outbound: 'edge-jp', rule_summary: 'preset:github' },
-        { time: new Date().toISOString(), status: 'closed', host: 'nas.lan', port: 80, outbound: 'direct', rule_summary: 'ip_cidr:192.168.0.0/16' },
-      ];
-      state.logs = state.reqs.map((r) => ({ time: (r.time || '').slice(11, 19), level: 'info', payload: `${r.host}:${r.port} -> ${r.outbound} (${r.rule_summary})` }));
-      state.sbEvents = [
-        { time: new Date().toISOString(), allowed: true, target: 'api.openai.com:443', reason: 'preset:openai' },
-        { time: new Date().toISOString(), allowed: false, target: '169.254.169.254:80', reason: 'blocked_private_or_metadata_ip' },
-      ];
-      state.ktpData = {
-        enabled: true, activeStreams: 2, directUpgraded: 11,
-        capabilities: { exitNode: true, exitUdp: true, directUdp: true, grants: true, funnel: true, ssh: true },
-      };
-      if ($('kb-metrics-box')) $('kb-metrics-box').textContent = 'kwik_connections_active 3\nkwik_bytes_tx_total 120401000\nkwik_bytes_rx_total 980340200\nkwik_tun_ipv6_packets_total 96';
-      renderKwikExtras();
-    } else {
-      setStatus('demo', '演示 · sing-box', 'Demo · sing-box');
-      state.mode = 'rule';
-      updateModeButtons();
-      state.runtimeCfg = { mode: 'rule', 'allow-lan': true, 'log-level': 'info' };
-      renderExternalConfigInspector();
-      state.groups = [
-        { name: 'Proxy', type: 'Selector', now: 'JP-01', members: [{ name: 'Auto-Fast', type: 'URLTest', delay: 42 }, { name: 'JP-01', type: 'AnyTLS', delay: 58 }, { name: 'SG-02', type: 'TUIC', delay: 81 }, { name: 'US-01', type: 'Shadowsocks', delay: 162 }, { name: 'DIRECT', type: 'Direct', delay: 4 }] },
-        { name: 'AI', type: 'Selector', now: 'US-01', members: [{ name: 'US-01', type: 'Shadowsocks', delay: 162 }, { name: 'JP-01', type: 'AnyTLS', delay: 58 }] },
-      ];
-      state.expandedGroups.add('Proxy');
-      state.expandedGroups.add('AI');
-      state.conns = [
-        { id: 'ec-1', net: 'tcp', target: 'github.com:443', rule: 'DomainSuffix: github.com', chain: 'Proxy → JP-01', up: 24100, down: 382100, ageSec: 18, startMs: Date.now() - 18000 },
-        { id: 'ec-2', net: 'udp', target: 'dns.google:443', rule: 'Final', chain: 'Proxy → SG-02', up: 4100, down: 9800, ageSec: 7, startMs: Date.now() - 7000 },
-      ];
-      state.closedConns = [{ id: 'ec-0', net: 'tcp', target: 'example.com:80', rule: 'DomainSuffix', chain: 'DIRECT', up: 512, down: 4096, ageSec: 2 }];
-      state.rules = [
-        { type: 'DomainSuffix', payload: 'openai.com', proxy: 'AI' },
-        { type: 'DomainSuffix', payload: 'github.com', proxy: 'Proxy' },
-        { type: 'RuleSet', payload: 'geoip-cn', proxy: 'DIRECT' },
-      ];
-      state.logs = [
-        { time: new Date().toTimeString().slice(0, 8), level: 'info', payload: '[TCP] github.com:443 match DomainSuffix using Proxy[JP-01]' },
-        { time: new Date().toTimeString().slice(0, 8), level: 'warning', payload: '[UDP] probe retry timeout on node-bak' },
-      ];
-      updateStatsCards({
-        totalTx: 88210000, totalRx: 642300000,
-        connsActive: 2, connsSub: '1 closed',
-        extraLabel: t('模式 / 内存', 'Mode / Memory'), extraVal: 'RULE', extraSub: '42.3 MiB · 3 rules',
-        ver: formatCleanVersion('sing-box', '1.15.0 (demo)'), verSub: 'sing-box',
-      });
+  function extractModes(cfg, rules) {
+    const rawList = Array.isArray(cfg?.['mode-list'])
+      ? cfg['mode-list']
+      : (Array.isArray(cfg?.modes) ? cfg.modes : []);
+    const seen = new Set();
+    const out = [];
+    const add = (val) => {
+      const m = String(val ?? '').trim();
+      if (!m) return;
+      const key = m.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(m);
+    };
+    for (const item of rawList) add(item);
+    if (out.length === 0) {
+      for (const fallback of ['rule', 'global', 'direct']) add(fallback);
     }
-    renderGroups();
-    renderConns();
-    renderRulesAndLogs();
-    renderLogs();
-    renderProviders();
-    drawSpark();
-    state.demoTimer = setInterval(() => {
-      if (state.chartPaused) return;
-      pushTraffic(
-        Math.max(8000, 95000 + (Math.random() - 0.5) * 75000),
-        Math.max(15000, 440000 + (Math.random() - 0.5) * 220000)
-      );
-    }, 1000);
-    toast(t('已开启演示模式', 'Demo preview active'));
+    // Safety net: also discover custom clash_mode values referenced in /rules (e.g. "tailscale")
+    if (Array.isArray(rules)) {
+      for (const r of rules) {
+        const typ = String(r?.type || '').toLowerCase();
+        if (typ === 'clashmode' || typ === 'clash_mode') {
+          add(r?.payload);
+        }
+      }
+    }
+    add(cfg?.mode);
+    add(state.mode);
+    return out;
+  }
+
+  function formatModeLabel(m) {
+    const s = String(m || '').trim();
+    if (!s) return '';
+    if (/^[a-z]/.test(s) && s === s.toLowerCase()) {
+      return s.charAt(0).toUpperCase() + s.slice(1);
+    }
+    return s;
+  }
+
+  function renderModeButtons() {
+    const wrap = $('kb-mode-buttons');
+    if (!wrap) return;
+    const modes = Array.isArray(state.modes) && state.modes.length ? state.modes : ['rule', 'global', 'direct'];
+    wrap.innerHTML = modes.map((m) => `
+      <button type="button" class="pill-btn kb-mode-btn" data-kb-mode="${esc(m)}" style="height:28px;font-size:11.5px;">${esc(formatModeLabel(m))}</button>
+    `).join('');
+    wrap.querySelectorAll('.kb-mode-btn').forEach((btn) => {
+      btn.onclick = async () => {
+        const mode = btn.dataset.kbMode;
+        if (!mode || !state.connected || state.detectedCore === 'kwik') return;
+        try {
+          await req(state.detectedCore, 'PATCH', '/configs', { mode });
+          state.mode = mode;
+          if (state.runtimeCfg && typeof state.runtimeCfg === 'object') {
+            state.runtimeCfg.mode = mode;
+            renderExternalConfigInspector();
+          }
+          updateModeButtons();
+          toast(`${t('已切换模式', 'Mode set')}: ${formatModeLabel(mode)}`);
+        } catch (err) {
+          toast(`${t('切换模式失败', 'Mode switch failed')}: ${err?.message || err}`);
+        }
+      };
+    });
+    updateModeButtons();
+  }
+
+  async function refreshExternalConfig() {
+    const cfg = await req(state.detectedCore, 'GET', '/configs');
+    if (cfg && typeof cfg === 'object') {
+      state.runtimeCfg = cfg;
+      if (cfg.mode) state.mode = String(cfg.mode).trim();
+      state.modes = extractModes(cfg, state.rules);
+      renderModeButtons();
+      renderExternalConfigInspector();
+    }
   }
 
   /* ---------------- Rendering ---------------- */
@@ -734,11 +717,12 @@
   }
 
   function updateModeButtons() {
+    const cur = String(state.mode || '').trim().toLowerCase();
     document.querySelectorAll('.kb-mode-btn').forEach((b) => {
-      b.classList.toggle('active', b.dataset.kbMode === state.mode);
+      b.classList.toggle('active', String(b.dataset.kbMode || '').trim().toLowerCase() === cur);
     });
-    if ($('kb-st-extra') && state.detectedCore !== 'kwik') {
-      $('kb-st-extra').textContent = state.mode.toUpperCase();
+    if ($('kb-st-extra') && state.detectedCore && state.detectedCore !== 'kwik') {
+      $('kb-st-extra').textContent = String(state.mode || '').toUpperCase();
     }
   }
 
@@ -857,13 +841,6 @@
   }
 
   async function selectMember(group, member) {
-    if (state.demo) {
-      const g = state.groups.find((x) => x.name === group);
-      if (g) g.now = member;
-      renderGroups();
-      toast(`${group} → ${member}`);
-      return;
-    }
     try {
       if (state.detectedCore === 'kwik') {
         await req('kwik', 'POST', '/select', { group, outbound: member });
@@ -888,11 +865,6 @@
     const g = state.groups.find((x) => x.name === groupName);
     const m = g?.members.find((x) => x.name === nodeName);
     if (!m) return;
-    if (state.demo) {
-      m.delay = 25 + Math.floor(Math.random() * 190);
-      renderGroups();
-      return;
-    }
     try {
       const d = await req(state.detectedCore, 'GET', `/proxies/${encodeURIComponent(nodeName)}/delay?timeout=5000&url=${encodeURIComponent(delayTestUrl())}`, undefined, 6500);
       m.delay = (d && typeof d.delay === 'number') ? d.delay : 0;
@@ -905,12 +877,6 @@
   async function testGroupDelay(groupName) {
     const g = state.groups.find((x) => x.name === groupName);
     if (!g) return;
-    if (state.demo) {
-      g.members.forEach((m) => { m.delay = 25 + Math.floor(Math.random() * 240); });
-      renderGroups();
-      toast(`${t('测速完成', 'Delay test done')}: ${groupName}`);
-      return;
-    }
     toast(`${t('测速中', 'Testing')}: ${groupName}…`);
     const url = delayTestUrl();
     // Try batch /group/{name}/delay first (faster on mihomo/sing-box); fall back to per-node probes.
@@ -966,13 +932,6 @@
     body.querySelectorAll('[data-kb-kill]').forEach((b) => {
       b.onclick = async () => {
         const id = b.dataset.kbKill;
-        if (state.demo) {
-          const hit = state.conns.find((x) => x.id === id);
-          if (hit) state.closedConns.unshift(hit);
-          state.conns = state.conns.filter((x) => x.id !== id);
-          renderConns();
-          return;
-        }
         try {
           await req(state.detectedCore, 'DELETE', '/connections/' + encodeURIComponent(id));
           if (state.detectedCore === 'kwik') refreshKwikConns();
@@ -1149,8 +1108,6 @@
     if ($('kb-secret-inp')) $('kb-secret-inp').value = state.secret;
 
     if ($('kb-btn-connect')) $('kb-btn-connect').onclick = connect;
-    if ($('kb-btn-demo-kwik')) $('kb-btn-demo-kwik').onclick = () => startDemo('kwik');
-    if ($('kb-btn-demo-ext')) $('kb-btn-demo-ext').onclick = () => startDemo('sing-box');
     if ($('kb-node-filter')) $('kb-node-filter').oninput = renderGroups;
     if ($('kb-conn-filter')) $('kb-conn-filter').oninput = renderConns;
     if ($('kb-conn-sort')) $('kb-conn-sort').onchange = renderConns;
@@ -1162,7 +1119,6 @@
     if ($('kb-btn-expand-all')) $('kb-btn-expand-all').onclick = () => { state.groups.forEach((g) => state.expandedGroups.add(g.name)); renderGroups(); };
     if ($('kb-btn-collapse-all')) $('kb-btn-collapse-all').onclick = () => { state.expandedGroups.clear(); renderGroups(); };
     if ($('kb-btn-refresh-proxies')) $('kb-btn-refresh-proxies').onclick = () => {
-      if (state.demo) return renderGroups();
       if (state.detectedCore === 'kwik') req('kwik', 'GET', '/health').then(renderKwikHealth).catch((e) => toast(e.message));
       else if (state.detectedCore) refreshExternalProxies().catch((e) => toast(e.message));
     };
@@ -1198,7 +1154,6 @@
     };
 
     if ($('kb-btn-kill-all')) $('kb-btn-kill-all').onclick = async () => {
-      if (state.demo) { state.closedConns.unshift(...state.conns); state.conns = []; renderConns(); return; }
       try {
         if (state.detectedCore === 'kwik') { await req('kwik', 'POST', '/connections/kill', { id: 'all' }); refreshKwikConns(); }
         else { await req(state.detectedCore, 'DELETE', '/connections'); refreshExternalConns(); }
@@ -1207,7 +1162,6 @@
     };
 
     if ($('kb-btn-reload')) $('kb-btn-reload').onclick = async () => {
-      if (state.demo) { toast(t('演示模式：规则已重载', 'Demo: rules reloaded')); return; }
       try {
         const r = await req('kwik', 'POST', '/reload', {});
         toast(`Reloaded #${r?.reload_count ?? 1}`);
@@ -1216,7 +1170,6 @@
 
     if ($('kb-btn-gateway')) $('kb-btn-gateway').onclick = async () => {
       const next = !state.gatewayOn;
-      if (state.demo) { state.gatewayOn = next; updateGatewayBtn(); return; }
       try {
         const r = await req('kwik', 'POST', '/gateway', { enabled: next });
         state.gatewayOn = Boolean(r?.enabled);
@@ -1224,21 +1177,9 @@
       } catch (err) { toast(err?.message || String(err)); }
     };
 
-    document.querySelectorAll('.kb-mode-btn').forEach((btn) => {
-      btn.onclick = async () => {
-        const mode = btn.dataset.kbMode;
-        if (state.demo) { state.mode = mode; updateModeButtons(); return; }
-        try {
-          await req(state.detectedCore, 'PATCH', '/configs', { mode });
-          state.mode = mode;
-          updateModeButtons();
-          toast(`${t('已切换模式', 'Mode set')}: ${mode}`);
-        } catch (err) { toast(err?.message || String(err)); }
-      };
-    });
+    renderModeButtons();
 
     if ($('kb-btn-flush-fakeip')) $('kb-btn-flush-fakeip').onclick = async () => {
-      if (state.demo) { toast(t('演示模式：FakeIP 缓存已清空', 'Demo: FakeIP cache flushed')); return; }
       try {
         await req(state.detectedCore, 'POST', '/cache/fakeip/flush');
         toast(t('已清空 FakeIP 缓存', 'FakeIP cache flushed'));
@@ -1246,9 +1187,9 @@
     };
 
     if ($('kb-btn-reload-ext')) $('kb-btn-reload-ext').onclick = async () => {
-      if (state.demo) { toast(t('演示模式：配置已重载', 'Demo: config reloaded')); return; }
       try {
         await req(state.detectedCore, 'PUT', '/configs?force=true', {});
+        await Promise.allSettled([refreshExternalConfig(), refreshExternalProxies()]);
         toast(t('已触发配置重载', 'Config reload requested'));
       } catch (err) { toast(err?.message || String(err)); }
     };
@@ -1257,7 +1198,6 @@
       const name = ($('kb-dns-name')?.value || '').trim();
       const type = $('kb-dns-type')?.value || 'A';
       if (!name) return;
-      if (state.demo) { $('kb-dns-out').textContent = JSON.stringify({ Question: [{ Name: name, Qtype: type }], Answer: [{ data: '93.184.216.34' }] }, null, 2); return; }
       try {
         const d = await req(state.detectedCore, 'GET', `/dns/query?name=${encodeURIComponent(name)}&type=${encodeURIComponent(type)}`);
         $('kb-dns-out').textContent = JSON.stringify(d, null, 2);
@@ -1266,14 +1206,12 @@
 
     if ($('kb-chk-allowlan')) $('kb-chk-allowlan').onchange = async () => {
       const val = Boolean($('kb-chk-allowlan').checked);
-      if (state.demo) return;
       try { await req(state.detectedCore, 'PATCH', '/configs', { 'allow-lan': val }); toast(`allow-lan: ${val}`); }
       catch (err) { toast(err?.message || String(err)); }
     };
 
     if ($('kb-cfg-loglevel')) $('kb-cfg-loglevel').onchange = async () => {
       const val = $('kb-cfg-loglevel').value;
-      if (state.demo) return;
       try { await req(state.detectedCore, 'PATCH', '/configs', { 'log-level': val }); toast(`log-level: ${val}`); }
       catch (err) { toast(err?.message || String(err)); }
     };
@@ -1281,7 +1219,6 @@
     if ($('kb-btn-nl')) $('kb-btn-nl').onclick = async () => {
       const intent = ($('kb-nl-inp')?.value || '').trim();
       if (!intent) return;
-      if (state.demo) { $('kb-nl-out').textContent = JSON.stringify({ domain_suffix: ['github.com'], outbound: 'direct' }, null, 2); return; }
       try {
         const r = await req('kwik', 'POST', '/nl-rule', { intent });
         $('kb-nl-out').textContent = r?.jsonc || JSON.stringify(r, null, 2);
@@ -1291,7 +1228,6 @@
     if ($('kb-btn-explain')) $('kb-btn-explain').onclick = async () => {
       const host = ($('kb-exp-host')?.value || '').trim();
       if (!host) return;
-      if (state.demo) { $('kb-exp-out').textContent = JSON.stringify({ host, port: 443, outbound: 'edge-jp', rule_summary: 'preset:openai' }, null, 2); return; }
       try {
         const r = await req('kwik', 'GET', `/explain?host=${encodeURIComponent(host)}&port=443`);
         $('kb-exp-out').textContent = JSON.stringify(r, null, 2);
@@ -1314,7 +1250,6 @@
 
   window.kwikrBoard = {
     onShow: () => { init(); drawSpark(); },
-    startDemo,
     connect,
   };
 })();
