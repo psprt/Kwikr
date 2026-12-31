@@ -1717,7 +1717,7 @@
       .brand-group { gap: 7px; }
       .brand-icon { width: 25px; height: 25px; border-radius: 7px; }
       .brand-name { font-size: 14.5px; }
-      .conn-pill { width: 26px; height: 26px; padding: 0; justify-content: center; }
+      .topbar .conn-pill { width: 26px; height: 26px; padding: 0; justify-content: center; }
       #conn-label { display: none; }
       .nav-right { gap: 5px; }
       .pill-btn { height: 30px; padding: 0 8px; font-size: 11.5px; }
@@ -1741,6 +1741,7 @@
     /* Control Board (.kb-*) */
     .kb-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; box-shadow: var(--shadow-card); }
     .kb-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+    .kb-card-head .conn-pill { width: auto; height: 26px; padding: 0 10px; gap: 6px; white-space: nowrap; flex-shrink: 0; }
     .kb-mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
     .kb-muted { color: var(--muted); font-size: 12px; }
     .kb-inp { height: 34px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); font-size: 12.5px; outline: none; }
