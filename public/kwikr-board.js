@@ -307,6 +307,14 @@
         updateGatewayBtn();
       } catch (_) {}
     });
+    es.addEventListener('mode', (e) => {
+      try {
+        const m = JSON.parse(e.data);
+        if (m.mode) state.mode = String(m.mode).trim();
+        if (Array.isArray(m.modes) && m.modes.length) state.modes = m.modes;
+        renderKwikModeButtons();
+      } catch (_) {}
+    });
     es.onerror = () => setStatus('err', 'SSE 重连中', 'SSE Reconnecting');
     es.onopen = () => setStatus('ok', '已连接 · Kwik', 'Connected · Kwik');
     state.es = es;
@@ -331,6 +339,11 @@
     state.prevTs = now;
     state.gatewayOn = Boolean(h.gateway_active);
     updateGatewayBtn();
+    if (h.outbound_mode) state.mode = String(h.outbound_mode).trim();
+    if (Array.isArray(h.outbound_modes) && h.outbound_modes.length) {
+      state.modes = h.outbound_modes;
+    }
+    renderKwikModeButtons();
     const ts = (h.tun_stats && h.tun_stats[0]) || { active_tcp: 0, active_udp: 0, dns_queries: 0, ipv6_packets: 0 };
     updateStatsCards({
       totalTx: up,
@@ -645,6 +658,32 @@
       return s.charAt(0).toUpperCase() + s.slice(1);
     }
     return s;
+  }
+
+  function renderKwikModeButtons() {
+    const wrap = $('kb-kwik-mode-buttons');
+    if (!wrap) return;
+    const modes = Array.isArray(state.modes) && state.modes.length ? state.modes : ['rule', 'global', 'direct'];
+    const cur = String(state.mode || 'rule').trim().toLowerCase();
+    wrap.innerHTML = modes.map((m) => `
+      <button type="button" class="pill-btn kb-mode-btn${String(m).trim().toLowerCase() === cur ? ' active' : ''}" data-kb-kwik-mode="${esc(m)}" style="height:28px;font-size:11.5px;">${esc(formatModeLabel(m))}</button>
+    `).join('');
+    wrap.querySelectorAll('[data-kb-kwik-mode]').forEach((btn) => {
+      btn.onclick = async () => {
+        const mode = btn.dataset.kbKwikMode;
+        if (!mode || !state.connected || state.detectedCore !== 'kwik') return;
+        try {
+          const r = await req('kwik', 'POST', '/mode', { mode });
+          if (r && r.mode) state.mode = String(r.mode).trim();
+          else state.mode = mode;
+          if (r && Array.isArray(r.modes)) state.modes = r.modes;
+          renderKwikModeButtons();
+          toast(`${t('已切换模式', 'Mode set')}: ${formatModeLabel(state.mode)}`);
+        } catch (err) {
+          toast(`${t('切换模式失败', 'Mode switch failed')}: ${err?.message || err}`);
+        }
+      };
+    });
   }
 
   function renderModeButtons() {
