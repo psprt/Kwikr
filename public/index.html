@@ -3980,12 +3980,7 @@
           if (rp) { rp.style.display = 'none'; rp.textContent = ''; }
           $('modal-text').classList.remove('open');
           $('inp-text-body').value = '';
-          toast(clipImg && !body ? t('正在发送剪贴板图片…', 'Sending clipboard image…') : t('已加密发送', 'Sent encrypted'));
-        } catch (err) {
-          toast(fmtErr(err));
-        }
-      };
-          toast(t('已端到端加密发送', 'Sent securely'));
+          toast(clipImg && !body ? t('正在发送剪贴板图片…', 'Sending clipboard image…') : t('已端到端加密发送', 'Sent securely'));
         } catch (err) {
           toast(fmtErr(err));
         }
