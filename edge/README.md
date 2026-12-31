@@ -6,7 +6,7 @@ A zero-dependency single-binary Go daemon (`v1.0.0`) implementing the Kwikr `KTP
 
 ## 功能特性 / Features
 
-- **KTP/1 信令与高速二进制中继 (`/ws`)** — 兼容 `kwikr.pages.dev` 与本地静态托管，支持 `0x12` 信封转发、`deviceId` 顶号去重、心跳清理，以及局域网 / Tailscale / IPv6 统一分组（规避 `transparent proxy` / Fake-IP 房间分裂）。
+- **KTP/1 信令与高速二进制中继 (`/ws`)** — 兼容 `kwikr.pages.dev` 与本地静态托管，支持 `0x12` 信封转发、`deviceId` 顶号去重、心跳清理，以及局域网 / Tailscale / IPv6 统一分组（规避透明代理 / Fake-IP 房间分裂）。
 - **24×7 常驻虚拟节点（Headless E2EE Peer）** — 使用 Go 标准库实现 ECDH P-256 + HKDF-SHA-256 + AES-256-GCM（28 字节帧头 AAD + 确定性计数器 Nonce）与 4 位 SAS 校验码：
   - **永久在线共享盘（LAN Drive）**：支持目录浏览、流式下载（支持 `resumeFrom` 断点续传与 0 字节文件）、受控新建目录与上传写入、路径穿越与符号链接越权防护。
   - **远程投递收件箱（Drop-to-Home Inbox）**：随时接收文件落盘（流式写临时文件 + SHA-256 校验后原子重命名，低内存占用）与纯文本笔记。

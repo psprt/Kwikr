@@ -1,4 +1,4 @@
-# Kwikr Transfer Protocol (KTP/1 · App v1.0.0)
+# Kwik Transfer Protocol (KTP/1 · App v1.0.0)
 
 KTP/1 is a lightweight, proxy-immune hybrid transfer, multi-party media, and remote-workspace protocol built for reliable operation across network proxies, VPNs, **TUN**, **Fake-IP**, and VM NAT environments.
 
