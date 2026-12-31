@@ -47,6 +47,7 @@
     if (resolved === 'drive') renderDrivePeers();
     if (resolved === 'cloud') renderCloudProfiles();
     if (resolved === 'assist') renderAssistPeers();
+    if (resolved === 'edge') initEdgeTab();
   }
   document.querySelectorAll('#ws-tabs .ws-tab').forEach((b) => {
     b.onclick = () => switchTab(b.dataset.tab);
@@ -4753,5 +4754,123 @@
         return new Uint8Array(await blob.arrayBuffer());
       }
     });
+  }
+
+  /* ---------------- Edge Services Tab (KTP/1) ---------------- */
+  let edgeInited = false;
+  function escEdge(v) {
+    return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function edgeBase() {
+    const inp = $('edge-url-inp');
+    return ((inp && inp.value.trim()) || 'http://127.0.0.1:8787').replace(/\/+$/, '');
+  }
+  function edgeToken() {
+    const inp = $('edge-tok-inp');
+    return (inp && inp.value.trim()) || '';
+  }
+  function edgeHeaders(extra) {
+    const h = Object.assign({}, extra || {});
+    const tok = edgeToken();
+    if (tok) h['X-Kwikr-Token'] = tok;
+    return h;
+  }
+  function initEdgeTab() {
+    if (!edgeInited) {
+      edgeInited = true;
+      const savedUrl = sessionStorage.getItem('kwikr_edge_url') || 'http://127.0.0.1:8787';
+      const savedTok = sessionStorage.getItem('kwikr_edge_tok') || '';
+      if ($('edge-url-inp')) $('edge-url-inp').value = savedUrl;
+      if ($('edge-tok-inp')) $('edge-tok-inp').value = savedTok;
+      if ($('btn-edge-refresh')) $('btn-edge-refresh').onclick = () => refreshEdgeServices();
+    }
+    refreshEdgeServices();
+  }
+  async function refreshEdgeServices() {
+    const base = edgeBase();
+    const tok = edgeToken();
+    sessionStorage.setItem('kwikr_edge_url', base);
+    sessionStorage.setItem('kwikr_edge_tok', tok);
+    const statusEl = $('edge-node-status');
+    const capsEl = $('edge-caps-row');
+    const grantsEl = $('edge-grants-list');
+    const svcEl = $('edge-services-list');
+    const wolEl = $('edge-wol-list');
+    if (!statusEl) return;
+    statusEl.textContent = t('查询中…', 'Loading…');
+    try {
+      const hRes = await fetch(base + '/api/health', { headers: edgeHeaders() });
+      const h = await hRes.json();
+      if (!hRes.ok || !h.ok) throw new Error(h.error || ('HTTP ' + hRes.status));
+      statusEl.textContent = `${h.nodeName || 'Edge'} · v${h.version || '1.0'} · ${h.uptimeSec || 0}s`;
+      const caps = h.capabilities || {};
+      capsEl.innerHTML = Object.entries(caps).map(([k, v]) =>
+        `<span class="pill-btn" style="height:26px;font-size:11px;cursor:default;color:${v ? 'var(--ok)' : 'var(--muted)'};">${escEdge(k)}: ${v ? 'ON' : 'OFF'}</span>`
+      ).join('') + (h.directUpgraded ? `<span class="pill-btn" style="height:26px;font-size:11px;cursor:default;">direct: ${h.directUpgraded}</span>` : '');
+
+      // Grants (masked, never includes secret)
+      try {
+        const gRes = await fetch(base + '/api/grants', { headers: edgeHeaders() });
+        if (gRes.ok) {
+          const gData = await gRes.json();
+          const list = gData.grants || [];
+          grantsEl.innerHTML = list.length ? list.map((g) =>
+            `<div class="identity-card" style="padding:12px 14px;gap:8px;">
+              <div><strong>${escEdge(g.id)}</strong> <span style="font-size:12px;color:var(--muted);">${escEdge((g.scopes || []).join(', '))}</span></div>
+              <div style="font-size:11.5px;color:var(--muted);">${g.expired ? t('已过期', 'Expired') : (g.expiresAt ? escEdge(g.expiresAt.slice(0, 10)) : t('长期有效', 'No expiry'))}</div>
+            </div>`
+          ).join('') : `<div style="font-size:12.5px;color:var(--muted);">${t('未配置细粒度 Grant 令牌', 'No scoped grant tokens configured')}</div>`;
+        } else {
+          grantsEl.innerHTML = `<div style="font-size:12.5px;color:var(--muted);">${t('需管理员 Token 查看 Grants', 'Admin token required for Grants')}</div>`;
+        }
+      } catch (_) {
+        grantsEl.innerHTML = `<div style="font-size:12.5px;color:var(--muted);">${t('无法读取 Grants', 'Grants unavailable')}</div>`;
+      }
+
+      // Funnels & SSH targets
+      const funnels = (h.funnels || []).map((name) => {
+        const u = `${base}/ktp-funnel/${encodeURIComponent(name)}/`;
+        return `<div class="identity-card" style="padding:12px 14px;gap:8px;">
+          <div><strong>Funnel · ${escEdge(name)}</strong><div style="font-size:11.5px;color:var(--muted);font-family:var(--mono);">${escEdge(u)}</div></div>
+          <div class="row-wrap" style="gap:6px;">
+            <a class="pill-btn" href="${escEdge(u)}" target="_blank" rel="noopener noreferrer" style="height:28px;text-decoration:none;">${t('打开', 'Open')}</a>
+            <button type="button" class="pill-btn" data-edge-copy="${escEdge(u)}" style="height:28px;">${t('复制', 'Copy')}</button>
+          </div>
+        </div>`;
+      });
+      const sshs = (h.sshTargets || []).map((name) => {
+        const cmd = `ssh -o ProxyCommand="edge-ssh-proxy -server ${base.replace(/^https?:\/\//, '')} -target ${name}" user@local`;
+        return `<div class="identity-card" style="padding:12px 14px;gap:8px;">
+          <div><strong>KTP Shell · ${escEdge(name)}</strong><div style="font-size:11.5px;color:var(--muted);font-family:var(--mono);">/ktp-ssh → ${escEdge(name)}</div></div>
+          <button type="button" class="pill-btn" data-edge-copy="${escEdge(cmd)}" style="height:28px;">${t('复制命令', 'Copy')}</button>
+        </div>`;
+      });
+      svcEl.innerHTML = [...funnels, ...sshs].join('') || `<div style="font-size:12.5px;color:var(--muted);">${t('无 Funnel 或 Shell 目标', 'No Funnel or Shell targets exposed')}</div>`;
+      svcEl.querySelectorAll('[data-edge-copy]').forEach((b) => {
+        b.onclick = () => { navigator.clipboard?.writeText(b.dataset.edgeCopy); toast(t('已复制', 'Copied')); };
+      });
+
+      // WOL buttons
+      const wols = h.wolHosts || [];
+      wolEl.innerHTML = wols.length ? wols.map((name) =>
+        `<button type="button" class="btn" data-wol="${escEdge(name)}" style="height:32px;">WOL · ${escEdge(name)}</button>`
+      ).join('') : `<span style="font-size:12.5px;color:var(--muted);">${t('无 WOL 主机', 'No WOL hosts configured')}</span>`;
+      wolEl.querySelectorAll('[data-wol]').forEach((b) => {
+        b.onclick = async () => {
+          try {
+            const res = await fetch(base + '/api/wol', {
+              method: 'POST',
+              headers: edgeHeaders({ 'Content-Type': 'application/json' }),
+              body: JSON.stringify({ name: b.dataset.wol }),
+            });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            toast(`${t('已发送唤醒包', 'WOL sent')}: ${b.dataset.wol}`);
+          } catch (e) { toast(fmtErr(e)); }
+        };
+      });
+    } catch (err) {
+      statusEl.textContent = t('未连接', 'Offline');
+      capsEl.innerHTML = `<span style="font-size:12px;color:var(--danger);">${escEdge(err?.message || String(err))}</span>`;
+    }
   }
 })();

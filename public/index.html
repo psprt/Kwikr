@@ -1958,6 +1958,10 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/><circle cx="12" cy="10" r="2.2"/></svg>
         <span data-zh>远程协助</span><span data-en>Assist</span>
       </button>
+      <button type="button" class="ws-tab" data-tab="edge">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/></svg>
+        <span data-zh>边缘服务</span><span data-en>Edge</span>
+      </button>
     </nav>
 
     <!-- TAB 1: TRANSFER -->
@@ -2260,6 +2264,47 @@
           <canvas id="vnc-canvas" width="640" height="360"></canvas>
         </div>
       </div>
+    </div>
+
+    <!-- TAB 6: EDGE SERVICES (KTP/1) -->
+    <div class="ws-view" id="view-edge">
+      <div class="identity-card" style="flex-direction:column;align-items:stretch;gap:12px;">
+        <div class="sec-head">
+          <span class="sec-title">
+            <span data-zh>KTP/1 边缘服务节点</span><span data-en>KTP/1 Edge Services Node</span>
+          </span>
+          <span class="sec-count" id="edge-node-status">—</span>
+        </div>
+        <div class="row-wrap" style="gap:8px;">
+          <input id="edge-url-inp" type="url" placeholder="http://127.0.0.1:8787" style="flex:2;min-width:200px;height:34px;padding:0 10px;border-radius:9px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);" />
+          <input id="edge-tok-inp" type="password" placeholder="Token (optional)" autocomplete="off" style="flex:1;min-width:140px;height:34px;padding:0 10px;border-radius:9px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);" />
+          <button type="button" class="btn primary" id="btn-edge-refresh" style="height:34px;">
+            <span data-zh>连接 / 刷新</span><span data-en>Connect / Refresh</span>
+          </button>
+        </div>
+        <div class="row-wrap" id="edge-caps-row" style="gap:6px;"></div>
+      </div>
+
+      <section style="display:flex;flex-direction:column;gap:10px;">
+        <div class="sec-head">
+          <span class="sec-title"><span data-zh>访问授权 (KTP Grants)</span><span data-en>Access Grants (KTP Grants)</span></span>
+        </div>
+        <div class="tx-list" id="edge-grants-list"></div>
+      </section>
+
+      <section style="display:flex;flex-direction:column;gap:10px;">
+        <div class="sec-head">
+          <span class="sec-title"><span data-zh>反向代理 (KTP Funnel) &amp; 终端隧道 (KTP Shell)</span><span data-en>Reverse Proxy (Funnel) &amp; Shell Targets</span></span>
+        </div>
+        <div class="tx-list" id="edge-services-list"></div>
+      </section>
+
+      <section style="display:flex;flex-direction:column;gap:10px;">
+        <div class="sec-head">
+          <span class="sec-title"><span data-zh>网络唤醒 (Wake-on-LAN)</span><span data-en>Wake-on-LAN</span></span>
+        </div>
+        <div class="row-wrap" id="edge-wol-list" style="gap:8px;"></div>
+      </section>
     </div>
 
   </main>
