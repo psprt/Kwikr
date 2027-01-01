@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	edgeVersion = "1.0.0"
+	edgeVersion = "1.1.0"
 	ktpAppVer   = "1.0.0"
 )
 

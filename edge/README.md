@@ -1,8 +1,8 @@
 # kwikr-edge
 
-`kwikr-edge` 是一个**零第三方依赖的单文件 Go 边缘节点**（`v1.0.0`），专为 OpenWrt 路由器（如 GL-MT5000 / `arm64`）、NAS 或轻量 Linux 主机设计，完整实现 Kwikr `KTP/1`（App `v1.0.0`）信令中继与端到端加密虚拟节点。
+`kwikr-edge` 是一个**零第三方依赖的单文件 Go 边缘节点**（`v1.1.0`），专为 OpenWrt 路由器（如 GL-MT5000 / `arm64`）、NAS 或轻量 Linux 主机设计，完整实现 Kwikr `KTP/1`（App `v1.0.0`）信令中继与端到端加密虚拟节点。
 
-A zero-dependency single-binary Go daemon (`v1.0.0`) implementing the Kwikr `KTP/1` (App `v1.0.0`) signaling relay, hardened gateway, and an always-on headless E2EE peer for OpenWrt routers, NAS boxes, and lightweight Linux hosts.
+A zero-dependency single-binary Go daemon (`v1.1.0`) implementing the Kwikr `KTP/1` (App `v1.0.0`) signaling relay, hardened gateway, and an always-on headless E2EE peer for OpenWrt routers, NAS boxes, and lightweight Linux hosts.
 
 ## 功能特性 / Features
 
@@ -15,7 +15,10 @@ A zero-dependency single-binary Go daemon (`v1.0.0`) implementing the Kwikr `KTP
   - `/tcp?host=<h>&port=<p>` — WebSocket ↔ TCP 桥接（供 WebSSH / VNC 使用），支持 `authToken` 鉴权、目标 CIDR 白名单与防 DNS 重绑定。
   - `/api/proxy?url=<encoded>` — CORS 代理（供 WebDAV / S3 使用），禁止重定向与回环 / 云元数据 SSRF。
   - `/api/wol` — 受鉴权保护的 Wake-on-LAN HTTP 接口（`GET` 列出主机名，`POST` 发送魔术包）。
-  - `/api/health` — 健康检查与能力声明（`edge: true`、`capabilities.turn`）。
+  - `/api/health` — 健康检查与能力声明（`edge: true`、`capabilities.{grants,funnel,ssh,turn}`）。
+  - `/api/grants` — 脱敏查询分域/可过期访问令牌元数据（绝不回传 `secret`）。
+  - `/ktp-funnel/<name>/...` — 受 `funnel` scope 鉴权保护的本地 HTTP/WS 反向代理（剥离前缀与鉴权头）。
+  - `/ktp-ssh` — 受 `ssh` scope 鉴权保护的命名目标 E2EE SSH/TCP 隧道（支持 `dir-v1` 双向独立密钥与 grant salt 绑定）。
 - **选配内置纯 Go STUN/TURN UDP 服务器（RFC 5389 / RFC 5766）**：
   - 默认关闭（`"turn.enabled": false`），开启后所有 WebRTC 音视频 / DataChannel UDP 流量均可走家宽公网中继穿透。
   - 支持静态长期凭据（`username` + `password`）或 TURN REST 临时 HMAC-SHA1 凭据（`sharedSecret`）。

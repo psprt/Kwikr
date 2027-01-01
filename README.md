@@ -19,7 +19,7 @@
 - **Remote Assist (`远程协助`)**: Unified two-track assistance — **Live Web Assist** (**smooth Catmull-Rom continuous laser pointer trails**, viewer-hidden floating **Document PiP Laser HUD**, optional **OS-level laser overlay** via companion `/laser` with capture exclusion, and encrypted voice toggle) and **VNC (RFB 3.3/3.7/3.8)** with single-file zero-dependency Python companion (`companion/kwikr-companion.py`) including a built-in LAN `/tcp` WebSocket bridge.
 - **Cross-Platform Craft**: Complete `中文 / EN` parity with reactive observer sync and disciplined CJK-number spacing, accurate iOS vs iPadOS Safari detection, flat inline SVG iconography, unified SVG `<select>` arrows across all controls (including the Control Board), strict `deviceId` peer deduplication (zero ghost/duplicate call tiles or jump-switching), network-first HTML Service Worker (`kwikr-shell-v36`), full-bleed opaque Safari favicons, and responsive mobile/tablet layouts.
 
-## Self-Hosted Edge Node (`edge/` · `kwikr-edge` `v1.0.0`)
+## Self-Hosted Edge Node (`edge/` · `kwikr-edge` `v1.1.0`)
 
 A zero-dependency single-binary **Go** daemon statically linked for OpenWrt (`musl`), NAS boxes, and lightweight Linux hosts (`linux/arm64` **6.44 MiB**, `linux/amd64` **6.84 MiB** — shown as `6.44 MB` / `6.84 MB` on GitHub Releases):
 
