@@ -240,7 +240,7 @@
     <div class="panel" id="p-tl">
       <div id="toolsEmpty" class="card muted"><span data-zh>连接后端后显示诊断工具</span><span data-en>Connect to a controller to use diagnostics</span></div>
 
-      <!-- External Controller Tools (sing-box / mihomo / Clash) -->
+      <!-- External Controller Tools -->
       <div id="toolsExt" class="tools-grid" style="display:none;">
         <div class="card">
           <strong>DNS 查询 / Query</strong>
@@ -724,9 +724,7 @@
       } catch(_) {}
       const [v, cfg] = await Promise.all([api('GET', '/version', undefined, 3000), api('GET', '/configs', undefined, 3000).catch(() => ({}))]);
       if (v && typeof v === 'object' && 'version' in v) {
-        const vs = String(v.version || '').toLowerCase();
-        const core = vs.includes('sing-box') ? 'sing-box' : (vs.includes('mihomo') ? 'mihomo' : 'clash');
-        return { core, version: String(v.version || core), cfg: cfg || {} };
+        return { core: 'controller', version: String(v.version || 'Controller'), cfg: cfg || {} };
       }
       throw new Error(t('无法识别控制器 API', 'Unrecognized controller API'));
     }

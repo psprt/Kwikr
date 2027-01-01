@@ -32,4 +32,4 @@ KTP/1 is a lightweight, proxy-immune hybrid transfer, multi-party media, and rem
 - `/ktp-exit` · `/ktp-exit/info` (**KTP Egress**): Authenticated TCP & UDP-over-KTP egress tunnel with optional **KTP Direct** UDP upgrade (600ms probe with automatic WS relay fallback).
 
 ## 5. Control Board Integration (`Kwik Board`)
-- Kwikr embeds a unified Control Board tab (`auto-detect` for Kwik Control API and Clash/Mihomo-compatible controllers) alongside the standalone zero-dependency offline panel `/board` (`board.html`), also embedded by Kwik at same-origin `/ui/` to avoid browser HTTPS→HTTP Mixed Content blocks (notably on iOS Safari).
+- Kwikr embeds a unified Control Board tab (`auto-detect` for Kwik Control API and standard External Controller APIs) alongside the standalone zero-dependency offline panel `/board` (`board.html`), also embedded by Kwik at same-origin `/ui/` to avoid browser HTTPS→HTTP Mixed Content blocks (notably on iOS Safari).

@@ -1,6 +1,6 @@
 /**
  * Kwikr Control Board
- * Unified adapter auto-detecting Kwik Control API, sing-box, mihomo, and Clash External Controllers.
+ * Unified adapter auto-detecting Kwik Control API and standard External Controllers.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -23,7 +23,7 @@
     inited: false,
     api: 'http://127.0.0.1:10811',
     secret: '',
-    detectedCore: '',     // 'kwik' | 'sing-box' | 'mihomo' | 'clash'
+    detectedCore: '',     // 'kwik' | 'external'
     detectedVersion: '',
     connected: false,
     statusKind: '',
@@ -136,7 +136,7 @@
     const h = {};
     if (hasBody) h['Content-Type'] = 'application/json';
     if (state.secret) {
-      // Standard Authorization Bearer avoids CORS preflight failures on sing-box/mihomo;
+      // Standard Authorization Bearer avoids CORS preflight failures on external controllers;
       // Kwik also accepts Authorization: Bearer natively.
       h['Authorization'] = 'Bearer ' + state.secret;
     }
@@ -187,9 +187,7 @@
   function coreDisplayName(kind) {
     switch (kind) {
       case 'kwik': return 'Kwik';
-      case 'sing-box': return 'sing-box';
-      case 'mihomo': return 'mihomo';
-      case 'clash': return 'Clash';
+      case 'external': return 'Controller';
       default: return '';
     }
   }
@@ -265,7 +263,7 @@
     const isKwik = state.detectedCore === 'kwik';
     const hasCore = Boolean(state.detectedCore);
     if ($('kb-kwik-controls')) $('kb-kwik-controls').style.display = isKwik ? 'flex' : 'none';
-    if ($('kb-clash-controls')) $('kb-clash-controls').style.display = (!isKwik && hasCore) ? 'flex' : 'none';
+    if ($('kb-ext-controls')) $('kb-ext-controls').style.display = (!isKwik && hasCore) ? 'flex' : 'none';
     if ($('kb-extras-kwik')) $('kb-extras-kwik').style.display = isKwik ? 'flex' : 'none';
     if ($('kb-extras-ext')) $('kb-extras-ext').style.display = (!isKwik && hasCore) ? 'flex' : 'none';
     const badge = $('kb-core-badge');
@@ -293,22 +291,13 @@
 
     // 2. Probe External Controller /version + /configs in parallel
     const [verRes, cfgRes] = await Promise.allSettled([
-      req('clash', 'GET', '/version', undefined, 3000),
-      req('clash', 'GET', '/configs', undefined, 3000),
+      req('external', 'GET', '/version', undefined, 3000),
+      req('external', 'GET', '/configs', undefined, 3000),
     ]);
     if (verRes.status === 'fulfilled' && verRes.value && typeof verRes.value === 'object' && 'version' in verRes.value) {
       const v = verRes.value;
       const cfg = (cfgRes.status === 'fulfilled' && cfgRes.value && typeof cfgRes.value === 'object') ? cfgRes.value : {};
-      const vs = String(v.version || '').toLowerCase();
-      let kind = 'clash';
-      if (vs.includes('sing-box')) {
-        kind = 'sing-box';
-      } else if (vs.includes('mihomo') || (v.meta === true && ('mixed-port' in cfg || 'socks-port' in cfg || 'bind-address' in cfg))) {
-        kind = 'mihomo';
-      } else if (v.meta === true) {
-        kind = 'sing-box';
-      }
-      return { kind, version: String(v.version || ''), cfg };
+      return { kind: 'external', version: String(v.version || ''), cfg };
     }
     throw new Error(t('无法识别控制器 API（请检查地址、Secret 与 CORS）', 'Could not detect controller API (check URL, secret, and CORS)'));
   }
@@ -519,7 +508,7 @@
     renderKwikExtras();
   }
 
-  /* ---------------- External Controller Adapter (sing-box / mihomo / Clash) ---------------- */
+  /* ---------------- External Controller Adapter ---------------- */
   async function connectExternalController(initialCfg) {
     state.runtimeCfg = initialCfg || {};
     state.mode = String(state.runtimeCfg.mode || 'rule').trim() || 'rule';
@@ -539,7 +528,7 @@
     if (rulesRes.status === 'fulfilled' && rulesRes.value) {
       state.rules = rulesRes.value.rules || [];
     }
-    // Re-sync mode list using both /configs mode-list and any ClashMode rules
+    // Re-sync mode list using both /configs mode-list and any custom mode rules
     state.modes = extractModes(state.runtimeCfg, state.rules);
     renderModeButtons();
     state.ruleProviders = (rpRes.status === 'fulfilled' && rpRes.value && rpRes.value.providers)
@@ -769,11 +758,11 @@
     if (out.length === 0) {
       for (const fallback of ['rule', 'global', 'direct']) add(fallback);
     }
-    // Safety net: also discover custom clash_mode values referenced in /rules (e.g. "tailscale")
+    // Safety net: also discover custom mode values referenced in /rules
     if (Array.isArray(rules)) {
       for (const r of rules) {
         const typ = String(r?.type || '').toLowerCase();
-        if (typ === 'clashmode' || typ === 'clash_mode') {
+        if (typ.endsWith('mode')) {
           add(r?.payload);
         }
       }
@@ -1050,7 +1039,7 @@
     if (!g) return;
     toast(`${t('测速中', 'Testing')}: ${groupName}…`);
     const url = delayTestUrl();
-    // Try batch /group/{name}/delay first (faster on mihomo/sing-box); fall back to per-node probes.
+    // Try batch /group/{name}/delay first; fall back to per-node probes.
     let batchOK = false;
     try {
       const res = await req(state.detectedCore, 'GET', `/group/${encodeURIComponent(groupName)}/delay?timeout=5000&url=${encodeURIComponent(url)}`, undefined, 8000);
