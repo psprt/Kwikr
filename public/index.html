@@ -1798,7 +1798,8 @@
     .kb-hint { display: none; padding: 9px 12px; border-radius: 10px; background: var(--warn-soft); color: var(--ink); font-size: 12px; }
     .kb-hint-row { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
     .kb-hint-text { flex: 1 1 200px; min-width: 0; line-height: 1.45; }
-    .kb-hint-btn { height: 28px; font-size: 11.5px; flex-shrink: 0; white-space: nowrap; }
+    .kb-hint-btn { height: 28px; font-size: 11.5px; flex-shrink: 0; white-space: nowrap; text-decoration: none; display: inline-flex; align-items: center; }
+    .kb-hint-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     @media (max-width: 760px) {
       .kb-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .kb-node-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -2402,11 +2403,14 @@
         </div>
         <div class="kb-hint" id="kb-mixed-hint">
           <div class="kb-hint-row">
-            <span class="kb-hint-text">
-              <span data-zh>HTTPS 下直连 HTTP 控制器可能被浏览器拦截，建议改用 <code>localhost</code> 或挂载离线面板。</span>
-              <span data-en>HTTPS may block HTTP controllers — try <code>localhost</code> or mount the offline board.</span>
+            <span class="kb-hint-text" id="kb-mixed-hint-text">
+              <span data-zh>HTTPS 下直连 HTTP 控制器可能被浏览器拦截，建议改用 <code>localhost</code> 或打开同源 <code>/ui</code>。</span>
+              <span data-en>HTTPS may block HTTP controllers — try <code>localhost</code> or open same-origin <code>/ui</code>.</span>
             </span>
-            <button type="button" class="pill-btn kb-hint-btn" id="kb-btn-dl-offline"><span data-zh>下载离线面板</span><span data-en>Offline Board</span></button>
+            <div class="kb-hint-actions">
+              <a class="pill-btn kb-hint-btn" id="kb-btn-open-ui" href="#" target="_blank" rel="noopener" style="display:none;"><span data-zh>打开内置面板</span><span data-en>Open /ui</span></a>
+              <button type="button" class="pill-btn kb-hint-btn" id="kb-btn-dl-offline"><span data-zh>下载离线面板</span><span data-en>Offline Board</span></button>
+            </div>
           </div>
         </div>
         <div id="kb-profiles-list" style="display:flex;flex-direction:column;gap:6px;"></div>
@@ -4050,11 +4054,12 @@
           toast(t('已在此标签页重新接管连接', 'Reclaimed connection in this tab'));
           return;
         }
+        if (client.connected && !client.rttMs) client.ensureAlive(true);
         updateDiagnostics();
         $('modal-diag').classList.add('open');
       };
       $('btn-diag-refresh').onclick = () => {
-        client.ensureAlive();
+        client.ensureAlive(true);
         updateDiagnostics();
         toast(t('已发送探测心跳', 'Connection probed'));
       };

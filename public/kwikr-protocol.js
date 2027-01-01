@@ -721,6 +721,8 @@
           pubKey: this.pubJwk
         }));
         clearBgInterval(this.pingTimer);
+        // Send an immediate initial ping so Diagnostics RTT populates right after connect.
+        try { ws.send(JSON.stringify({ type: 'ping', t: performance.now() })); } catch (_) {}
         this.pingTimer = createBgInterval(() => {
           if (ws.readyState !== WebSocket.OPEN) return;
           // Sleep-safe ping -> pong deadline heartbeat (no wall-clock drift kill after mobile sleep!)
@@ -838,7 +840,7 @@
       this._sendSignal(peerId, kind, { sessionId, reason: 'not-found' });
     }
 
-    ensureAlive() {
+    ensureAlive(force = false) {
       if (this.destroyed || this.replaced) return;
       if (this.ws && this.ws.readyState === WebSocket.CONNECTING) return;
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
@@ -846,7 +848,7 @@
         this.connect();
         return;
       }
-      if (this._lastRxAt && Date.now() - this._lastRxAt < 8000) return;
+      if (!force && this._lastRxAt && Date.now() - this._lastRxAt < 8000) return;
       clearTimeout(this._pongTimer);
       const sendProbe = () => {
         try {
@@ -1564,8 +1566,11 @@
         clearTimeout(this._pongTimer);
         this._pongTimer = null;
         this._pongRetried = false;
-        this.rttMs = Math.max(1, Math.round(performance.now() - Number(msg.t || 0)));
-        this._emit('rtt', { rttMs: this.rttMs });
+        const sentAt = Number(msg.t);
+        if (Number.isFinite(sentAt) && sentAt > 0) {
+          this.rttMs = Math.max(1, Math.round(performance.now() - sentAt));
+          this._emit('rtt', { rttMs: this.rttMs });
+        }
         return;
       }
       if (msg.type === 'welcome') {

@@ -13,8 +13,9 @@
 
   const PROFILES_KEY = 'kwikr_board_profiles';
   const LAST_KEY = 'kwikr_board_last';
-  const GROUP_TYPES = new Set(['selector', 'urltest', 'fallback', 'loadbalance', 'relay', 'url-test', 'load-balance']);
+  const GROUP_TYPES = new Set(['selector', 'urltest', 'fallback', 'smart', 'loadbalance', 'relay', 'url-test', 'load-balance']);
   const IS_SAFARI = /^((?!chrome|crios|fxios|android).)*safari/i.test(navigator.userAgent || '');
+  const IS_IOS = /iPad|iPhone|iPod/i.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
   const CHEV_SVG = '<svg class="kb-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>';
 
@@ -205,6 +206,22 @@
     const normalized = normalizeApiUrl(urlStr);
     const shouldShow = location.protocol === 'https:' && /^http:\/\//i.test(normalized);
     showMixedHint(shouldShow);
+    const openBtn = $('kb-btn-open-ui');
+    if (openBtn) {
+      if (shouldShow && /^http:\/\//i.test(normalized)) {
+        openBtn.href = normalized.replace(/\/+$/, '') + '/ui/';
+        openBtn.style.display = 'inline-flex';
+      } else {
+        openBtn.style.display = 'none';
+      }
+    }
+    const hintText = $('kb-mixed-hint-text');
+    if (hintText && shouldShow && IS_IOS) {
+      hintText.innerHTML = t(
+        'iOS Safari 禁止从 HTTPS 读取 HTTP 控制器。请点右侧直接打开同源内置面板，或为控制器启用 HTTPS。',
+        'iOS Safari blocks HTTP controllers from HTTPS. Open the same-origin /ui panel directly, or enable HTTPS.'
+      );
+    }
   }
 
   function isMixedContentRisk(urlStr) {
