@@ -140,8 +140,8 @@
     </div>
 
     <div class="card row">
-      <input id="inpApi" type="text" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" style="flex:2;min-width:200px;" placeholder="http://127.0.0.1:9090 / brume.local:9090 / https://brume" />
-      <input id="inpSec" type="password" style="flex:1;min-width:120px;" placeholder="Secret (optional)" autocomplete="off" />
+      <input id="inpApi" type="text" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" style="flex:2;min-width:200px;" placeholder="http://127.0.0.1:10811" />
+      <input id="inpSec" type="password" style="flex:1;min-width:120px;" placeholder="Secret（可选）" autocomplete="off" />
       <button id="btnConn" class="primary" type="button"><span data-zh>连接</span><span data-en>Connect</span></button>
     </div>
 
@@ -330,6 +330,7 @@
 
     const S = {
       api: '', secret: '', core: '', tab: 'ov', mode: 'rule', modes: ['rule','global','direct'],
+      statCls: '', statZh: '未连接', statEn: 'Disconnected',
       groups: [], expanded: new Set(), sortDelay: false, rules: [], conns: [], logs: [],
       ruleProviders: [], proxyProviders: [],
       tx: new Array(60).fill(0), rx: new Array(60).fill(0),
@@ -355,7 +356,7 @@
     }
 
     function normalizeApiUrl(raw) {
-      let s = String(raw || '').trim() || location.origin;
+      let s = String(raw || '').trim() || ((location.protocol === 'http:' && location.hostname) ? location.origin : 'http://127.0.0.1:10811');
       if (!/^https?:\/\//i.test(s)) {
         const hasPort = /:\d+(\/|$)/.test(s);
         const hostOnly = s.split('/')[0].split(':')[0].toLowerCase();
@@ -374,8 +375,13 @@
           out.push(lu.toString().replace(/\/+$/, ''));
         }
         if (isBareHostname(u.hostname)) {
-          const fl = new URL(urlStr); fl.protocol = u.protocol === 'https:' ? 'http:' : 'https:';
-          out.push(fl.toString().replace(/\/+$/, ''));
+          if (location.protocol === 'https:' && u.protocol === 'http:') {
+            const up = new URL(urlStr); up.protocol = 'https:';
+            out.push(up.toString().replace(/\/+$/, ''));
+          } else if (location.protocol !== 'https:') {
+            const fl = new URL(urlStr); fl.protocol = u.protocol === 'https:' ? 'http:' : 'https:';
+            out.push(fl.toString().replace(/\/+$/, ''));
+          }
         }
       } catch(_) {}
       return out;
@@ -412,8 +418,24 @@
     }
 
     function setStat(cls, z, e) {
-      $('dot').className = 'dot ' + (cls || '');
+      S.statCls = cls || '';
+      S.statZh = z;
+      S.statEn = e;
+      $('dot').className = 'dot ' + S.statCls;
       $('statusTxt').textContent = t(z, e);
+    }
+
+    function applyLang() {
+      $('inpSec').placeholder = t('Secret（可选）', 'Secret (optional)');
+      $('fltPx').placeholder = t('搜索策略组 / 节点…', 'Search groups / nodes…');
+      $('fltCn').placeholder = t('筛选目标 / 规则 / 链路…', 'Filter host / rule / chain…');
+      $('fltRl').placeholder = t('筛选规则…', 'Filter rules…');
+      $('fltLg').placeholder = t('搜索日志…', 'Search logs…');
+      $('btnSortDelay').textContent = S.sortDelay ? t('排序: 延迟', 'Sort: Delay') : t('排序: 默认', 'Sort: Default');
+      $('btnPauseChart').textContent = S.chartPaused ? t('继续', 'Resume') : t('暂停', 'Pause');
+      $('btnPauseCn').textContent = S.connsPaused ? t('继续', 'Resume') : t('暂停', 'Pause');
+      $('btnPauseLg').textContent = S.logsPaused ? t('继续', 'Resume') : t('暂停', 'Pause');
+      setStat(S.statCls, S.statZh, S.statEn);
     }
 
     function pushRate(up, down) {
@@ -896,7 +918,7 @@
       const next = isZh() ? 'en' : 'zh';
       document.documentElement.setAttribute('data-lang', next);
       try { localStorage.setItem('kb_off_lang', next); } catch(_) {}
-      $('btnSortDelay').textContent = S.sortDelay ? t('排序: 延迟', 'Sort: Delay') : t('排序: 默认', 'Sort: Default');
+      applyLang();
       renderGroups(); renderLogs();
     };
     $('btnTheme').onclick = () => {
@@ -907,8 +929,9 @@
 
     const savedApi = localStorage.getItem('kb_off_api');
     const savedSec = localStorage.getItem('kb_off_sec');
-    $('inpApi').value = (location.protocol === 'http:' && location.hostname) ? location.origin : (savedApi || 'http://localhost:9090');
+    $('inpApi').value = (location.protocol === 'http:' && location.hostname) ? location.origin : (savedApi || 'http://127.0.0.1:10811');
     if (savedSec) $('inpSec').value = savedSec;
+    applyLang();
     if (location.protocol === 'http:' && location.hostname) connect();
   })();
   </script>

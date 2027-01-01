@@ -2355,7 +2355,7 @@
         </div>
         <div class="row-wrap" style="gap:8px;">
           <input id="edge-url-inp" type="url" placeholder="http://127.0.0.1:8787" style="flex:2;min-width:200px;height:34px;padding:0 10px;border-radius:9px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);" />
-          <input id="edge-tok-inp" type="password" placeholder="Token (optional)" autocomplete="off" style="flex:1;min-width:140px;height:34px;padding:0 10px;border-radius:9px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);" />
+          <input id="edge-tok-inp" type="password" data-ph-zh="Token（可选）" data-ph-en="Token (optional)" placeholder="Token（可选）" autocomplete="off" style="flex:1;min-width:140px;height:34px;padding:0 10px;border-radius:9px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);" />
           <button type="button" class="btn primary" id="btn-edge-refresh" style="height:34px;">
             <span data-zh>连接 / 刷新</span><span data-en>Connect / Refresh</span>
           </button>
@@ -2396,16 +2396,16 @@
           </div>
         </div>
         <div class="row-wrap" style="gap:8px;">
-          <input id="kb-api-inp" class="kb-inp" type="text" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" value="http://127.0.0.1:10811" placeholder="http://127.0.0.1:9090 / brume.local:9090 / https://brume" style="flex:2;min-width:210px;" />
-          <input id="kb-secret-inp" class="kb-inp" type="password" placeholder="Secret / Token" autocomplete="off" style="flex:1;min-width:120px;" />
+          <input id="kb-api-inp" class="kb-inp" type="text" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" value="http://127.0.0.1:10811" placeholder="http://127.0.0.1:10811" style="flex:2;min-width:210px;" />
+          <input id="kb-secret-inp" class="kb-inp" type="password" data-ph-zh="Secret（可选）" data-ph-en="Secret (optional)" placeholder="Secret（可选）" autocomplete="off" style="flex:1;min-width:120px;" />
           <button type="button" class="btn primary" id="kb-btn-connect" style="height:34px;"><span data-zh>连接</span><span data-en>Connect</span></button>
           <button type="button" class="btn" id="kb-btn-save-prof" style="height:34px;"><span data-zh>保存</span><span data-en>Save</span></button>
         </div>
         <div class="kb-hint" id="kb-mixed-hint">
           <div class="kb-hint-row">
             <span class="kb-hint-text" id="kb-mixed-hint-text">
-              <span data-zh>HTTPS 下直连 HTTP 控制器可能被浏览器拦截，建议改用 <code>localhost</code> 或打开同源 <code>/ui</code>。</span>
-              <span data-en>HTTPS may block HTTP controllers — try <code>localhost</code> or open same-origin <code>/ui</code>.</span>
+              <span data-zh>HTTPS 下浏览器会拦截 HTTP 控制器，请改用 HTTPS 反代或直接打开同源 <code>/ui</code>。</span>
+              <span data-en>HTTPS blocks HTTP controllers — use an HTTPS proxy or open same-origin <code>/ui</code>.</span>
             </span>
             <div class="kb-hint-actions">
               <a class="pill-btn kb-hint-btn" id="kb-btn-open-ui" href="#" target="_blank" rel="noopener" style="display:none;"><span data-zh>打开内置面板</span><span data-en>Open /ui</span></a>

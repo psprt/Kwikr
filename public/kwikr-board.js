@@ -85,7 +85,7 @@
     if (!/^https?:\/\//i.test(s)) {
       const hasPort = /:\d+(\/|$)/.test(s);
       const hostOnly = s.split('/')[0].split(':')[0].toLowerCase();
-      // On HTTPS, bare hostnames without port (e.g. Tailscale MagicDNS "brume") default to https://
+      // On HTTPS, bare hostnames without port (e.g. Tailscale MagicDNS) default to https://
       if (location.protocol === 'https:' && !hasPort && isBareHostname(hostOnly)) {
         s = 'https://' + s;
       } else {
@@ -105,11 +105,17 @@
         lu.hostname = 'localhost';
         cands.push(lu.toString().replace(/\/+$/, ''));
       }
-      // 2. Non-numeric hostname scheme fallback (e.g. brume.local / Tailscale brume)
+      // 2. Non-numeric hostname upgrade: only upgrade http:// -> https:// on HTTPS pages; never downgrade https:// -> http://
       if (isBareHostname(u.hostname)) {
-        const flipped = new URL(urlStr);
-        flipped.protocol = u.protocol === 'https:' ? 'http:' : 'https:';
-        cands.push(flipped.toString().replace(/\/+$/, ''));
+        if (location.protocol === 'https:' && u.protocol === 'http:') {
+          const upgraded = new URL(urlStr);
+          upgraded.protocol = 'https:';
+          cands.push(upgraded.toString().replace(/\/+$/, ''));
+        } else if (location.protocol !== 'https:') {
+          const flipped = new URL(urlStr);
+          flipped.protocol = u.protocol === 'https:' ? 'http:' : 'https:';
+          cands.push(flipped.toString().replace(/\/+$/, ''));
+        }
       }
     } catch (_) {}
     return cands;
@@ -214,13 +220,6 @@
       } else {
         openBtn.style.display = 'none';
       }
-    }
-    const hintText = $('kb-mixed-hint-text');
-    if (hintText && shouldShow && IS_IOS) {
-      hintText.innerHTML = t(
-        'iOS Safari 禁止从 HTTPS 读取 HTTP 控制器。请点右侧直接打开同源内置面板，或为控制器启用 HTTPS。',
-        'iOS Safari blocks HTTP controllers from HTTPS. Open the same-origin /ui panel directly, or enable HTTPS.'
-      );
     }
   }
 
@@ -1252,6 +1251,7 @@
     if ($('kb-btn-pause-chart')) $('kb-btn-pause-chart').textContent = state.chartPaused ? t('继续', 'Resume') : t('暂停', 'Pause');
     if ($('kb-btn-pause-conns')) $('kb-btn-pause-conns').textContent = state.connsPaused ? t('继续', 'Resume') : t('暂停', 'Pause');
     if ($('kb-btn-pause-logs')) $('kb-btn-pause-logs').textContent = state.logsPaused ? t('继续', 'Resume') : t('暂停', 'Pause');
+    if ($('kb-secret-inp')) $('kb-secret-inp').placeholder = t('Secret（可选）', 'Secret (optional)');
     if ($('kb-node-filter')) $('kb-node-filter').placeholder = t('搜索策略组 / 节点…', 'Search groups / nodes…');
     if ($('kb-conn-filter')) $('kb-conn-filter').placeholder = t('筛选目标 / 规则 / 链路…', 'Filter host / rule / chain…');
     if ($('kb-log-filter')) $('kb-log-filter').placeholder = t('搜索日志…', 'Search logs…');
