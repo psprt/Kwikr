@@ -177,8 +177,14 @@
     if (el) el.style.display = show ? 'block' : 'none';
     const tryLocal = $('kb-btn-try-localhost');
     if (tryLocal) {
-      tryLocal.style.display = localhostEquivalent(state.api) ? 'inline-flex' : 'none';
+      tryLocal.style.display = localhostEquivalent(normalizeApiUrl($('kb-api-inp')?.value || state.api)) ? 'inline-flex' : 'none';
     }
+  }
+
+  function syncMixedHint(urlStr) {
+    const normalized = normalizeApiUrl(urlStr);
+    const shouldShow = location.protocol === 'https:' && /^http:\/\//i.test(normalized);
+    showMixedHint(shouldShow);
   }
 
   function isMixedContentRisk(urlStr) {
@@ -206,7 +212,6 @@
     state.wsFallbackActive = false;
     state.connected = false;
     state.prevConnMap = new Map();
-    showMixedHint(false);
   }
 
   function switchSubTab(sub) {
@@ -282,7 +287,7 @@
       localStorage.setItem(LAST_KEY, JSON.stringify({ api: state.api, secret: state.secret }));
     } catch (_) {}
 
-    if (isMixedContentRisk(state.api)) showMixedHint(true);
+    syncMixedHint(state.api);
     setStatus('', '连接中…', 'Connecting…');
     try {
       let det;
@@ -311,7 +316,7 @@
       state.detectedVersion = det.version;
       state.connected = true;
       state.expandedGroups = new Set();
-      showMixedHint(false);
+      syncMixedHint(state.api);
       updateCoreUI();
       if (det.kind === 'kwik') {
         await connectKwik(det.health);
@@ -331,7 +336,7 @@
       updateCoreUI();
       setStatus('err', '连接失败', 'Failed');
       if (isMixedContentRisk(state.api) || (location.protocol === 'https:' && /^http:\/\//i.test(state.api))) {
-        showMixedHint(true);
+        syncMixedHint(state.api);
       }
       toast(`${t('连接失败', 'Connect failed')}: ${err?.message || err}`);
     }
@@ -1239,8 +1244,12 @@
       state.api = location.origin;
     }
 
-    if ($('kb-api-inp')) $('kb-api-inp').value = state.api;
+    if ($('kb-api-inp')) {
+      $('kb-api-inp').value = state.api;
+      $('kb-api-inp').oninput = () => syncMixedHint($('kb-api-inp').value);
+    }
     if ($('kb-secret-inp')) $('kb-secret-inp').value = state.secret;
+    syncMixedHint(state.api);
 
     if ($('kb-btn-connect')) $('kb-btn-connect').onclick = connect;
     if ($('kb-btn-try-localhost')) $('kb-btn-try-localhost').onclick = () => {
