@@ -8,7 +8,7 @@ KTP/1 is a lightweight, proxy-immune hybrid transfer, multi-party media, and rem
 
 ## 2. Binary Envelope, Inner Frames & 3-Tier QoS
 - Outer relay envelope: `[0x12, toLen, toId, fromLen, fromId, inner...]` (server overwrites `fromId`).
-- Inner KTP/1 frame: `[0x4B, 0x01, type, flags, txId(8B), idx(4B), iv(12B), AES-GCM ciphertext+tag]` where `type` is:
+- Inner KTP/1 frame: `[0x4B, 0x01, type, flags, txId(8B), idx(4B), iv(12B), AES-GCM ciphertext+tag]`. The full **28-byte header** (`[0x4B, 0x01, type, flags, txId(8B), idx(4B), iv(12B)]`) is authenticated as AES-256-GCM **AAD** (`additionalData`) so relays cannot tamper with `type`, `flags`, `txId`, or `idx`. For machine-to-machine tunnels (`/ktp-exit`, `/ktp-ssh`), `keyMode: "dir-v1"` derives **separate C2S and S2C keys** via HKDF-SHA-256 and mixes `sha256(authSecret)` into the HKDF salt to cryptographically bind sessions to the grant/token credential (removing reliance on the 16-bit SAS code). `type` is:
   - `0x01` (`FRAME_CHUNK`, Tier 2 bulk, dynamic 48KB/128KB negotiated chunk + AIMD cwnd 16..96 + 6-way parallel RX decrypt with reorder buffer)
   - `0x02` (`FRAME_VIDEO`, Tier 1 adaptive screen/camera video relay)
   - `0x03` (`FRAME_AUDIO`, Tier 0 real-time voice/screen PCM)

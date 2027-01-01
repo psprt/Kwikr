@@ -14,6 +14,7 @@
   const PROFILES_KEY = 'kwikr_board_profiles';
   const LAST_KEY = 'kwikr_board_last';
   const GROUP_TYPES = new Set(['selector', 'urltest', 'fallback', 'loadbalance', 'relay', 'url-test', 'load-balance']);
+  const IS_SAFARI = /^((?!chrome|crios|fxios|android).)*safari/i.test(navigator.userAgent || '');
 
   const CHEV_SVG = '<svg class="kb-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>';
 
@@ -40,6 +41,8 @@
     wsLogs: null,
     wsMemory: null,
     pollTimer: null,
+    extPollTimer: null,
+    wsFallbackActive: false,
     prevUp: 0,
     prevDown: 0,
     prevTs: 0,
@@ -69,6 +72,24 @@
     return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
+  function normalizeApiUrl(raw) {
+    let s = String(raw || '').trim();
+    if (!s) return 'http://127.0.0.1:10811';
+    if (!/^https?:\/\//i.test(s)) s = 'http://' + s;
+    return s.replace(/\/+$/, '');
+  }
+
+  function localhostEquivalent(urlStr) {
+    try {
+      const u = new URL(urlStr);
+      if (u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === '[::1]' || u.hostname === '::1')) {
+        u.hostname = 'localhost';
+        return u.toString().replace(/\/+$/, '');
+      }
+    } catch (_) {}
+    return '';
+  }
+
   function baseUrl() {
     return (state.api || '').trim().replace(/\/+$/, '');
   }
@@ -84,7 +105,8 @@
     const h = {};
     if (hasBody) h['Content-Type'] = 'application/json';
     if (state.secret) {
-      if (core === 'kwik') h['X-Kwik-Secret'] = state.secret;
+      // Standard Authorization Bearer avoids CORS preflight failures on sing-box/mihomo;
+      // Kwik also accepts Authorization: Bearer natively.
       h['Authorization'] = 'Bearer ' + state.secret;
     }
     return h;
@@ -153,6 +175,10 @@
   function showMixedHint(show) {
     const el = $('kb-mixed-hint');
     if (el) el.style.display = show ? 'block' : 'none';
+    const tryLocal = $('kb-btn-try-localhost');
+    if (tryLocal) {
+      tryLocal.style.display = localhostEquivalent(state.api) ? 'inline-flex' : 'none';
+    }
   }
 
   function isMixedContentRisk(urlStr) {
@@ -161,7 +187,10 @@
       const u = new URL(urlStr);
       if (u.protocol !== 'http:') return false;
       const h = u.hostname;
-      return h !== 'localhost' && h !== '127.0.0.1' && h !== '::1';
+      if (h === 'localhost') return false;
+      // Safari treats 127.0.0.1 / [::1] differently from localhost under mixed-content checks
+      if (IS_SAFARI && (h === '127.0.0.1' || h === '::1' || h === '[::1]')) return true;
+      return h !== '127.0.0.1' && h !== '::1' && h !== '[::1]';
     } catch (_) {
       return false;
     }
@@ -173,6 +202,8 @@
       if (state[key]) { try { state[key].close(); } catch (_) {} state[key] = null; }
     }
     if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+    if (state.extPollTimer) { clearInterval(state.extPollTimer); state.extPollTimer = null; }
+    state.wsFallbackActive = false;
     state.connected = false;
     state.prevConnMap = new Map();
     showMixedHint(false);
@@ -244,7 +275,8 @@
   /* ---------------- Connect ---------------- */
   async function connect() {
     disconnect();
-    state.api = ($('kb-api-inp')?.value || '').trim() || 'http://127.0.0.1:10811';
+    state.api = normalizeApiUrl($('kb-api-inp')?.value || '');
+    if ($('kb-api-inp')) $('kb-api-inp').value = state.api;
     state.secret = ($('kb-secret-inp')?.value || '').trim();
     try {
       localStorage.setItem(LAST_KEY, JSON.stringify({ api: state.api, secret: state.secret }));
@@ -253,11 +285,33 @@
     if (isMixedContentRisk(state.api)) showMixedHint(true);
     setStatus('', '连接中…', 'Connecting…');
     try {
-      const det = await detectCore();
+      let det;
+      let autoSwitched = false;
+      try {
+        det = await detectCore();
+      } catch (firstErr) {
+        // Automatic Safari / HTTPS fallback: retry http://127.0.0.1:<port> as http://localhost:<port>
+        const alt = localhostEquivalent(state.api);
+        if (location.protocol === 'https:' && alt) {
+          state.api = alt;
+          try {
+            det = await detectCore();
+            autoSwitched = true;
+            if ($('kb-api-inp')) $('kb-api-inp').value = alt;
+            try { localStorage.setItem(LAST_KEY, JSON.stringify({ api: alt, secret: state.secret })); } catch (_) {}
+          } catch (_) {
+            state.api = normalizeApiUrl($('kb-api-inp')?.value || '');
+            throw firstErr;
+          }
+        } else {
+          throw firstErr;
+        }
+      }
       state.detectedCore = det.kind;
       state.detectedVersion = det.version;
       state.connected = true;
       state.expandedGroups = new Set();
+      showMixedHint(false);
       updateCoreUI();
       if (det.kind === 'kwik') {
         await connectKwik(det.health);
@@ -266,13 +320,19 @@
       }
       const label = coreDisplayName(det.kind);
       setStatus('ok', `已连接 · ${label}`, `Connected · ${label}`);
-      toast(`${t('已连接', 'Connected')}: ${formatCleanVersion(det.kind, det.version)}`);
+      if (autoSwitched) {
+        toast(t(`已自动切换为 ${state.api}（适配 Safari 本地连接）`, `Auto-switched to ${state.api} for Safari compatibility`));
+      } else {
+        toast(`${t('已连接', 'Connected')}: ${formatCleanVersion(det.kind, det.version)}`);
+      }
     } catch (err) {
       state.connected = false;
       state.detectedCore = '';
       updateCoreUI();
       setStatus('err', '连接失败', 'Failed');
-      if (isMixedContentRisk(state.api)) showMixedHint(true);
+      if (isMixedContentRisk(state.api) || (location.protocol === 'https:' && /^http:\/\//i.test(state.api))) {
+        showMixedHint(true);
+      }
       toast(`${t('连接失败', 'Connect failed')}: ${err?.message || err}`);
     }
   }
@@ -461,27 +521,45 @@
     renderRulesAndLogs();
     renderProviders();
 
-    // Open WebSockets for traffic, connections, logs, memory
+    function startExternalPolling() {
+      if (state.extPollTimer || state.wsFallbackActive) return;
+      state.wsFallbackActive = true;
+      refreshExternalConns().catch(() => {});
+      state.extPollTimer = setInterval(() => {
+        if (!state.connected || state.detectedCore === 'kwik' || state.connsPaused) return;
+        refreshExternalConns().catch(() => {});
+      }, 2000);
+    }
+
+    // Open WebSockets for traffic, connections, logs, memory (with automatic HTTP polling fallback for Safari)
+    let trafficWsOpened = false;
     try {
       const wt = new WebSocket(wsUrl('/traffic'));
+      wt.onopen = () => { trafficWsOpened = true; };
       wt.onmessage = (e) => {
         try {
           const d = JSON.parse(e.data);
           pushTraffic(Number(d.up) || 0, Number(d.down) || 0);
         } catch (_) {}
       };
+      wt.onerror = () => { if (!trafficWsOpened) startExternalPolling(); };
       state.wsTraffic = wt;
-    } catch (_) {}
+    } catch (_) {
+      startExternalPolling();
+    }
 
+    let connsWsOpened = false;
     try {
       const wc = new WebSocket(wsUrl('/connections'));
+      wc.onopen = () => { connsWsOpened = true; };
       wc.onmessage = (e) => {
         if (state.connsPaused) return;
         try { parseExternalConns(JSON.parse(e.data)); } catch (_) {}
       };
+      wc.onerror = () => { if (!connsWsOpened) startExternalPolling(); };
       state.wsConns = wc;
     } catch (_) {
-      refreshExternalConns().catch(() => {});
+      startExternalPolling();
     }
 
     try {
@@ -598,6 +676,17 @@
         state.closedConns.unshift(prev);
         if (state.closedConns.length > 100) state.closedConns.pop();
       }
+    }
+    // When polling fallback is active, synthesize live TX/RX throughput from total counters
+    if (state.wsFallbackActive) {
+      const now = Date.now();
+      if (state.prevTs > 0 && now > state.prevTs) {
+        const dt = (now - state.prevTs) / 1000;
+        pushTraffic(Math.max(0, (up - state.prevUp) / dt), Math.max(0, (down - state.prevDown) / dt));
+      }
+      state.prevUp = up;
+      state.prevDown = down;
+      state.prevTs = now;
     }
     state.prevConnMap = nextMap;
     state.conns = formatted;
@@ -1143,10 +1232,57 @@
       if (last.secret) state.secret = last.secret;
     } catch (_) {}
 
+    // Same-origin auto-detect when hosted directly under controller external_ui (e.g. http://127.0.0.1:9090/ui)
+    const shouldAutoConnectSameOrigin = location.protocol === 'http:' &&
+      (/^\/ui(\/|$)/i.test(location.pathname) || (location.port && location.port !== '80' && location.port !== '8080'));
+    if (shouldAutoConnectSameOrigin && !localStorage.getItem(LAST_KEY)) {
+      state.api = location.origin;
+    }
+
     if ($('kb-api-inp')) $('kb-api-inp').value = state.api;
     if ($('kb-secret-inp')) $('kb-secret-inp').value = state.secret;
 
     if ($('kb-btn-connect')) $('kb-btn-connect').onclick = connect;
+    if ($('kb-btn-try-localhost')) $('kb-btn-try-localhost').onclick = () => {
+      const alt = localhostEquivalent(normalizeApiUrl($('kb-api-inp')?.value || state.api));
+      if (!alt) return;
+      if ($('kb-api-inp')) $('kb-api-inp').value = alt;
+      connect();
+    };
+    if ($('kb-btn-dl-offline')) $('kb-btn-dl-offline').onclick = async () => {
+      try {
+        const res = await fetch('./board.html');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const blob = await res.blob();
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'index.html';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        toast(t('已下载离线面板 index.html，放入 external_ui 目录即可', 'Downloaded standalone index.html for external_ui'));
+      } catch (err) {
+        toast(err?.message || String(err));
+      }
+    };
+    if ($('kb-btn-copy-sb')) $('kb-btn-copy-sb').onclick = async () => {
+      const snippet = JSON.stringify({
+        experimental: {
+          clash_api: {
+            external_controller: '127.0.0.1:9090',
+            external_ui: './ui',
+            secret: '',
+            access_control_allow_origin: ['*'],
+            access_control_allow_private_network: true,
+          },
+        },
+      }, null, 2);
+      try {
+        await navigator.clipboard.writeText(snippet);
+        toast(t('已复制 sing-box 配置片段', 'Copied sing-box snippet'));
+      } catch (_) {
+        toast(t('复制失败', 'Copy failed'));
+      }
+    };
     if ($('kb-node-filter')) $('kb-node-filter').oninput = renderGroups;
     if ($('kb-conn-filter')) $('kb-conn-filter').oninput = renderConns;
     if ($('kb-conn-sort')) $('kb-conn-sort').onchange = renderConns;

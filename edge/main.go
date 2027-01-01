@@ -44,6 +44,8 @@ type Server struct {
 	proxyClient *http.Client
 	httpServer  *http.Server
 	startedAt   time.Time
+	funnels     map[string]*FunnelRule
+	sshTargets  map[string]string
 }
 
 // NewServer constructs a fully wired kwikr-edge Server without starting the HTTP listener.
@@ -71,20 +73,31 @@ func NewServer(cfg *Config) (*Server, error) {
 		}
 	}
 	s := &Server{
-		cfg:       cfg,
-		hub:       hub,
-		edgePeer:  ep,
-		turnSrv:   ts,
-		startedAt: time.Now(),
+		cfg:        cfg,
+		hub:        hub,
+		edgePeer:   ep,
+		turnSrv:    ts,
+		startedAt:  time.Now(),
+		funnels:    make(map[string]*FunnelRule, len(cfg.Funnels)),
+		sshTargets: make(map[string]string, len(cfg.SSHTargets)),
+	}
+	for i := range cfg.Funnels {
+		s.funnels[cfg.Funnels[i].Name] = &cfg.Funnels[i]
+	}
+	for _, st := range cfg.SSHTargets {
+		s.sshTargets[st.Name] = st.Addr
 	}
 	s.proxyClient = s.newProxyClient()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", s.handleHealth)
+	mux.HandleFunc("/api/grants", s.handleGrants)
 	mux.HandleFunc("/api/wol", s.handleWOL)
 	mux.HandleFunc("/api/proxy", s.handleProxy)
 	mux.HandleFunc("/ws", hub.HandleWS)
 	mux.HandleFunc("/tcp", s.handleTCP)
+	mux.HandleFunc(FunnelPrefix, s.handleFunnel)
+	mux.HandleFunc(SSHPath, s.handleSSH)
 	mux.HandleFunc("/", s.handleStatic)
 
 	s.httpServer = &http.Server{

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,23 +63,8 @@ func setProxyCORS(h http.Header) {
 }
 
 func (s *Server) checkAuth(r *http.Request) bool {
-	if s.cfg.AuthToken == "" {
-		return true
-	}
-	want := []byte(s.cfg.AuthToken)
-	candidates := []string{
-		r.URL.Query().Get("token"),
-		r.Header.Get("X-Kwikr-Token"),
-	}
-	if auth := r.Header.Get("Authorization"); strings.HasPrefix(strings.ToLower(auth), "bearer ") {
-		candidates = append(candidates, strings.TrimSpace(auth[7:]))
-	}
-	for _, c := range candidates {
-		if c != "" && subtle.ConstantTimeCompare([]byte(c), want) == 1 {
-			return true
-		}
-	}
-	return false
+	_, ok := s.authorize(r, "")
+	return ok
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -101,6 +85,14 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	for _, h := range s.cfg.WOLHosts {
 		wolNames = append(wolNames, h.Name)
 	}
+	funnelNames := make([]string, 0, len(s.funnels))
+	for name := range s.funnels {
+		funnelNames = append(funnelNames, name)
+	}
+	sshNames := make([]string, 0, len(s.sshTargets))
+	for name := range s.sshTargets {
+		sshNames = append(sshNames, name)
+	}
 	payload := map[string]any{
 		"ok":           true,
 		"protocol":     "KTP/1",
@@ -109,15 +101,21 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"edgeVersion":  edgeVersion,
 		"nodeName":     s.cfg.EdgePeer.Name,
 		"uptimeSec":    int64(time.Since(s.startedAt).Seconds()),
-		"authRequired": s.cfg.AuthToken != "",
+		"authRequired": s.cfg.AuthToken != "" || len(s.cfg.Grants) > 0,
 		"rooms":        rooms,
 		"peers":        peers,
+		"grantsCount":  len(s.cfg.Grants),
 		"wolHosts":     wolNames,
+		"funnels":      funnelNames,
+		"sshTargets":   sshNames,
 		"capabilities": map[string]bool{
 			"tcp":    true,
 			"proxy":  true,
 			"lanTcp": true,
 			"wol":    true,
+			"grants": len(s.cfg.Grants) > 0,
+			"funnel": len(s.funnels) > 0,
+			"ssh":    len(s.sshTargets) > 0,
 			"drive":  s.cfg.EdgePeer.Enabled && s.cfg.EdgePeer.DriveDir != "",
 			"inbox":  s.cfg.EdgePeer.Enabled && s.cfg.EdgePeer.InboxDir != "",
 			"turn":   s.turnSrv != nil,
@@ -138,7 +136,7 @@ func (s *Server) handleWOL(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if !s.checkAuth(r) {
+	if _, ok := s.authorize(r, "wol"); !ok {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "unauthorized"})
 		return
 	}
@@ -192,7 +190,7 @@ func (s *Server) handleWOL(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTCP(w http.ResponseWriter, r *http.Request) {
-	if !s.checkAuth(r) {
+	if _, ok := s.authorize(r, "tcp"); !ok {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -288,7 +286,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if !s.checkAuth(r) {
+	if _, ok := s.authorize(r, "proxy"); !ok {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 		return
 	}

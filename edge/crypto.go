@@ -151,6 +151,82 @@ func DeriveSession(priv *ecdh.PrivateKey, peerPubJWK map[string]any) (aesKey []b
 	return aesKey, sas, nil
 }
 
+// DeriveDirectionalSession derives separate C2S and S2C AES-256-GCM keys via HKDF-SHA-256
+// and mixes sha256(authBinding) into the salt when provided.
+func DeriveDirectionalSession(priv *ecdh.PrivateKey, peerPubJWK map[string]any, authBinding string) (c2sKey, s2cKey []byte, sas string, err error) {
+	peerPub, err := ImportPublicJWK(peerPubJWK)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	shared, err := priv.ECDH(peerPub)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	salt := ktpHKDFSalt
+	if authBinding != "" {
+		h := sha256.New()
+		_, _ = h.Write(ktpHKDFSalt)
+		_, _ = h.Write([]byte{0x00})
+		bSum := sha256.Sum256([]byte(authBinding))
+		_, _ = h.Write(bSum[:])
+		salt = h.Sum(nil)
+	}
+	c2sKey = hkdfSHA256(shared, salt, []byte("Kwikr-KTP/1-C2S"), 32)
+	s2cKey = hkdfSHA256(shared, salt, []byte("Kwikr-KTP/1-S2C"), 32)
+	sum := sha256.Sum256(shared)
+	sas = fmt.Sprintf("%04X", binary.BigEndian.Uint16(sum[0:2]))
+	return c2sKey, s2cKey, sas, nil
+}
+
+// SessionCipher caches an AES-256-GCM AEAD instance for repeated frame encrypt/decrypt.
+type SessionCipher struct {
+	gcm cipher.AEAD
+}
+
+func NewSessionCipher(aesKey []byte) (*SessionCipher, error) {
+	gcm, err := newGCM(aesKey)
+	if err != nil {
+		return nil, err
+	}
+	return &SessionCipher{gcm: gcm}, nil
+}
+
+func (sc *SessionCipher) EncryptFrame(frameType, flags byte, txIDHex string, chunkIdx uint32, nonce *CounterNonce, plain []byte) ([]byte, error) {
+	out := make([]byte, HeaderLen, HeaderLen+len(plain)+sc.gcm.Overhead())
+	out[0] = KTPMagic
+	out[1] = KTPVersion
+	out[2] = frameType
+	out[3] = flags
+	txIDToBytes(txIDHex, out[4:12])
+	binary.BigEndian.PutUint32(out[12:16], chunkIdx)
+	if nonce != nil {
+		nonce.Next(out[16:28])
+	} else if _, err := io.ReadFull(rand.Reader, out[16:28]); err != nil {
+		return nil, err
+	}
+	header := out[:HeaderLen]
+	out = sc.gcm.Seal(out, header[16:28], plain, header)
+	return out, nil
+}
+
+func (sc *SessionCipher) DecryptFrame(frame []byte) (*KTPFrame, error) {
+	if len(frame) < HeaderLen+16 || frame[0] != KTPMagic || frame[1] != KTPVersion {
+		return nil, errors.New("invalid KTP/1 frame header")
+	}
+	header := frame[:HeaderLen]
+	plain, err := sc.gcm.Open(nil, header[16:28], frame[HeaderLen:], header)
+	if err != nil {
+		return nil, err
+	}
+	return &KTPFrame{
+		Type:       header[2],
+		Flags:      header[3],
+		TxID:       hex.EncodeToString(header[4:12]),
+		ChunkIndex: binary.BigEndian.Uint32(header[12:16]),
+		Plain:      plain,
+	}, nil
+}
+
 func newGCM(aesKey []byte) (cipher.AEAD, error) {
 	block, err := aes.NewCipher(aesKey)
 	if err != nil {

@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light" data-lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Kwikr Board — Offline Control Panel</title>
+  <script>
+    (function(){
+      try{
+        var s = localStorage.getItem('kb_off_theme');
+        var d = s ? s === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.setAttribute('data-theme', d ? 'dark' : 'light');
+        var l = localStorage.getItem('kb_off_lang');
+        if (l === 'en' || l === 'zh') document.documentElement.setAttribute('data-lang', l);
+      }catch(_){}
+    })();
+  </script>
+  <style>
+    :root {
+      --bg:#F7F6F2; --card:#FFFFFF; --surface:#EFECE6; --ink:#15171C; --muted:#626876;
+      --line:rgba(21,23,28,0.10); --accent:#0284C7; --accent-soft:rgba(2,132,199,0.12);
+      --ok:#059669; --warn:#D97706; --bad:#DC2626; --btn:#15171C; --btn-fg:#F7F6F2;
+      --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+      --sans:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","Noto Sans SC",sans-serif;
+    }
+    html[data-theme="dark"] {
+      --bg:#0B0D12; --card:#141821; --surface:#1C2230; --ink:#EEF1F6; --muted:#939DB0;
+      --line:rgba(238,241,246,0.10); --accent:#38BDF8; --accent-soft:rgba(56,189,248,0.15);
+      --btn:#EEF1F6; --btn-fg:#0B0D12;
+    }
+    html[data-lang="zh"] [data-en], html[data-lang="en"] [data-zh] { display:none !important; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--ink); font-family:var(--sans); font-size:13.5px; line-height:1.45; }
+    .wrap { max-width:1080px; margin:0 auto; padding:14px; display:flex; flex-direction:column; gap:12px; }
+    .top { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+    .brand { display:flex; align-items:center; gap:8px; font-weight:700; font-size:16px; }
+    .dot { width:8px; height:8px; border-radius:99px; background:var(--muted); display:inline-block; }
+    .dot.ok { background:var(--ok); } .dot.err { background:var(--bad); }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; }
+    .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+    input, select { height:34px; border-radius:9px; border:1px solid var(--line); background:var(--surface); color:var(--ink); padding:0 10px; font-size:13px; }
+    button { height:34px; border-radius:9px; border:1px solid var(--line); background:var(--surface); color:var(--ink); padding:0 12px; font-size:12.5px; font-weight:600; cursor:pointer; }
+    button.primary { background:var(--btn); color:var(--btn-fg); border-color:transparent; }
+    button.active { background:var(--accent-soft); color:var(--accent); border-color:rgba(2,132,199,0.35); }
+    .tabs { display:flex; gap:6px; overflow-x:auto; padding-bottom:2px; }
+    .panel { display:none; flex-direction:column; gap:12px; }
+    .panel.active { display:flex; }
+    .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px; }
+    .stat-v { font-family:var(--mono); font-size:18px; font-weight:700; margin-top:4px; }
+    .muted { color:var(--muted); font-size:12px; }
+    .mono { font-family:var(--mono); }
+    canvas { width:100%; height:130px; display:block; }
+    .nodes { display:grid; grid-template-columns:repeat(auto-fill,minmax(165px,1fr)); gap:8px; margin-top:8px; }
+    .node { border:1px solid var(--line); border-radius:10px; padding:9px 10px; background:var(--surface); cursor:pointer; text-align:left; height:auto; }
+    .node.sel { border-color:var(--accent); background:var(--accent-soft); }
+    .node-n { font-weight:600; font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .node-m { font-size:11px; color:var(--muted); font-family:var(--mono); display:flex; justify-content:space-between; margin-top:3px; }
+    table { width:100%; border-collapse:collapse; font-size:12px; }
+    th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+    th { color:var(--muted); font-weight:600; white-space:nowrap; }
+    .tbl-wrap { overflow-x:auto; }
+    .pill { display:inline-block; padding:2px 7px; border-radius:99px; font-size:11px; background:var(--accent-soft); color:var(--accent); font-weight:600; }
+    .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <div class="brand">
+        <span>Kwikr Board</span>
+        <span class="pill" id="coreBadge" style="display:none;"></span>
+        <span class="row muted"><span class="dot" id="dot"></span><span id="statusTxt">未连接</span></span>
+      </div>
+      <div class="row">
+        <button id="btnLang" type="button"><span data-zh>EN</span><span data-en>中文</span></button>
+        <button id="btnTheme" type="button"><span data-zh>主题</span><span data-en>Theme</span></button>
+      </div>
+    </div>
+
+    <div class="card row">
+      <input id="inpApi" type="url" style="flex:2;min-width:200px;" placeholder="http://127.0.0.1:9090" />
+      <input id="inpSec" type="password" style="flex:1;min-width:120px;" placeholder="Secret (optional)" autocomplete="off" />
+      <button id="btnConn" class="primary" type="button"><span data-zh>连接</span><span data-en>Connect</span></button>
+    </div>
+
+    <div class="tabs">
+      <button class="tab active" data-t="ov" type="button"><span data-zh>概览</span><span data-en>Overview</span></button>
+      <button class="tab" data-t="px" type="button"><span data-zh>策略组</span><span data-en>Policies</span></button>
+      <button class="tab" data-t="cn" type="button"><span data-zh>连接</span><span data-en>Connections</span></button>
+      <button class="tab" data-t="rl" type="button"><span data-zh>规则</span><span data-en>Rules</span></button>
+    </div>
+
+    <div class="panel active" id="p-ov">
+      <div class="stats">
+        <div class="card"><div class="muted"><span data-zh>实时速率 (TX / RX)</span><span data-en>Rate (TX / RX)</span></div><div class="stat-v" id="stRate">0 B/s · 0 B/s</div><div class="muted mono" id="stTotal">—</div></div>
+        <div class="card"><div class="muted"><span data-zh>活跃连接</span><span data-en>Active Conns</span></div><div class="stat-v" id="stConns">0</div><div class="muted mono" id="stConnsSub">—</div></div>
+        <div class="card"><div class="muted"><span data-zh>当前模式</span><span data-en>Mode</span></div><div class="stat-v" id="stMode">—</div><div class="muted mono" id="stRules">0 rules</div></div>
+        <div class="card"><div class="muted"><span data-zh>内核版本</span><span data-en>Version</span></div><div class="stat-v" id="stVer">—</div><div class="muted mono" id="stCore">—</div></div>
+      </div>
+      <div class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+          <strong><span data-zh>实时吞吐</span><span data-en>Live Throughput</span></strong>
+          <div class="row" id="modeBtns"></div>
+        </div>
+        <canvas id="spark" width="960" height="140"></canvas>
+      </div>
+    </div>
+
+    <div class="panel" id="p-px">
+      <div class="row" style="justify-content:space-between;">
+        <input id="fltPx" style="min-width:200px;" placeholder="Filter groups / nodes…" />
+        <button id="btnRefPx" type="button"><span data-zh>刷新</span><span data-en>Refresh</span></button>
+      </div>
+      <div id="groupsBox" style="display:flex;flex-direction:column;gap:10px;"></div>
+    </div>
+
+    <div class="panel" id="p-cn">
+      <div class="row" style="justify-content:space-between;">
+        <input id="fltCn" style="min-width:200px;" placeholder="Filter host / rule / chain…" />
+        <div class="row">
+          <button id="btnPause" type="button"><span data-zh>暂停</span><span data-en>Pause</span></button>
+          <button id="btnKill" type="button"><span data-zh>断开全部</span><span data-en>Kill All</span></button>
+        </div>
+      </div>
+      <div class="card tbl-wrap">
+        <table>
+          <thead><tr><th>Target</th><th>Net</th><th>Chain</th><th>Rule</th><th>TX / RX</th><th></th></tr></thead>
+          <tbody id="cnBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel" id="p-rl">
+      <input id="fltRl" style="max-width:320px;" placeholder="Filter rules…" />
+      <div class="card tbl-wrap">
+        <table>
+          <thead><tr><th>#</th><th>Type</th><th>Payload</th><th>Proxy</th></tr></thead>
+          <tbody id="rlBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+  (function(){
+    'use strict';
+    const $ = (id) => document.getElementById(id);
+    const isZh = () => document.documentElement.getAttribute('data-lang') !== 'en';
+    const t = (z, e) => isZh() ? z : e;
+    const fmt = (n) => {
+      n = Number(n) || 0;
+      const u = ['B','KB','MB','GB','TB'];
+      let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+      return (i === 0 ? Math.round(n) : n.toFixed(1)) + ' ' + u[i];
+    };
+    const esc = (s) => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+
+    const S = {
+      api: '', secret: '', core: '', mode: 'rule', modes: ['rule','global','direct'],
+      groups: [], rules: [], conns: [], tx: new Array(60).fill(0), rx: new Array(60).fill(0),
+      prevUp: 0, prevDown: 0, prevTs: 0, paused: false, timer: null, es: null
+    };
+
+    const hdrs = (hasBody) => {
+      const h = {};
+      if (hasBody) h['Content-Type'] = 'application/json';
+      if (S.secret) h['Authorization'] = 'Bearer ' + S.secret;
+      return h;
+    };
+
+    async function api(method, path, body) {
+      const res = await fetch(S.api + path, {
+        method, headers: hdrs(body !== undefined),
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      const txt = await res.text();
+      let d = txt; try { d = txt ? JSON.parse(txt) : null; } catch(_) {}
+      if (!res.ok) throw new Error((d && (d.error || d.message)) || ('HTTP ' + res.status));
+      return d;
+    }
+
+    function setStat(cls, z, e) {
+      $('dot').className = 'dot ' + (cls || '');
+      $('statusTxt').textContent = t(z, e);
+    }
+
+    function pushRate(up, down) {
+      S.tx.push(up); S.tx.shift();
+      S.rx.push(down); S.rx.shift();
+      $('stRate').textContent = fmt(up) + '/s · ' + fmt(down) + '/s';
+      drawSpark();
+    }
+
+    function drawSpark() {
+      const c = $('spark'); if (!c) return;
+      const ctx = c.getContext('2d');
+      const w = c.width, h = c.height;
+      ctx.clearRect(0, 0, w, h);
+      const max = Math.max(1024, ...S.tx, ...S.rx);
+      const draw = (arr, color) => {
+        ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = 2;
+        arr.forEach((v, i) => {
+          const x = (i / (arr.length - 1)) * w;
+          const y = h - 6 - (v / max) * (h - 14);
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+      };
+      draw(S.rx, '#0284C7'); draw(S.tx, '#059669');
+    }
+
+    function renderModes() {
+      const box = $('modeBtns'); box.innerHTML = '';
+      S.modes.forEach((m) => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.textContent = m.toUpperCase();
+        b.className = String(m).toLowerCase() === String(S.mode).toLowerCase() ? 'active' : '';
+        b.onclick = async () => {
+          try {
+            if (S.core === 'kwik') await api('POST', '/mode', { mode: m });
+            else await api('PATCH', '/configs', { mode: m });
+            S.mode = m; $('stMode').textContent = m.toUpperCase(); renderModes();
+          } catch(err) { alert(err.message); }
+        };
+        box.appendChild(b);
+      });
+    }
+
+    function renderGroups() {
+      const q = ($('fltPx').value || '').toLowerCase();
+      const box = $('groupsBox'); box.innerHTML = '';
+      S.groups.forEach((g) => {
+        const mems = g.members.filter((m) => !q || g.name.toLowerCase().includes(q) || m.name.toLowerCase().includes(q));
+        if (!mems.length && q) return;
+        const card = document.createElement('div'); card.className = 'card';
+        card.innerHTML = `<div class="row" style="justify-content:space-between;"><strong>${esc(g.name)}</strong><span class="pill">${esc(g.type)} · ${esc(g.now || '—')}</span></div>`;
+        const grid = document.createElement('div'); grid.className = 'nodes';
+        mems.forEach((m) => {
+          const btn = document.createElement('button');
+          btn.type = 'button'; btn.className = 'node' + (m.name === g.now ? ' sel' : '');
+          const dClass = m.delay === null ? 'muted' : (m.delay === 0 ? 'bad' : (m.delay < 180 ? 'ok' : 'warn'));
+          const dTxt = m.delay === null ? '—' : (m.delay === 0 ? 'timeout' : m.delay + ' ms');
+          btn.innerHTML = `<div class="node-n">${esc(m.name)}</div><div class="node-m"><span>${esc(m.type)}</span><span class="${dClass}">${dTxt}</span></div>`;
+          btn.onclick = async () => {
+            try {
+              if (S.core === 'kwik') await api('POST', '/select', { group: g.name, outbound: m.name });
+              else await api('PUT', '/proxies/' + encodeURIComponent(g.name), { name: m.name });
+              g.now = m.name; renderGroups();
+            } catch(err) { alert(err.message); }
+          };
+          grid.appendChild(btn);
+        });
+        card.appendChild(grid); box.appendChild(card);
+      });
+    }
+
+    function renderConns() {
+      const q = ($('fltCn').value || '').toLowerCase();
+      const rows = S.conns.filter((c) => !q || `${c.target} ${c.chain} ${c.rule}`.toLowerCase().includes(q)).slice(0, 150);
+      $('cnBody').innerHTML = rows.map((c) => `<tr>
+        <td class="mono">${esc(c.target)}</td><td>${esc(c.net)}</td>
+        <td>${esc(c.chain)}</td><td class="muted">${esc(c.rule)}</td>
+        <td class="mono">${fmt(c.up)} / ${fmt(c.down)}</td>
+        <td><button type="button" data-k="${esc(c.id)}" style="height:26px;font-size:11px;">×</button></td>
+      </tr>`).join('');
+      $('cnBody').querySelectorAll('[data-k]').forEach((b) => {
+        b.onclick = async () => {
+          try {
+            if (S.core === 'kwik') await api('DELETE', '/connections/' + encodeURIComponent(b.dataset.k));
+            else await api('DELETE', '/connections/' + encodeURIComponent(b.dataset.k));
+            refreshConns();
+          } catch(_) {}
+        };
+      });
+    }
+
+    function renderRules() {
+      const q = ($('fltRl').value || '').toLowerCase();
+      const list = S.rules.filter((r) => !q || `${r.type} ${r.payload} ${r.proxy}`.toLowerCase().includes(q)).slice(0, 300);
+      $('rlBody').innerHTML = list.map((r, i) => `<tr><td class="muted">${i+1}</td><td>${esc(r.type)}</td><td class="mono">${esc(r.payload)}</td><td><span class="pill">${esc(r.proxy)}</span></td></tr>`).join('');
+    }
+
+    async function refreshProxies() {
+      if (S.core === 'kwik') {
+        const h = await api('GET', '/health');
+        S.groups = (h.groups || []).map((g) => ({
+          name: g.tag, type: g.type, now: g.selected,
+          members: (g.members || []).map((n) => ({ name: n, type: 'outbound', delay: null }))
+        }));
+      } else {
+        const p = await api('GET', '/proxies');
+        const map = (p && p.proxies) || {};
+        S.groups = Object.entries(map).filter(([,v]) => Array.isArray(v.all)).map(([name, v]) => ({
+          name, type: v.type || 'Selector', now: v.now || '',
+          members: v.all.map((n) => {
+            const node = map[n] || {};
+            const h = Array.isArray(node.history) && node.history.length ? node.history[node.history.length - 1] : null;
+            return { name: n, type: node.type || 'Node', delay: h && typeof h.delay === 'number' ? h.delay : null };
+          })
+        }));
+      }
+      renderGroups();
+    }
+
+    async function refreshConns() {
+      if (S.paused) return;
+      const d = await api('GET', '/connections');
+      const now = Date.now();
+      if (S.core === 'kwik') {
+        const list = d.connections || [];
+        S.conns = list.map((c) => ({ id: c.id, net: c.network, target: c.host + ':' + c.port, chain: c.outbound, rule: c.rule_summary || '—', up: c.up_bytes || 0, down: c.down_bytes || 0 }));
+        $('stConns').textContent = String(list.length);
+      } else {
+        const up = Number(d.uploadTotal) || 0, down = Number(d.downloadTotal) || 0;
+        if (S.prevTs > 0 && now > S.prevTs) {
+          const dt = (now - S.prevTs) / 1000;
+          pushRate(Math.max(0, (up - S.prevUp) / dt), Math.max(0, (down - S.prevDown) / dt));
+        }
+        S.prevUp = up; S.prevDown = down; S.prevTs = now;
+        $('stTotal').textContent = fmt(up) + ' / ' + fmt(down);
+        const list = d.connections || [];
+        S.conns = list.map((c) => {
+          const md = c.metadata || {};
+          return {
+            id: c.id, net: md.network || md.type || 'tcp',
+            target: (md.host || md.destinationIP || '?') + (md.destinationPort ? ':' + md.destinationPort : ''),
+            chain: Array.isArray(c.chains) ? c.chains.slice().reverse().join(' → ') : '',
+            rule: [c.rule, c.rulePayload].filter(Boolean).join(': ') || '—',
+            up: c.upload || 0, down: c.download || 0
+          };
+        });
+        $('stConns').textContent = String(list.length);
+      }
+      renderConns();
+    }
+
+    async function connect() {
+      if (S.timer) { clearInterval(S.timer); S.timer = null; }
+      if (S.es) { S.es.close(); S.es = null; }
+      let raw = ($('inpApi').value || '').trim() || location.origin;
+      if (!/^https?:\/\//i.test(raw)) raw = 'http://' + raw;
+      S.api = raw.replace(/\/+$/, '');
+      S.secret = ($('inpSec').value || '').trim();
+      try { localStorage.setItem('kb_off_api', S.api); localStorage.setItem('kb_off_sec', S.secret); } catch(_) {}
+      setStat('', '连接中…', 'Connecting…');
+      try {
+        try {
+          const h = await api('GET', '/health');
+          if (h && ('inbounds' in h || 'outbounds' in h)) {
+            S.core = 'kwik'; S.mode = h.outbound_mode || 'rule'; S.modes = h.outbound_modes || ['rule','global','direct'];
+            $('stVer').textContent = h.version || 'Kwik'; $('stCore').textContent = 'Kwik';
+          }
+        } catch(_) {}
+        if (S.core !== 'kwik') {
+          const [v, cfg] = await Promise.all([api('GET', '/version'), api('GET', '/configs').catch(() => ({}))]);
+          const vs = String((v && v.version) || '').toLowerCase();
+          S.core = vs.includes('sing-box') ? 'sing-box' : (vs.includes('mihomo') ? 'mihomo' : 'clash');
+          S.mode = (cfg && cfg.mode) || 'rule';
+          S.modes = (cfg && Array.isArray(cfg['mode-list']) && cfg['mode-list'].length) ? cfg['mode-list'] : ['rule','global','direct'];
+          $('stVer').textContent = (v && v.version) || S.core; $('stCore').textContent = S.core;
+          const rl = await api('GET', '/rules').catch(() => ({ rules: [] }));
+          S.rules = (rl && rl.rules) || [];
+          $('stRules').textContent = S.rules.length + ' rules';
+          renderRules();
+        }
+        $('coreBadge').style.display = 'inline-block'; $('coreBadge').textContent = S.core;
+        $('stMode').textContent = S.mode.toUpperCase();
+        renderModes();
+        await Promise.allSettled([refreshProxies(), refreshConns()]);
+        S.timer = setInterval(() => { refreshConns().catch(() => {}); }, 2000);
+        setStat('ok', '已连接 · ' + S.core, 'Connected · ' + S.core);
+      } catch (err) {
+        setStat('err', '连接失败: ' + err.message, 'Failed: ' + err.message);
+      }
+    }
+
+    document.querySelectorAll('.tab').forEach((b) => {
+      b.onclick = () => {
+        document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === b));
+        document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('active', p.id === 'p-' + b.dataset.t));
+        if (b.dataset.t === 'ov') drawSpark();
+      };
+    });
+    $('btnConn').onclick = connect;
+    $('btnRefPx').onclick = () => refreshProxies().catch((e) => alert(e.message));
+    $('fltPx').oninput = renderGroups;
+    $('fltCn').oninput = renderConns;
+    $('fltRl').oninput = renderRules;
+    $('btnPause').onclick = () => { S.paused = !S.paused; $('btnPause').textContent = S.paused ? t('继续','Resume') : t('暂停','Pause'); };
+    $('btnKill').onclick = async () => {
+      try {
+        if (S.core === 'kwik') await api('POST', '/connections/kill', { id: 'all' });
+        else await api('DELETE', '/connections');
+        refreshConns();
+      } catch(_) {}
+    };
+    $('btnLang').onclick = () => {
+      const next = isZh() ? 'en' : 'zh';
+      document.documentElement.setAttribute('data-lang', next);
+      try { localStorage.setItem('kb_off_lang', next); } catch(_) {}
+    };
+    $('btnTheme').onclick = () => {
+      const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      try { localStorage.setItem('kb_off_theme', next); } catch(_) {}
+    };
+
+    const savedApi = localStorage.getItem('kb_off_api');
+    const savedSec = localStorage.getItem('kb_off_sec');
+    $('inpApi').value = (location.protocol === 'http:' && location.hostname) ? location.origin : (savedApi || 'http://localhost:9090');
+    if (savedSec) $('inpSec').value = savedSec;
+    if (location.protocol === 'http:' && location.hostname) connect();
+  })();
+  </script>
+</body>
+</html>

@@ -72,6 +72,102 @@
     }
   };
 
+  const CLIP_MIME_EXT = {
+    'application/pdf': 'pdf',
+    'application/zip': 'zip',
+    'application/x-zip-compressed': 'zip',
+    'application/x-7z-compressed': '7z',
+    'application/x-rar-compressed': 'rar',
+    'application/gzip': 'gz',
+    'application/x-tar': 'tar',
+    'application/json': 'json',
+    'application/xml': 'xml',
+    'application/javascript': 'js',
+    'text/markdown': 'md',
+    'text/csv': 'csv',
+    'application/msword': 'doc',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+    'application/vnd.ms-excel': 'xls',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+    'application/vnd.ms-powerpoint': 'ppt',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+    'application/rtf': 'rtf',
+    'application/epub+zip': 'epub',
+    'audio/mpeg': 'mp3',
+    'audio/mp4': 'm4a',
+    'audio/wav': 'wav',
+    'audio/ogg': 'ogg',
+    'audio/flac': 'flac',
+    'video/mp4': 'mp4',
+    'video/webm': 'webm',
+    'video/quicktime': 'mov',
+    'image/jpeg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+    'image/svg+xml': 'svg',
+    'image/avif': 'avif',
+    'image/heic': 'heic',
+    'image/bmp': 'bmp',
+    'image/tiff': 'tiff',
+  };
+
+  function extFromMime(mime) {
+    const m = String(mime || '').toLowerCase().split(';')[0].trim();
+    if (CLIP_MIME_EXT[m]) return CLIP_MIME_EXT[m];
+    const sub = (m.split('/')[1] || '').replace(/\+.*$/, '').replace(/[^a-z0-9]/g, '');
+    return sub && sub.length <= 8 ? sub : 'bin';
+  }
+
+  function clipFileBadge(name, mime) {
+    const extMatch = String(name || '').match(/\.([a-z0-9]{1,6})$/i);
+    if (extMatch) return extMatch[1].toUpperCase();
+    const m = String(mime || '').toLowerCase();
+    if (m.includes('pdf')) return 'PDF';
+    if (m.startsWith('image/')) return 'IMG';
+    if (m.startsWith('video/')) return 'VID';
+    if (m.startsWith('audio/')) return 'AUD';
+    if (m.includes('zip') || m.includes('tar') || m.includes('7z') || m.includes('rar')) return 'ZIP';
+    if (m.includes('word') || m.includes('document')) return 'DOC';
+    if (m.includes('sheet') || m.includes('excel')) return 'XLS';
+    if (m.includes('presentation') || m.includes('powerpoint')) return 'PPT';
+    return 'FILE';
+  }
+
+  function normalizeClipboardFile(blob) {
+    if (!blob) return null;
+    const type = String(blob.type || '').trim() || 'application/octet-stream';
+    const rawName = String(blob.name || '').trim();
+    const isGeneric = !rawName || /^(image|blob|clipboard)\.(png|jpg|jpeg|webp|bin)$/i.test(rawName);
+    if (!isGeneric) {
+      return blob instanceof File ? blob : new File([blob], rawName, { type });
+    }
+    const ext = extFromMime(type);
+    return new File([blob], `clipboard-${Date.now()}-${Math.floor(Math.random() * 1000)}.${ext}`, { type });
+  }
+
+  function extractClipboardFiles(clipboardData) {
+    if (!clipboardData) return [];
+    const seen = new Set();
+    const out = [];
+    const pushFile = (f) => {
+      const nf = normalizeClipboardFile(f);
+      if (!nf || nf.size === 0) return;
+      const key = `${nf.name}|${nf.size}|${nf.type}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(nf);
+    };
+    for (const f of Array.from(clipboardData.files || [])) pushFile(f);
+    for (const it of Array.from(clipboardData.items || [])) {
+      if (it.kind === 'file') {
+        const f = it.getAsFile();
+        if (f) pushFile(f);
+      }
+    }
+    return out;
+  }
+
   window.addEventListener('paste', async (e) => {
     if (activeTab !== 'transfer') return;
     const tag = (document.activeElement?.tagName || '').toLowerCase();
@@ -81,16 +177,17 @@
     let prefs = {};
     try { prefs = JSON.parse(localStorage.getItem('kwikr_peer_prefs') || '{}'); } catch (_) {}
     const targetPeer = peers.find((p) => prefs[p.name]?.pinned) || peers[0];
-    const items = Array.from(e.clipboardData?.items || []);
-    const imgItem = items.find((it) => it.kind === 'file' && it.type.startsWith('image/'));
-    if (imgItem) {
-      const blob = imgItem.getAsFile();
-      if (blob) {
-        e.preventDefault();
-        const ext = (blob.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
-        const file = new File([blob], `clipboard-${Date.now()}.${ext}`, { type: blob.type || 'image/png' });
-        await client.sendFiles(targetPeer.id, [file], { isClipboard: true }).catch(() => {});
-        toast(`${t('已发送剪贴板图片给', 'Sent clipboard image to')} ${targetPeer.name}`);
+    const files = extractClipboardFiles(e.clipboardData);
+    if (files.length) {
+      e.preventDefault();
+      await client.sendFiles(targetPeer.id, files, { isClipboard: true }).catch(() => {});
+      if (files.length === 1) {
+        const label = (files[0].type || '').startsWith('image/')
+          ? t('已发送剪贴板图片给', 'Sent clipboard image to')
+          : t(`已发送剪贴板文件 (${files[0].name}) 给`, `Sent clipboard file (${files[0].name}) to`);
+        toast(`${label} ${targetPeer.name}`);
+      } else {
+        toast(`${t(`已发送 ${files.length} 个剪贴板文件给`, `Sent ${files.length} clipboard files to`)} ${targetPeer.name}`);
       }
       return;
     }
@@ -109,23 +206,40 @@
     }
   });
 
-  // Render received clipboard image thumbnails cleanly inside message list
+  // Render received clipboard images & files (PDF, docs, archives, media, etc.) cleanly inside message list
   client.on('tx-complete', (tx) => {
-    if (tx.direction === 'in' && tx.verified && tx.blobUrl && tx.isClipboard && (tx.mime || '').startsWith('image/')) {
-      state.msgs.push({
-        peerId: tx.peerId,
-        peerName: tx.peerName,
-        sas: client.peers.get(tx.peerId)?.sas || '',
-        text: `[图片] ${tx.name}`,
-        imgUrl: tx.blobUrl,
-        name: tx.name,
-        ts: Date.now()
-      });
+    if (tx.direction === 'in' && tx.verified && tx.blobUrl && tx.isClipboard) {
+      const mime = String(tx.mime || '');
+      if (mime.startsWith('image/')) {
+        state.msgs.push({
+          peerId: tx.peerId,
+          peerName: tx.peerName,
+          sas: client.peers.get(tx.peerId)?.sas || '',
+          text: `[图片] ${tx.name}`,
+          imgUrl: tx.blobUrl,
+          name: tx.name,
+          ts: Date.now()
+        });
+      } else {
+        state.msgs.push({
+          peerId: tx.peerId,
+          peerName: tx.peerName,
+          sas: client.peers.get(tx.peerId)?.sas || '',
+          text: `[文件] ${tx.name}`,
+          fileUrl: tx.blobUrl,
+          name: tx.name,
+          mime,
+          size: tx.size || 0,
+          badge: clipFileBadge(tx.name, mime),
+          ts: Date.now()
+        });
+      }
       renderClipGallery();
     } else if (tx.direction === 'in' && tx.verified && tx.blobUrl && tx.drivePath && tx.isPreview) {
       openPreviewModal(tx.name, tx.mime, tx.blobUrl);
     }
   });
+  window.kwikrPreviewFile = (name, mime, url) => openPreviewModal(name, mime, url);
 
   function renderClipGallery() {
     if (typeof renderMsgs === 'function') renderMsgs();
@@ -4355,47 +4469,93 @@
     toast(t('已清空传输历史', 'Transfer history cleared'));
   };
 
-  let clipImgPreviewUrl = null;
-  function clearClipImageFile() {
-    state.clipImageFile = null;
-    if (clipImgPreviewUrl) {
-      try { URL.revokeObjectURL(clipImgPreviewUrl); } catch (_) {}
-      clipImgPreviewUrl = null;
+  let clipPreviewUrls = [];
+  state.clipFiles = [];
+  function clearClipFiles() {
+    state.clipFiles = [];
+    for (const u of clipPreviewUrls) {
+      try { URL.revokeObjectURL(u); } catch (_) {}
     }
-    const wrap = $('text-img-preview-wrap');
-    const img = $('text-img-preview');
-    if (wrap) wrap.style.display = 'none';
-    if (img) img.removeAttribute('src');
+    clipPreviewUrls = [];
+    const wrap = $('text-clip-files-wrap');
+    if (wrap) { wrap.style.display = 'none'; wrap.innerHTML = ''; }
   }
-  function setClipImageFile(file) {
-    clearClipImageFile();
-    if (!file) return;
-    state.clipImageFile = file;
-    clipImgPreviewUrl = URL.createObjectURL(file);
-    const wrap = $('text-img-preview-wrap');
-    const img = $('text-img-preview');
-    const meta = $('text-img-meta');
-    if (img) img.src = clipImgPreviewUrl;
-    if (meta) meta.textContent = `${file.name} · ${fmtBytes(file.size)}`;
-    if (wrap) wrap.style.display = 'flex';
+  function renderClipFilesPreview() {
+    for (const u of clipPreviewUrls) {
+      try { URL.revokeObjectURL(u); } catch (_) {}
+    }
+    clipPreviewUrls = [];
+    const wrap = $('text-clip-files-wrap');
+    if (!wrap) return;
+    if (!state.clipFiles.length) {
+      wrap.style.display = 'none';
+      wrap.innerHTML = '';
+      return;
+    }
+    wrap.style.display = 'flex';
+    wrap.innerHTML = '';
+    state.clipFiles.forEach((file, idx) => {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:10px;background:var(--surface);border:1px solid var(--line);';
+      if ((file.type || '').startsWith('image/')) {
+        const u = URL.createObjectURL(file);
+        clipPreviewUrls.push(u);
+        const img = document.createElement('img');
+        img.src = u;
+        img.alt = file.name;
+        img.style.cssText = 'width:46px;height:46px;object-fit:cover;border-radius:8px;border:1px solid var(--line);flex-shrink:0;';
+        row.appendChild(img);
+      } else {
+        const badge = document.createElement('div');
+        badge.textContent = clipFileBadge(file.name, file.type);
+        badge.style.cssText = 'min-width:46px;height:38px;padding:0 6px;border-radius:8px;background:var(--accent-soft);color:var(--accent);font-family:var(--mono);font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;';
+        row.appendChild(badge);
+      }
+      const info = document.createElement('div');
+      info.style.cssText = 'flex:1;min-width:0;';
+      const nm = document.createElement('div');
+      nm.textContent = file.name;
+      nm.style.cssText = 'font-size:12px;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+      const sub = document.createElement('div');
+      sub.textContent = `${fmtBytes(file.size)} · ${t('将作为加密剪贴板文件发送', 'Will send as encrypted clipboard file')}`;
+      sub.style.cssText = 'font-size:11px;color:var(--muted);';
+      info.appendChild(nm);
+      info.appendChild(sub);
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'pill-btn';
+      rm.style.cssText = 'height:26px;font-size:11px;flex-shrink:0;';
+      rm.textContent = t('移除', 'Remove');
+      rm.onclick = () => {
+        state.clipFiles.splice(idx, 1);
+        renderClipFilesPreview();
+      };
+      row.appendChild(info);
+      row.appendChild(rm);
+      wrap.appendChild(row);
+    });
   }
-  window.kwikrClearClipImage = clearClipImageFile;
-  if ($('btn-text-img-clear')) $('btn-text-img-clear').onclick = clearClipImageFile;
+  function addClipFiles(files) {
+    for (const f of files) {
+      if (!f) continue;
+      state.clipFiles.push(f);
+    }
+    renderClipFilesPreview();
+  }
+  window.kwikrClearClipFiles = clearClipFiles;
+  window.kwikrClearClipImage = clearClipFiles;
   document.querySelectorAll('[data-close="modal-text"]').forEach((btn) => {
-    btn.addEventListener('click', clearClipImageFile);
+    btn.addEventListener('click', clearClipFiles);
   });
   if ($('modal-text')) {
     $('modal-text').addEventListener('paste', (e) => {
-      const items = Array.from(e.clipboardData?.items || []);
-      const imgItem = items.find((it) => it.kind === 'file' && it.type && it.type.startsWith('image/'));
-      if (!imgItem) return;
-      const blob = imgItem.getAsFile();
-      if (!blob) return;
+      const files = extractClipboardFiles(e.clipboardData);
+      if (!files.length) return;
       e.preventDefault();
-      const rawExt = (blob.type.split('/')[1] || 'png').toLowerCase();
-      const ext = rawExt === 'jpeg' ? 'jpg' : rawExt.replace(/[^a-z0-9]/g, '') || 'png';
-      setClipImageFile(new File([blob], `clipboard-${Date.now()}.${ext}`, { type: blob.type || 'image/png' }));
-      toast(t('已识别剪贴板图片', 'Clipboard image attached'));
+      addClipFiles(files);
+      toast(files.length === 1
+        ? t(`已识别剪贴板文件: ${files[0].name}`, `Attached clipboard file: ${files[0].name}`)
+        : t(`已识别 ${files.length} 个剪贴板文件`, `Attached ${files.length} clipboard files`));
     });
   }
 
@@ -4405,29 +4565,40 @@
     let prefs = {};
     try { prefs = JSON.parse(localStorage.getItem('kwikr_peer_prefs') || '{}'); } catch (_) {}
     const targetPeer = peers.find((p) => prefs[p.name]?.pinned) || peers[0];
-    clearClipImageFile();
+    clearClipFiles();
     let clipTxt = '';
-    let foundImg = false;
+    const foundFiles = [];
     try {
       if (navigator.clipboard && typeof navigator.clipboard.read === 'function') {
         const items = await navigator.clipboard.read();
         for (const item of items) {
-          const imgType = (item.types || []).find((tp) => tp.startsWith('image/'));
-          if (imgType && !foundImg) {
-            const blob = await item.getType(imgType);
-            const rawExt = (imgType.split('/')[1] || 'png').toLowerCase();
-            const ext = rawExt === 'jpeg' ? 'jpg' : rawExt.replace(/[^a-z0-9]/g, '') || 'png';
-            setClipImageFile(new File([blob], `clipboard-${Date.now()}.${ext}`, { type: imgType }));
-            foundImg = true;
+          const types = item.types || [];
+          const fileTypes = types.filter((tp) => {
+            if (tp === 'text/plain' || tp === 'text/html' || tp === 'text/uri-list') return false;
+            return tp.startsWith('image/') || tp.startsWith('audio/') || tp.startsWith('video/') ||
+              tp === 'application/pdf' || tp.startsWith('application/') || tp.startsWith('web application/');
+          });
+          // Prefer non-generic binary types (e.g. application/pdf) or image/*
+          for (const rawType of fileTypes) {
+            const cleanMime = rawType.startsWith('web ') ? rawType.slice(4) : rawType;
+            try {
+              const blob = await item.getType(rawType);
+              if (blob && blob.size > 0) {
+                const ext = extFromMime(cleanMime);
+                foundFiles.push(new File([blob], `clipboard-${Date.now()}-${foundFiles.length + 1}.${ext}`, { type: cleanMime }));
+                break; // avoid duplicate representations for the same clipboard item
+              }
+            } catch (_) {}
           }
-          if (!clipTxt && (item.types || []).includes('text/plain')) {
+          if (!clipTxt && types.includes('text/plain')) {
             const txtBlob = await item.getType('text/plain');
             clipTxt = (await txtBlob.text()) || '';
           }
         }
       }
     } catch (_) {}
-    if (!clipTxt && !foundImg) {
+    if (foundFiles.length) addClipFiles(foundFiles);
+    if (!clipTxt && !foundFiles.length) {
       try {
         if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
           clipTxt = (await navigator.clipboard.readText()) || '';

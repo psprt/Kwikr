@@ -1,7 +1,8 @@
-const CACHE = 'kwikr-shell-v40';
+const CACHE = 'kwikr-shell-v41';
 const SHELL = [
   './',
   './index.html',
+  './board.html',
   './vendor/xterm.css',
   './vendor/xterm.js',
   './vendor/addon-fit.js',

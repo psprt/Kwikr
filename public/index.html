@@ -2042,8 +2042,8 @@
     <div class="ws-view active" id="view-transfer">
       <div class="quick-bar">
         <span class="quick-bar-hint" id="quick-bar-hint">
-          <span data-zh>支持拖拽文件夹整包 ZIP、<span class="mod-paste">Ctrl + V</span> 粘贴截图直发、大文件断点续传</span>
-          <span data-en>Drop folders (ZIP), <span class="mod-paste">Ctrl + V</span> paste images, resume large files</span>
+          <span data-zh>支持拖拽文件夹整包 ZIP、<span class="mod-paste">Ctrl + V</span> 粘贴截图或文件（PDF、文档等）、大文件断点续传</span>
+          <span data-en>Drop folders (ZIP), <span class="mod-paste">Ctrl + V</span> paste images or files (PDF, docs, etc.), resume large files</span>
         </span>
         <div class="row-wrap">
           <button type="button" class="btn primary" id="btn-broadcast-file" style="height:32px;font-size:12px;">
@@ -2398,8 +2398,15 @@
           <button type="button" class="btn" id="kb-btn-save-prof" style="height:34px;"><span data-zh>保存</span><span data-en>Save</span></button>
         </div>
         <div class="kb-hint" id="kb-mixed-hint">
-          <span data-zh>提示：当前页面为 <code>https://</code>，浏览器可能会拦截对局域网 <code>http://</code> IP 的直连（Mixed Content）。本地测试请通过 <code>http://127.0.0.1:8788</code> 打开，或为控制器启用 HTTPS 反代。</span>
-          <span data-en>Tip: Browsers block <code>http://</code> LAN requests from an <code>https://</code> origin (Mixed Content). Test locally via <code>http://127.0.0.1:8788</code> or put your controller behind HTTPS.</span>
+          <div>
+            <span data-zh>提示：当前页面为 <code>https://</code>，Safari 或其他浏览器可能会拦截对 <code>http://</code> 局域网 IP 或 <code>127.0.0.1</code> 的直连（Mixed Content）。本机控制器请优先使用 <code>http://localhost:端口</code>（如 <code>http://localhost:9090</code>），或下载离线面板挂载到控制器的 <code>external_ui</code> 通过同源 <code>http://</code> 访问，或为控制器配置 HTTPS 反代。</span>
+            <span data-en>Tip: On <code>https://</code>, Safari and other browsers may block direct <code>http://</code> requests to LAN IPs or <code>127.0.0.1</code> (Mixed Content). For local controllers try <code>http://localhost:&lt;port&gt;</code> (e.g. <code>http://localhost:9090</code>), mount the standalone offline board via your controller's same-origin <code>external_ui</code>, or put the controller behind HTTPS.</span>
+          </div>
+          <div class="row-wrap" style="gap:6px;margin-top:8px;">
+            <button type="button" class="pill-btn" id="kb-btn-try-localhost" style="height:28px;font-size:11.5px;display:none;"><span data-zh>改用 localhost 重试</span><span data-en>Try localhost</span></button>
+            <button type="button" class="pill-btn" id="kb-btn-dl-offline" style="height:28px;font-size:11.5px;"><span data-zh>下载离线面板 (external_ui)</span><span data-en>Download Offline Board</span></button>
+            <button type="button" class="pill-btn" id="kb-btn-copy-sb" style="height:28px;font-size:11.5px;"><span data-zh>复制 sing-box 配置片段</span><span data-en>Copy sing-box Snippet</span></button>
+          </div>
         </div>
         <div id="kb-profiles-list" style="display:flex;flex-direction:column;gap:6px;"></div>
       </div>
@@ -2890,15 +2897,8 @@
       </div>
       <div class="modal-body">
         <div class="msg-quote" id="text-reply-preview" style="display:none;"></div>
-        <div id="text-img-preview-wrap" style="display:none;align-items:center;gap:10px;padding:8px 10px;border-radius:10px;background:var(--surface);border:1px solid var(--line);">
-          <img id="text-img-preview" alt="Clipboard preview" style="width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid var(--line);flex-shrink:0;" />
-          <div style="flex:1;min-width:0;">
-            <div id="text-img-meta" style="font-size:12px;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">—</div>
-            <div style="font-size:11px;color:var(--muted);"><span data-zh>将作为加密剪贴板图片直接发送</span><span data-en>Will send directly as encrypted clipboard image</span></div>
-          </div>
-          <button type="button" class="pill-btn" id="btn-text-img-clear" style="height:26px;font-size:11px;flex-shrink:0;"><span data-zh>移除</span><span data-en>Remove</span></button>
-        </div>
-        <textarea class="inp" id="inp-text-body" data-ph-zh="输入文本、链接，或按 Ctrl/⌘ + V 粘贴截图…" data-ph-en="Enter text, URL, or press Ctrl/⌘ + V to paste an image…" placeholder="输入文本、链接，或按 Ctrl/⌘ + V 粘贴截图…"></textarea>
+        <div id="text-clip-files-wrap" style="display:none;flex-direction:column;gap:6px;"></div>
+        <textarea class="inp" id="inp-text-body" data-ph-zh="输入文本、链接，或按 Ctrl/⌘ + V 粘贴截图或文件（PDF、文档、压缩包等）…" data-ph-en="Enter text, URL, or press Ctrl/⌘ + V to paste images or files (PDF, docs, archives, etc.)…" placeholder="输入文本、链接，或按 Ctrl/⌘ + V 粘贴截图或文件（PDF、文档、压缩包等）…"></textarea>
         <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;">
           <input type="checkbox" id="chk-text-burn" />
           <span data-zh>阅后即焚（5 分钟后自动销毁）</span><span data-en>Burn after 5 min</span>
@@ -3755,6 +3755,27 @@
             listEl.appendChild(card);
             continue;
           }
+          if (m.fileUrl) {
+            const badge = String(m.badge || 'FILE');
+            const sizeText = m.size ? fmtBytes(m.size) : '';
+            card.dataset.clip = m.fileUrl;
+            card.innerHTML = `<div class="tx-top"><div class="tx-sub" style="margin:0;"><strong></strong><span>${t('剪贴板文件', 'Clipboard File')}</span><span>${dt}</span></div><div style="display:flex;gap:6px;"><button type="button" class="pill-btn" data-prev style="height:26px;font-size:11px;">${t('预览', 'Preview')}</button><a class="btn primary" style="height:26px;font-size:11px;" download>${t('保存', 'Save')}</a></div></div><div style="display:flex;align-items:center;gap:10px;margin-top:6px;padding:8px 10px;border-radius:10px;background:var(--surface);border:1px solid var(--line);"><div style="min-width:42px;height:36px;padding:0 6px;border-radius:8px;background:var(--accent-soft);color:var(--accent);font-family:var(--mono);font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;"></div><div style="flex:1;min-width:0;"><div data-fname style="font-size:12.5px;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></div><div data-fmeta style="font-size:11px;color:var(--muted);font-family:var(--mono);"></div></div></div>`;
+            card.querySelector('strong').textContent = m.peerName;
+            card.querySelector('div[style*="accent-soft"]').textContent = badge;
+            card.querySelector('[data-fname]').textContent = m.name || 'file';
+            card.querySelector('[data-fmeta]').textContent = [m.mime || 'application/octet-stream', sizeText].filter(Boolean).join(' · ');
+            const a = card.querySelector('a');
+            a.href = m.fileUrl; a.download = m.name || 'file';
+            const prevBtn = card.querySelector('[data-prev]');
+            if (prevBtn) {
+              prevBtn.onclick = () => {
+                if (typeof window.kwikrPreviewFile === 'function') window.kwikrPreviewFile(m.name, m.mime, m.fileUrl);
+                else window.open(m.fileUrl, '_blank', 'noopener');
+              };
+            }
+            listEl.appendChild(card);
+            continue;
+          }
           const isUrl = /^https?:\/\/\S+$/i.test((m.text || '').trim());
           card.innerHTML = `
             <div class="tx-top">
@@ -3957,26 +3978,28 @@
       };
       $('btn-text-send').onclick = async () => {
         const body = $('inp-text-body').value.trim();
-        const clipImg = state.clipImageFile || null;
+        const clipFiles = Array.isArray(state.clipFiles) ? state.clipFiles.slice() : [];
         const pid = state.textTargetPeerId;
-        if ((!body && !clipImg) || !pid) return;
+        if ((!body && !clipFiles.length) || !pid) return;
         try {
-          if (clipImg) {
-            await client.sendFiles(pid, [clipImg], { isClipboard: true });
+          if (clipFiles.length) {
+            await client.sendFiles(pid, clipFiles, { isClipboard: true });
           }
           if (body) {
             const extra = state.textReplyTo ? { replyTo: state.textReplyTo } : {};
             if ($('chk-text-burn')?.checked) extra.burnSec = 300;
             await client.sendText(pid, body, extra);
           }
-          if (typeof window.kwikrClearClipImage === 'function') window.kwikrClearClipImage();
+          if (typeof window.kwikrClearClipFiles === 'function') window.kwikrClearClipFiles();
           state.textReplyTo = null;
           if ($('chk-text-burn')) $('chk-text-burn').checked = false;
           const rp = $('text-reply-preview');
           if (rp) { rp.style.display = 'none'; rp.textContent = ''; }
           $('modal-text').classList.remove('open');
           $('inp-text-body').value = '';
-          toast(clipImg && !body ? t('正在发送剪贴板图片…', 'Sending clipboard image…') : t('已端到端加密发送', 'Sent securely'));
+          toast(clipFiles.length && !body
+            ? t(`正在发送 ${clipFiles.length} 个剪贴板文件…`, `Sending ${clipFiles.length} clipboard file(s)…`)
+            : t('已端到端加密发送', 'Sent securely'));
         } catch (err) {
           toast(fmtErr(err));
         }
