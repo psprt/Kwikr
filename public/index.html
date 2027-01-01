@@ -1796,6 +1796,9 @@
     .kb-mode-btn.active { background: var(--accent); color: #FFFFFF; border-color: transparent; }
     .kb-prof-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); }
     .kb-hint { display: none; padding: 9px 12px; border-radius: 10px; background: var(--warn-soft); color: var(--ink); font-size: 12px; }
+    .kb-hint-row { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
+    .kb-hint-text { flex: 1 1 200px; min-width: 0; line-height: 1.45; }
+    .kb-hint-btn { height: 28px; font-size: 11.5px; flex-shrink: 0; white-space: nowrap; }
     @media (max-width: 760px) {
       .kb-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .kb-node-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -2042,8 +2045,8 @@
     <div class="ws-view active" id="view-transfer">
       <div class="quick-bar">
         <span class="quick-bar-hint" id="quick-bar-hint">
-          <span data-zh>支持拖拽文件夹整包 ZIP、<span class="mod-paste">Ctrl + V</span> 粘贴截图或文件（PDF、文档等）、大文件断点续传</span>
-          <span data-en>Drop folders (ZIP), <span class="mod-paste">Ctrl + V</span> paste images or files (PDF, docs, etc.), resume large files</span>
+          <span data-zh>支持文件夹拖拽、剪贴板粘贴直发与断点续传</span>
+          <span data-en>Supports folder drop, clipboard paste, and resumable transfers</span>
         </span>
         <div class="row-wrap">
           <button type="button" class="btn primary" id="btn-broadcast-file" style="height:32px;font-size:12px;">
@@ -2392,20 +2395,18 @@
           </div>
         </div>
         <div class="row-wrap" style="gap:8px;">
-          <input id="kb-api-inp" class="kb-inp" type="url" value="http://127.0.0.1:10811" placeholder="http://127.0.0.1:10811 / http://192.168.1.1:9090" style="flex:2;min-width:210px;" />
+          <input id="kb-api-inp" class="kb-inp" type="text" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" value="http://127.0.0.1:10811" placeholder="http://127.0.0.1:9090 / brume.local:9090 / https://brume" style="flex:2;min-width:210px;" />
           <input id="kb-secret-inp" class="kb-inp" type="password" placeholder="Secret / Token" autocomplete="off" style="flex:1;min-width:120px;" />
           <button type="button" class="btn primary" id="kb-btn-connect" style="height:34px;"><span data-zh>连接</span><span data-en>Connect</span></button>
           <button type="button" class="btn" id="kb-btn-save-prof" style="height:34px;"><span data-zh>保存</span><span data-en>Save</span></button>
         </div>
         <div class="kb-hint" id="kb-mixed-hint">
-          <div>
-            <span data-zh>HTTPS 下直连 HTTP 控制器可能被浏览器拦截，建议改用 <code>localhost</code> 或挂载离线面板。</span>
-            <span data-en>HTTPS may block HTTP controllers — try <code>localhost</code> or mount the offline board.</span>
-          </div>
-          <div class="row-wrap" style="gap:6px;margin-top:8px;">
-            <button type="button" class="pill-btn" id="kb-btn-try-localhost" style="height:28px;font-size:11.5px;display:none;"><span data-zh>改用 localhost</span><span data-en>Use localhost</span></button>
-            <button type="button" class="pill-btn" id="kb-btn-dl-offline" style="height:28px;font-size:11.5px;"><span data-zh>下载离线面板</span><span data-en>Offline Board</span></button>
-            <button type="button" class="pill-btn" id="kb-btn-copy-sb" style="height:28px;font-size:11.5px;"><span data-zh>sing-box 配置</span><span data-en>sing-box Config</span></button>
+          <div class="kb-hint-row">
+            <span class="kb-hint-text">
+              <span data-zh>HTTPS 下直连 HTTP 控制器可能被浏览器拦截，建议改用 <code>localhost</code> 或挂载离线面板。</span>
+              <span data-en>HTTPS may block HTTP controllers — try <code>localhost</code> or mount the offline board.</span>
+            </span>
+            <button type="button" class="pill-btn kb-hint-btn" id="kb-btn-dl-offline"><span data-zh>下载离线面板</span><span data-en>Offline Board</span></button>
           </div>
         </div>
         <div id="kb-profiles-list" style="display:flex;flex-direction:column;gap:6px;"></div>
@@ -3976,6 +3977,17 @@
           toast(fmtErr(err));
         }
       };
+      $('inp-text-body').addEventListener('keydown', (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+          e.preventDefault();
+          $('btn-text-send').click();
+        }
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          document.querySelectorAll('.modal-backdrop.open').forEach((m) => m.classList.remove('open'));
+        }
+      });
       $('btn-text-send').onclick = async () => {
         const body = $('inp-text-body').value.trim();
         const clipFiles = Array.isArray(state.clipFiles) ? state.clipFiles.slice() : [];

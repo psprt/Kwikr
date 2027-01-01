@@ -72,22 +72,46 @@
     return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
+  function isBareHostname(h) {
+    if (!h) return false;
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h) || h.includes(':')) return false;
+    return h !== 'localhost';
+  }
+
   function normalizeApiUrl(raw) {
     let s = String(raw || '').trim();
     if (!s) return 'http://127.0.0.1:10811';
-    if (!/^https?:\/\//i.test(s)) s = 'http://' + s;
+    if (!/^https?:\/\//i.test(s)) {
+      const hasPort = /:\d+(\/|$)/.test(s);
+      const hostOnly = s.split('/')[0].split(':')[0].toLowerCase();
+      // On HTTPS, bare hostnames without port (e.g. Tailscale MagicDNS "brume") default to https://
+      if (location.protocol === 'https:' && !hasPort && isBareHostname(hostOnly)) {
+        s = 'https://' + s;
+      } else {
+        s = 'http://' + s;
+      }
+    }
     return s.replace(/\/+$/, '');
   }
 
-  function localhostEquivalent(urlStr) {
+  function altCandidates(urlStr) {
+    const cands = [];
     try {
       const u = new URL(urlStr);
+      // 1. Safari / HTTPS loopback fallback: 127.0.0.1 / [::1] -> localhost
       if (u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === '[::1]' || u.hostname === '::1')) {
-        u.hostname = 'localhost';
-        return u.toString().replace(/\/+$/, '');
+        const lu = new URL(urlStr);
+        lu.hostname = 'localhost';
+        cands.push(lu.toString().replace(/\/+$/, ''));
+      }
+      // 2. Non-numeric hostname scheme fallback (e.g. brume.local / Tailscale brume)
+      if (isBareHostname(u.hostname)) {
+        const flipped = new URL(urlStr);
+        flipped.protocol = u.protocol === 'https:' ? 'http:' : 'https:';
+        cands.push(flipped.toString().replace(/\/+$/, ''));
       }
     } catch (_) {}
-    return '';
+    return cands;
   }
 
   function baseUrl() {
@@ -175,10 +199,6 @@
   function showMixedHint(show) {
     const el = $('kb-mixed-hint');
     if (el) el.style.display = show ? 'block' : 'none';
-    const tryLocal = $('kb-btn-try-localhost');
-    if (tryLocal) {
-      tryLocal.style.display = localhostEquivalent(normalizeApiUrl($('kb-api-inp')?.value || state.api)) ? 'inline-flex' : 'none';
-    }
   }
 
   function syncMixedHint(urlStr) {
@@ -295,20 +315,22 @@
       try {
         det = await detectCore();
       } catch (firstErr) {
-        // Automatic Safari / HTTPS fallback: retry http://127.0.0.1:<port> as http://localhost:<port>
-        const alt = localhostEquivalent(state.api);
-        if (location.protocol === 'https:' && alt) {
+        const origApi = state.api;
+        const cands = altCandidates(origApi);
+        let recovered = false;
+        for (const alt of cands) {
           state.api = alt;
           try {
             det = await detectCore();
             autoSwitched = true;
+            recovered = true;
             if ($('kb-api-inp')) $('kb-api-inp').value = alt;
             try { localStorage.setItem(LAST_KEY, JSON.stringify({ api: alt, secret: state.secret })); } catch (_) {}
-          } catch (_) {
-            state.api = normalizeApiUrl($('kb-api-inp')?.value || '');
-            throw firstErr;
-          }
-        } else {
+            break;
+          } catch (_) {}
+        }
+        if (!recovered) {
+          state.api = origApi;
           throw firstErr;
         }
       }
@@ -1252,12 +1274,46 @@
     syncMixedHint(state.api);
 
     if ($('kb-btn-connect')) $('kb-btn-connect').onclick = connect;
-    if ($('kb-btn-try-localhost')) $('kb-btn-try-localhost').onclick = () => {
-      const alt = localhostEquivalent(normalizeApiUrl($('kb-api-inp')?.value || state.api));
-      if (!alt) return;
-      if ($('kb-api-inp')) $('kb-api-inp').value = alt;
-      connect();
-    };
+    if ($('kb-api-inp')) $('kb-api-inp').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); connect(); } });
+    if ($('kb-secret-inp')) $('kb-secret-inp').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); connect(); } });
+    if ($('kb-dns-name')) $('kb-dns-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('kb-btn-dns-query')?.click(); } });
+    if ($('kb-nl-inp')) $('kb-nl-inp').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('kb-btn-nl')?.click(); } });
+    if ($('kb-exp-host')) $('kb-exp-host').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('kb-btn-explain')?.click(); } });
+
+    ['kb-node-filter', 'kb-conn-filter', 'kb-rules-filter', 'kb-log-filter'].forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          el.value = '';
+          el.dispatchEvent(new Event('input'));
+          el.blur();
+        }
+      });
+    });
+
+    document.addEventListener('keydown', (e) => {
+      const boardView = $('view-board');
+      if (!boardView || !boardView.classList.contains('active')) return;
+      const tag = (document.activeElement?.tagName || '').toLowerCase();
+      const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select';
+      if (((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') || (!isTyping && e.key === '/')) {
+        const filterMap = {
+          policies: 'kb-node-filter',
+          conns: 'kb-conn-filter',
+          rules: 'kb-rules-filter',
+          logs: 'kb-log-filter',
+        };
+        const targetId = filterMap[state.subTab];
+        const targetEl = targetId ? $(targetId) : null;
+        if (targetEl) {
+          e.preventDefault();
+          targetEl.focus();
+          targetEl.select();
+        }
+      }
+    });
+
     if ($('kb-btn-dl-offline')) $('kb-btn-dl-offline').onclick = async () => {
       try {
         const res = await fetch('./board.html');
@@ -1268,28 +1324,9 @@
         a.download = 'index.html';
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-        toast(t('已下载离线面板 index.html，放入 external_ui 目录即可', 'Downloaded standalone index.html for external_ui'));
+        toast(t('已下载离线面板 index.html', 'Downloaded Kwik Board index.html'));
       } catch (err) {
         toast(err?.message || String(err));
-      }
-    };
-    if ($('kb-btn-copy-sb')) $('kb-btn-copy-sb').onclick = async () => {
-      const snippet = JSON.stringify({
-        experimental: {
-          clash_api: {
-            external_controller: '127.0.0.1:9090',
-            external_ui: './ui',
-            secret: '',
-            access_control_allow_origin: ['*'],
-            access_control_allow_private_network: true,
-          },
-        },
-      }, null, 2);
-      try {
-        await navigator.clipboard.writeText(snippet);
-        toast(t('已复制 sing-box 配置片段', 'Copied sing-box snippet'));
-      } catch (_) {
-        toast(t('复制失败', 'Copy failed'));
       }
     };
     if ($('kb-node-filter')) $('kb-node-filter').oninput = renderGroups;

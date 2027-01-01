@@ -1,4 +1,4 @@
-const CACHE = 'kwikr-shell-v42';
+const CACHE = 'kwikr-shell-v43';
 const SHELL = [
   './',
   './index.html',
