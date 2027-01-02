@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -234,5 +236,16 @@ func TestEdgeGrantsFunnelAndShell(t *testing.T) {
 	}
 	if string(got) != "hello-edge-ssh" {
 		t.Fatalf("ssh echo mismatch: got %q", string(got))
+	}
+}
+
+func TestCompanionParity(t *testing.T) {
+	a, errA := os.ReadFile("../companion/kwikr-companion.py")
+	b, errB := os.ReadFile("../public/kwikr-companion.py")
+	if errA != nil || errB != nil {
+		t.Skipf("companion files not both present (%v, %v)", errA, errB)
+	}
+	if !bytes.Equal(a, b) {
+		t.Fatalf("drift detected: companion/kwikr-companion.py differs from public/kwikr-companion.py")
 	}
 }

@@ -282,6 +282,25 @@ class OsLaserOverlay:
             sw = root.winfo_screenwidth()
             sh = root.winfo_screenheight()
             root.withdraw()
+            # Exclude floating OS laser dot from screen capture so the remote helper cannot see it
+            try:
+                root.update_idletasks()
+                if sys.platform == "win32":
+                    import ctypes
+                    hwnd = ctypes.windll.user32.GetParent(root.winfo_id()) or root.winfo_id()
+                    WDA_EXCLUDEFROMCAPTURE = 0x00000011
+                    ctypes.windll.user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
+                    GWL_EXSTYLE = -20
+                    WS_EX_LAYERED = 0x00080000
+                    WS_EX_TRANSPARENT = 0x00000020
+                    style = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+                    ctypes.windll.user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED | WS_EX_TRANSPARENT)
+                elif sys.platform == "darwin":
+                    from AppKit import NSApp, NSWindowSharingNone  # type: ignore
+                    for w in NSApp.windows():
+                        w.setSharingType_(NSWindowSharingNone)
+            except Exception:
+                pass
             visible = [False]
 
             def tick():
