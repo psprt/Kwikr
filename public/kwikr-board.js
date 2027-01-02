@@ -23,7 +23,7 @@
     inited: false,
     api: 'http://127.0.0.1:10811',
     secret: '',
-    detectedCore: '',     // 'kwik' | 'external'
+    detectedCore: '',     // 'kwik' | 'sing-box' | 'mihomo' | 'clash' | 'external'
     detectedVersion: '',
     connected: false,
     statusKind: '',
@@ -189,6 +189,9 @@
   function coreDisplayName(kind) {
     switch (kind) {
       case 'kwik': return 'Kwik';
+      case 'sing-box': return 'sing-box';
+      case 'mihomo': return 'Mihomo';
+      case 'clash': return 'Clash';
       case 'external': return 'Controller';
       default: return '';
     }
@@ -199,8 +202,9 @@
     const v = String(rawVer || '').trim();
     if (!v) return label;
     const low = v.toLowerCase();
-    if (low.startsWith(label.toLowerCase())) return v;
-    return `${label} ${v}`;
+    if (label && low.startsWith(label.toLowerCase())) return v;
+    if (low.startsWith('sing-box') || low.startsWith('mihomo') || low.startsWith('clash')) return v;
+    return label ? `${label} ${v}` : v;
   }
 
   function showMixedHint(show) {
@@ -299,7 +303,16 @@
     if (verRes.status === 'fulfilled' && verRes.value && typeof verRes.value === 'object' && 'version' in verRes.value) {
       const v = verRes.value;
       const cfg = (cfgRes.status === 'fulfilled' && cfgRes.value && typeof cfgRes.value === 'object') ? cfgRes.value : {};
-      return { kind: 'external', version: String(v.version || ''), cfg };
+      const vs = String(v.version || '').toLowerCase();
+      let kind = 'clash';
+      if (vs.includes('sing-box')) {
+        kind = 'sing-box';
+      } else if (vs.includes('mihomo') || (v.meta === true && ('mixed-port' in cfg || 'socks-port' in cfg || 'bind-address' in cfg))) {
+        kind = 'mihomo';
+      } else if (v.meta === true) {
+        kind = 'sing-box';
+      }
+      return { kind, version: String(v.version || ''), cfg };
     }
     throw new Error(t('无法识别控制器 API（请检查地址、Secret 与 CORS）', 'Could not detect controller API (check URL, secret, and CORS)'));
   }

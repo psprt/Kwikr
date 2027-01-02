@@ -1,0 +1,66 @@
+{
+  "version": "KTP/1",
+  "alice_priv_jwk": {
+    "key_ops": ["deriveBits"],
+    "ext": true,
+    "kty": "EC",
+    "x": "XNeIl6N_Cz0FgymEHSNBA8apaxHk_ka7hK8mxco8JfQ",
+    "y": "QqG8lURGUTGwIg_XvOpX87-5WPAD0e22xiEneIXtA_A",
+    "crv": "P-256",
+    "d": "-qvxxDki81jGRK_DxHz46A01-aRLQqbfQF-kU8MrAIU"
+  },
+  "alice_pub_jwk": {
+    "key_ops": [],
+    "ext": true,
+    "kty": "EC",
+    "x": "XNeIl6N_Cz0FgymEHSNBA8apaxHk_ka7hK8mxco8JfQ",
+    "y": "QqG8lURGUTGwIg_XvOpX87-5WPAD0e22xiEneIXtA_A",
+    "crv": "P-256"
+  },
+  "bob_priv_jwk": {
+    "key_ops": ["deriveBits"],
+    "ext": true,
+    "kty": "EC",
+    "x": "tDSnJlkq-RVHJglyDbJ1F8-sVTIvsHjkYZyNRfs2sJ8",
+    "y": "-xr_lqo87gcL2T5f9DK7IvP1IUOEWtgERXYPYQ7pDBc",
+    "crv": "P-256",
+    "d": "jTry-XXRfreAli31_sYWI7RjGtTINVctC7ykeTbsy4Q"
+  },
+  "bob_pub_jwk": {
+    "key_ops": [],
+    "ext": true,
+    "kty": "EC",
+    "x": "tDSnJlkq-RVHJglyDbJ1F8-sVTIvsHjkYZyNRfs2sJ8",
+    "y": "-xr_lqo87gcL2T5f9DK7IvP1IUOEWtgERXYPYQ7pDBc",
+    "crv": "P-256"
+  },
+  "shared_secret_hex": "3fffea6f2d5ae867ec723d33ea210eedc7af04451ac7b4369cdd5c1018d03f2c",
+  "sas": "00BF",
+  "legacy_aes_key_hex": "b0d4c95432675d412d778967f31f549fcc7296bf77cfdc6fe6630710983efdfb",
+  "dir_unbound": {
+    "c2s_key_hex": "4f0e6a85d6d591e988a489c3b34b147a960a0ce4861e68147919745e8fe0de45",
+    "s2c_key_hex": "af6a295356728c673b82c38555e6847f823d7c0e4bad73961bd06ea7ddf1590d"
+  },
+  "dir_bound": {
+    "auth_binding": "grant-secret-vector-1",
+    "c2s_key_hex": "108a04336cc8efefb928e4687cff9831c7f022f592794ba8a9685ddf6446e51e",
+    "s2c_key_hex": "e4fda89a55ee7863c183b8d400a07ddeb9836f6318fbced149637d867bb69926"
+  },
+  "frame": {
+    "type": 1,
+    "flags": 3,
+    "tx_id": "0123456789abcdef",
+    "chunk_index": 7,
+    "nonce_salt_hex": "a1b2c3d4",
+    "nonce_counter": 42,
+    "iv_hex": "a1b2c3d4000000000000002a",
+    "header_aad_hex": "4b0101030123456789abcdef00000007a1b2c3d4000000000000002a",
+    "plain_utf8": "KTP/1 conformance vector payload",
+    "frame_hex": "4b0101030123456789abcdef00000007a1b2c3d4000000000000002af2eeb0baa4782be415c264439cda29c8ae5b64144c426f115f4a94134c90437f37c58e445e2a8c52b2264c0cf0db987d"
+  },
+  "envelope": {
+    "to_id": "peer-bob",
+    "from_id": "peer-alice",
+    "envelope_hex": "1208706565722d626f620a706565722d616c6963654b0101030123456789abcdef00000007a1b2c3d4000000000000002af2eeb0baa4782be415c264439cda29c8ae5b64144c426f115f4a94134c90437f37c58e445e2a8c52b2264c0cf0db987d"
+  }
+}

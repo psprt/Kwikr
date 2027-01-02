@@ -861,7 +861,17 @@
       } catch(_) {}
       const [v, cfg] = await Promise.all([api('GET', '/version', undefined, 3000), api('GET', '/configs', undefined, 3000).catch(() => ({}))]);
       if (v && typeof v === 'object' && 'version' in v) {
-        return { core: 'controller', version: String(v.version || 'Controller'), cfg: cfg || {} };
+        const vs = String(v.version || '').toLowerCase();
+        const cfgObj = cfg || {};
+        let core = 'Clash';
+        if (vs.includes('sing-box')) {
+          core = 'sing-box';
+        } else if (vs.includes('mihomo') || (v.meta === true && ('mixed-port' in cfgObj || 'socks-port' in cfgObj || 'bind-address' in cfgObj))) {
+          core = 'Mihomo';
+        } else if (v.meta === true) {
+          core = 'sing-box';
+        }
+        return { core, version: String(v.version || core), cfg: cfgObj };
       }
       throw new Error(t('无法识别控制器 API', 'Unrecognized controller API'));
     }
