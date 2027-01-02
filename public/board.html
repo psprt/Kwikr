@@ -105,6 +105,31 @@
     .tools-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:12px; }
     .toast { position:fixed; left:50%; bottom:18px; transform:translateX(-50%); background:var(--ink); color:var(--bg); padding:8px 15px; border-radius:999px; font-size:12.5px; font-weight:600; opacity:0; pointer-events:none; transition:opacity 0.2s; z-index:50; max-width:90vw; text-align:center; }
     .toast.show { opacity:1; }
+    /* ConnTrace Timeline Drawer & MITM RewriteDiff Highlight View */
+    .drawer-backdrop { position:fixed; inset:0; background:rgba(0,0,0,0.42); backdrop-filter:blur(2px); z-index:60; display:none; }
+    .drawer-backdrop.open { display:block; }
+    .drawer { position:fixed; top:0; right:0; bottom:0; width:min(540px, 100vw); background:var(--card); border-left:1px solid var(--line-strong); z-index:61; transform:translateX(100%); transition:transform 0.22s ease; display:flex; flex-direction:column; box-shadow:-12px 0 36px rgba(0,0,0,0.28); }
+    .drawer.open { transform:translateX(0); }
+    .drawer-head { padding:14px 16px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:center; gap:10px; }
+    .drawer-body { padding:14px 16px 28px; overflow-y:auto; display:flex; flex-direction:column; gap:12px; flex:1; }
+    .tl-list { display:flex; flex-direction:column; gap:0; border-left:2px solid var(--line-strong); margin-left:7px; padding-left:14px; }
+    .tl-item { position:relative; padding:6px 0 10px; }
+    .tl-dot { position:absolute; left:-20px; top:11px; width:10px; height:10px; border-radius:50%; background:var(--accent); border:2px solid var(--card); }
+    .tl-dot.ok { background:var(--ok); } .tl-dot.err { background:var(--bad); } .tl-dot.warn { background:var(--warn); }
+    .tl-meta { display:flex; align-items:center; gap:8px; font-size:12px; }
+    .tl-phase { font-family:var(--mono); font-weight:700; text-transform:uppercase; font-size:11px; }
+    .tl-ms { font-family:var(--mono); font-size:11px; color:var(--muted); }
+    .tl-detail { font-family:var(--mono); font-size:11.5px; color:var(--ink-2); word-break:break-word; margin-top:2px; }
+    .cap-list { display:flex; flex-direction:column; gap:8px; margin-top:8px; max-height:360px; overflow-y:auto; }
+    .cap-item { border:1px solid var(--line); border-radius:10px; background:var(--surface); padding:8px 10px; display:flex; flex-direction:column; gap:6px; }
+    .cap-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; cursor:pointer; }
+    .cap-url { font-family:var(--mono); font-size:11.5px; word-break:break-all; color:var(--ink); }
+    .diff-card { border:1px solid var(--line); border-radius:8px; overflow:hidden; font-family:var(--mono); font-size:11px; margin-top:4px; }
+    .diff-hdr { background:var(--card); padding:4px 8px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; gap:8px; color:var(--muted); font-weight:600; }
+    .diff-del { background:rgba(220,38,38,0.11); color:#DC2626; padding:4px 8px; white-space:pre-wrap; word-break:break-word; }
+    .diff-add { background:rgba(5,150,105,0.11); color:#059669; padding:4px 8px; white-space:pre-wrap; word-break:break-word; }
+    html[data-theme="dark"] .diff-del { background:rgba(248,113,113,0.14); color:#FCA5A5; }
+    html[data-theme="dark"] .diff-add { background:rgba(52,211,153,0.14); color:#6EE7B7; }
     @media (max-width:560px) {
       .stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
       .nodes { grid-template-columns:repeat(2,minmax(0,1fr)); }
@@ -300,17 +325,40 @@
         </div>
 
         <div class="card" style="display:flex;flex-direction:column;gap:10px;">
-          <strong><span data-zh>内核与 MITM</span><span data-en>Core &amp; MITM</span></strong>
+          <div class="row-between">
+            <strong><span data-zh>内核与 MITM 改写检查</span><span data-en>Core &amp; MITM Diffs</span></strong>
+            <div class="row" style="gap:6px;">
+              <a id="lnkKwikCa" href="#" target="_blank" rel="noopener" class="pill" style="text-decoration:none;display:none;">CA .crt</a>
+            </div>
+          </div>
           <div class="row" style="gap:6px;">
             <button id="btnKwikReload" class="primary" type="button"><span data-zh>热重载规则</span><span data-en>Reload Rules</span></button>
             <button id="btnKwikGw" type="button">Gateway: OFF</button>
             <button id="btnKwikMitm" type="button">MITM: OFF</button>
+            <button id="btnRefCaps" type="button"><span data-zh>刷新抓包</span><span data-en>Captures</span></button>
+            <label class="muted" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="chkRewrittenOnly" /><span data-zh>仅改写</span><span data-en>Rewritten</span></label>
           </div>
-          <pre class="out" id="kwikMitmOut">—</pre>
+          <pre class="kb-code out" id="kwikMitmOut" style="max-height:110px;">—</pre>
+          <div class="cap-list" id="capList"></div>
         </div>
       </div>
     </div>
   </div>
+
+  <!-- ConnTrace Slide-Over Drawer -->
+  <div class="drawer-backdrop" id="traceBackdrop"></div>
+  <aside class="drawer" id="traceDrawer" aria-label="Connection Trace">
+    <div class="drawer-head">
+      <div style="min-width:0;">
+        <strong id="traceTitle">ConnTrace</strong>
+        <div class="muted mono" id="traceSub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">—</div>
+      </div>
+      <button type="button" class="sm" id="btnCloseTrace">×</button>
+    </div>
+    <div class="drawer-body" id="traceBody">
+      <div class="muted">—</div>
+    </div>
+  </aside>
 
   <div class="toast" id="toast"></div>
 
@@ -331,7 +379,7 @@
     const S = {
       api: '', secret: '', core: '', tab: 'ov', mode: 'rule', modes: ['rule','global','direct'],
       statCls: '', statZh: '未连接', statEn: 'Disconnected',
-      groups: [], expanded: new Set(), sortDelay: false, rules: [], conns: [], logs: [],
+      groups: [], expanded: new Set(), sortDelay: false, rules: [], conns: [], logs: [], captures: [],
       ruleProviders: [], proxyProviders: [],
       tx: new Array(60).fill(0), rx: new Array(60).fill(0),
       prevUp: 0, prevDown: 0, prevTs: 0,
@@ -573,6 +621,92 @@
       });
     }
 
+    function renderDiffCards(diffs) {
+      if (!Array.isArray(diffs) || !diffs.length) return '';
+      return diffs.map((d) => `<div class="diff-card">
+        <div class="diff-hdr"><span>${esc(d.target || 'diff')}</span><span>${esc(d.rule_name || '')}</span></div>
+        ${d.before ? `<div class="diff-del">- ${esc(d.before)}</div>` : ''}
+        ${d.after ? `<div class="diff-add">+ ${esc(d.after)}</div>` : ''}
+      </div>`).join('');
+    }
+
+    function closeConnTrace() {
+      $('traceBackdrop').classList.remove('open');
+      $('traceDrawer').classList.remove('open');
+    }
+
+    async function openConnTrace(id) {
+      if (!id) return;
+      $('traceTitle').textContent = `ConnTrace #${id}`;
+      $('traceSub').textContent = t('加载中…', 'Loading…');
+      $('traceBody').innerHTML = `<div class="muted">${t('正在拉取生命周期事件…', 'Loading lifecycle events…')}</div>`;
+      $('traceBackdrop').classList.add('open');
+      $('traceDrawer').classList.add('open');
+      try {
+        const res = await api('GET', `/connections/${encodeURIComponent(id)}/trace`);
+        const tr = res?.trace || {};
+        const subs = Array.isArray(res?.sub_requests) ? res.sub_requests : [];
+        $('traceSub').textContent = `${tr.network || 'tcp'} ${tr.host || ''}:${tr.port || ''} → ${tr.outbound || '—'}`;
+        const pills = [
+          `<span class="pill ${tr.status === 'error' ? 'bad' : (tr.status === 'open' ? 'ok' : '')}">${esc(tr.status || '—')}</span>`,
+          tr.rule_summary ? `<span class="pill">${esc(tr.rule_summary)}</span>` : '',
+          tr.dns_ms ? `<span class="pill warn">DNS ${tr.dns_ms}ms</span>` : '',
+          tr.dial_ms ? `<span class="pill ok">Dial ${tr.dial_ms}ms</span>` : '',
+          `<span class="pill">${fmt(tr.up_bytes || 0)} / ${fmt(tr.down_bytes || 0)}</span>`,
+        ].filter(Boolean).join(' ');
+        const events = Array.isArray(tr.events) ? tr.events : [];
+        const tlHtml = events.length ? `<div class="tl-list">${events.map((ev) => {
+          const ph = String(ev.phase || '').toLowerCase();
+          const cls = ph === 'error' || ph === 'killed' ? 'err' : (ph === 'dial' || ph === 'mitm' ? 'ok' : (ph === 'dns' ? 'warn' : ''));
+          return `<div class="tl-item"><span class="tl-dot ${cls}"></span><div class="tl-meta"><span class="tl-phase">${esc(ev.phase)}</span><span class="tl-ms">+${ev.offset_ms || 0}ms</span></div><div class="tl-detail">${esc(ev.detail || '')}</div></div>`;
+        }).join('')}</div>` : `<div class="muted">${t('暂无事件', 'No trace events')}</div>`;
+        const subsHtml = subs.length ? `<div><strong>${t('关联子请求 (MITM)', 'Sub-Requests (MITM)')} (${subs.length})</strong>${subs.map((s) => `
+          <div class="cap-item" style="margin-top:6px;">
+            <div class="cap-head">
+              <span class="row" style="gap:6px;"><span class="pill">#${s.seq || s.id}</span><span class="pill">${esc(s.method)}</span><span class="pill ${s.status >= 400 ? 'bad' : 'ok'}">${s.status || 0}</span>${s.rewritten ? `<span class="pill warn">REWRITTEN</span>` : ''}</span>
+              <span class="muted mono">${s.ttfb_ms ? 'TTFB ' + s.ttfb_ms + 'ms' : (s.duration_ms || 0) + 'ms'}</span>
+            </div>
+            <div class="cap-url">${esc(s.url || '')}</div>
+            ${renderDiffCards(s.rewrite_diffs)}
+          </div>`).join('')}</div>` : `<div class="muted">${t('暂无关联 HTTP/HTTPS 子请求', 'No correlated MITM sub-requests')}</div>`;
+        $('traceBody').innerHTML = `<div class="row" style="gap:6px;">${pills}</div><div><strong>${t('生命周期时间线', 'Lifecycle Timeline')}</strong></div>${tlHtml}${subsHtml}`;
+      } catch (err) {
+        $('traceSub').textContent = t('拉取失败', 'Failed');
+        $('traceBody').innerHTML = `<div class="bad mono">${esc(err.message)}</div>`;
+      }
+    }
+
+    function renderCaptures() {
+      const box = $('capList'); if (!box) return;
+      const rwOnly = Boolean($('chkRewrittenOnly')?.checked);
+      const list = S.captures.filter((c) => !rwOnly || c.rewritten);
+      box.innerHTML = list.length ? list.map((c) => `
+        <div class="cap-item">
+          <div class="cap-head">
+            <div class="row" style="gap:5px;">
+              <span class="pill">${esc(c.method)}</span>
+              <span class="pill ${c.status >= 400 ? 'bad' : 'ok'}">${c.status || 0}</span>
+              ${c.rewritten ? `<span class="pill warn">REWRITTEN</span>` : ''}
+              ${c.conn_id ? `<button type="button" class="sm" data-tr="${esc(c.conn_id)}">#${esc(c.conn_id)}</button>` : ''}
+            </div>
+            <span class="muted mono">${c.ttfb_ms ? 'TTFB ' + c.ttfb_ms + 'ms' : (c.duration_ms || 0) + 'ms'}</span>
+          </div>
+          <div class="cap-url">${esc(c.url || '')}</div>
+          ${renderDiffCards(c.rewrite_diffs)}
+        </div>
+      `).join('') : `<div class="muted" style="padding:6px;">${t('暂无抓包记录', 'No captures yet')}</div>`;
+      box.querySelectorAll('[data-tr]').forEach((b) => {
+        b.onclick = (e) => { e.stopPropagation(); openConnTrace(b.dataset.tr); };
+      });
+    }
+
+    async function refreshCaptures() {
+      if (S.core !== 'kwik') return;
+      const d = await api('GET', '/mitm/captures?limit=60');
+      S.captures = (d && d.captures) || [];
+      renderCaptures();
+    }
+
     function renderConns() {
       const q = ($('fltCn').value || '').toLowerCase();
       const rows = S.conns.filter((c) => !q || `${c.target} ${c.chain} ${c.rule}`.toLowerCase().includes(q)).slice(0, 150);
@@ -580,8 +714,11 @@
         <td class="mono">${esc(c.target)}</td><td>${esc(c.net)}</td>
         <td>${esc(c.chain)}</td><td class="muted">${esc(c.rule)}</td>
         <td class="mono">${fmt(c.up)} / ${fmt(c.down)}</td>
-        <td><button type="button" class="sm" data-k="${esc(c.id)}">×</button></td>
+        <td style="white-space:nowrap;">${S.core === 'kwik' ? `<button type="button" class="sm" data-tr="${esc(c.id)}" style="margin-right:4px;">Trace</button>` : ''}<button type="button" class="sm" data-k="${esc(c.id)}">×</button></td>
       </tr>`).join('');
+      $('cnBody').querySelectorAll('[data-tr]').forEach((b) => {
+        b.onclick = () => openConnTrace(b.dataset.tr);
+      });
       $('cnBody').querySelectorAll('[data-k]').forEach((b) => {
         b.onclick = async () => {
           try { await api('DELETE', '/connections/' + encodeURIComponent(b.dataset.k)); refreshConns(); } catch(_) {}
@@ -779,6 +916,8 @@
             if (S.tab === 'lg') renderLogs();
           }).catch(() => {});
           api('GET', '/mitm/status').then((m) => { $('kwikMitmOut').textContent = JSON.stringify(m, null, 2); }).catch(() => {});
+          if ($('lnkKwikCa')) { $('lnkKwikCa').href = S.api + '/mitm/ca.crt'; $('lnkKwikCa').style.display = 'inline-block'; }
+          refreshCaptures().catch(() => {});
         } else {
           const cfg = det.cfg || {};
           S.mode = cfg.mode || 'rule';
@@ -827,6 +966,7 @@
     });
 
     document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && $('traceDrawer').classList.contains('open')) { closeConnTrace(); return; }
       const tag = (document.activeElement?.tagName || '').toLowerCase();
       const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
       if (((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') || (!typing && e.key === '/')) {
@@ -911,6 +1051,10 @@
         $('kwikMitmOut').textContent = JSON.stringify(await api('GET', '/mitm/status'), null, 2);
       } catch(err) { toast(err.message); }
     };
+    $('btnRefCaps').onclick = () => refreshCaptures().catch((err) => toast(err.message));
+    $('chkRewrittenOnly').onchange = renderCaptures;
+    $('btnCloseTrace').onclick = closeConnTrace;
+    $('traceBackdrop').onclick = closeConnTrace;
 
     $('btnLang').onclick = () => {
       const next = isZh() ? 'en' : 'zh';

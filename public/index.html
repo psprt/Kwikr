@@ -1791,6 +1791,23 @@
     .kb-table th, .kb-table td { text-align: left; padding: 8px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
     .kb-table th { font-size: 11px; color: var(--muted); }
     .kb-code { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); font-size: 11.5px; overflow: auto; max-height: 260px; white-space: pre-wrap; word-break: break-word; }
+    .kb-drawer-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.42); backdrop-filter: blur(2px); z-index: 80; display: none; }
+    .kb-drawer-backdrop.open { display: block; }
+    .kb-drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(540px, 100vw); background: var(--card); border-left: 1px solid var(--line-strong); z-index: 81; transform: translateX(100%); transition: transform 0.22s ease; display: flex; flex-direction: column; box-shadow: -12px 0 36px rgba(0,0,0,0.3); }
+    .kb-drawer.open { transform: translateX(0); }
+    .kb-drawer-head { padding: 14px 16px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    .kb-drawer-body { padding: 14px 16px 28px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; flex: 1; }
+    .kb-tl { display: flex; flex-direction: column; border-left: 2px solid var(--line-strong); margin-left: 7px; padding-left: 14px; }
+    .kb-tl-item { position: relative; padding: 5px 0 10px; }
+    .kb-tl-dot { position: absolute; left: -20px; top: 10px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); border: 2px solid var(--card); }
+    .kb-tl-dot.ok { background: var(--ok); } .kb-tl-dot.err { background: var(--danger); } .kb-tl-dot.warn { background: var(--warn); }
+    .kb-diff { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; font-family: var(--mono); font-size: 11px; margin-top: 4px; }
+    .kb-diff-hdr { background: var(--card); padding: 4px 8px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; color: var(--muted); font-weight: 600; }
+    .kb-diff-del { background: rgba(220,38,38,0.11); color: #DC2626; padding: 4px 8px; white-space: pre-wrap; word-break: break-word; }
+    .kb-diff-add { background: rgba(5,150,105,0.11); color: #059669; padding: 4px 8px; white-space: pre-wrap; word-break: break-word; }
+    html[data-theme="dark"] .kb-diff-del { background: rgba(248,113,113,0.14); color: #FCA5A5; }
+    html[data-theme="dark"] .kb-diff-add { background: rgba(52,211,153,0.14); color: #6EE7B7; }
+    .kb-cap-item { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 8px 10px; display: flex; flex-direction: column; gap: 5px; }
     .kb-log-row { display: flex; gap: 8px; padding: 4px 6px; border-bottom: 1px solid var(--line); font-family: var(--mono); font-size: 11.5px; align-items: baseline; }
     .kb-log-row:last-child { border-bottom: none; }
     .kb-mode-btn.active { background: var(--accent); color: #FFFFFF; border-color: transparent; }
@@ -2573,6 +2590,17 @@
             </div>
           </div>
           <div class="kb-card">
+            <div class="kb-card-head">
+              <strong><span data-zh>MITM 抓包与改写对比 (RewriteDiff)</span><span data-en>MITM Captures &amp; RewriteDiff</span></strong>
+              <div class="kb-toolbar">
+                <label class="kb-muted" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="kb-chk-rw-only" /> <span data-zh>仅改写</span><span data-en>Rewritten</span></label>
+                <button type="button" class="pill-btn" id="kb-btn-mitm-toggle" style="height:28px;font-size:11px;">MITM</button>
+                <button type="button" class="pill-btn" id="kb-btn-ref-caps" style="height:28px;font-size:11px;"><span data-zh>刷新</span><span data-en>Refresh</span></button>
+              </div>
+            </div>
+            <div id="kb-caps-list" style="display:flex;flex-direction:column;gap:8px;max-height:360px;overflow-y:auto;"></div>
+          </div>
+          <div class="kb-card">
             <div class="kb-card-head"><strong>Prometheus (/metrics)</strong></div>
             <pre class="kb-code kb-mono" id="kb-metrics-box"># Connect to Kwik core</pre>
           </div>
@@ -2615,6 +2643,21 @@
     </div>
 
   </main>
+
+  <!-- ConnTrace Slide-Over Drawer -->
+  <div class="kb-drawer-backdrop" id="kb-trace-backdrop"></div>
+  <aside class="kb-drawer" id="kb-trace-drawer" aria-label="Connection Trace">
+    <div class="kb-drawer-head">
+      <div style="min-width:0;">
+        <strong id="kb-trace-title">ConnTrace</strong>
+        <div class="kb-muted kb-mono" id="kb-trace-sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">—</div>
+      </div>
+      <button type="button" class="pill-btn" id="kb-btn-close-trace" style="height:28px;width:28px;padding:0;justify-content:center;">×</button>
+    </div>
+    <div class="kb-drawer-body" id="kb-trace-body">
+      <div class="kb-muted">—</div>
+    </div>
+  </aside>
 
   <!-- Global Full-Page Drag-and-Drop Overlay -->
   <div class="drop-overlay" id="drop-overlay">

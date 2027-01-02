@@ -62,6 +62,8 @@
     proxyProviders: [],
     logs: [],
     reqs: [],
+    captures: [],
+    mitmOn: false,
     sbEvents: [],
     ktpData: null,
     mode: 'rule',
@@ -378,6 +380,7 @@
       refreshKwikMetrics(),
       refreshKwikKtp(),
       refreshKwikSandbox(),
+      refreshKwikCaptures(),
     ]);
     const es = new EventSource(baseUrl() + '/events' + (state.secret ? '?secret=' + encodeURIComponent(state.secret) : ''));
     es.addEventListener('metrics', (e) => {
@@ -506,6 +509,101 @@
     const d = await req('kwik', 'GET', '/sandbox/audit?limit=80');
     state.sbEvents = d?.events || [];
     renderKwikExtras();
+  }
+
+  async function refreshKwikCaptures() {
+    const [st, caps] = await Promise.allSettled([
+      req('kwik', 'GET', '/mitm/status'),
+      req('kwik', 'GET', '/mitm/captures?limit=60'),
+    ]);
+    if (st.status === 'fulfilled' && st.value) {
+      state.mitmOn = Boolean(st.value.enabled);
+      if ($('kb-btn-mitm-toggle')) $('kb-btn-mitm-toggle').textContent = 'MITM: ' + (state.mitmOn ? 'ON' : 'OFF');
+    }
+    if (caps.status === 'fulfilled' && caps.value) {
+      state.captures = caps.value.captures || [];
+    }
+    renderKwikCaptures();
+  }
+
+  function renderDiffCards(diffs) {
+    if (!Array.isArray(diffs) || !diffs.length) return '';
+    return diffs.map((d) => `<div class="kb-diff">
+      <div class="kb-diff-hdr"><span>${esc(d.target || 'diff')}</span><span>${esc(d.rule_name || '')}</span></div>
+      ${d.before ? `<div class="kb-diff-del">- ${esc(d.before)}</div>` : ''}
+      ${d.after ? `<div class="kb-diff-add">+ ${esc(d.after)}</div>` : ''}
+    </div>`).join('');
+  }
+
+  function renderKwikCaptures() {
+    const box = $('kb-caps-list');
+    if (!box) return;
+    const rwOnly = Boolean($('kb-chk-rw-only')?.checked);
+    const list = (state.captures || []).filter((c) => !rwOnly || c.rewritten);
+    box.innerHTML = list.length ? list.map((c) => `
+      <div class="kb-cap-item">
+        <div class="row-wrap" style="justify-content:space-between;gap:6px;align-items:center;">
+          <div class="row-wrap" style="gap:5px;align-items:center;">
+            <span class="kb-badge info">${esc(c.method)}</span>
+            <span class="kb-badge ${c.status >= 400 ? 'err' : 'ok'}">${c.status || 0}</span>
+            ${c.rewritten ? `<span class="kb-badge warn">REWRITTEN</span>` : ''}
+            ${c.conn_id ? `<button type="button" class="pill-btn" data-kb-trace="${esc(c.conn_id)}" style="height:22px;font-size:10.5px;">#${esc(c.conn_id)}</button>` : ''}
+          </div>
+          <span class="kb-muted kb-mono">${c.ttfb_ms ? 'TTFB ' + c.ttfb_ms + 'ms' : (c.duration_ms || 0) + 'ms'}</span>
+        </div>
+        <div class="kb-mono" style="font-size:11.5px;word-break:break-all;">${esc(c.url || '')}</div>
+        ${renderDiffCards(c.rewrite_diffs)}
+      </div>
+    `).join('') : `<div class="kb-muted" style="padding:6px;">${t('暂无抓包记录', 'No captures yet')}</div>`;
+    box.querySelectorAll('[data-kb-trace]').forEach((b) => {
+      b.onclick = () => openKwikTrace(b.dataset.kbTrace);
+    });
+  }
+
+  function closeKwikTrace() {
+    $('kb-trace-backdrop')?.classList.remove('open');
+    $('kb-trace-drawer')?.classList.remove('open');
+  }
+
+  async function openKwikTrace(id) {
+    if (!id) return;
+    if ($('kb-trace-title')) $('kb-trace-title').textContent = `ConnTrace #${id}`;
+    if ($('kb-trace-sub')) $('kb-trace-sub').textContent = t('加载中…', 'Loading…');
+    if ($('kb-trace-body')) $('kb-trace-body').innerHTML = `<div class="kb-muted">${t('正在拉取生命周期事件…', 'Loading lifecycle events…')}</div>`;
+    $('kb-trace-backdrop')?.classList.add('open');
+    $('kb-trace-drawer')?.classList.add('open');
+    try {
+      const res = await req('kwik', 'GET', `/connections/${encodeURIComponent(id)}/trace`);
+      const tr = res?.trace || {};
+      const subs = Array.isArray(res?.sub_requests) ? res.sub_requests : [];
+      if ($('kb-trace-sub')) $('kb-trace-sub').textContent = `${tr.network || 'tcp'} ${tr.host || ''}:${tr.port || ''} → ${tr.outbound || '—'}`;
+      const pills = [
+        `<span class="kb-badge ${tr.status === 'error' ? 'err' : (tr.status === 'open' ? 'ok' : 'info')}">${esc(tr.status || '—')}</span>`,
+        tr.rule_summary ? `<span class="kb-badge muted">${esc(tr.rule_summary)}</span>` : '',
+        tr.dns_ms ? `<span class="kb-badge warn">DNS ${tr.dns_ms}ms</span>` : '',
+        tr.dial_ms ? `<span class="kb-badge ok">Dial ${tr.dial_ms}ms</span>` : '',
+        `<span class="kb-badge info">${fmtBytes(tr.up_bytes || 0)} / ${fmtBytes(tr.down_bytes || 0)}</span>`,
+      ].filter(Boolean).join(' ');
+      const events = Array.isArray(tr.events) ? tr.events : [];
+      const tlHtml = events.length ? `<div class="kb-tl">${events.map((ev) => {
+        const ph = String(ev.phase || '').toLowerCase();
+        const cls = ph === 'error' || ph === 'killed' ? 'err' : (ph === 'dial' || ph === 'mitm' ? 'ok' : (ph === 'dns' ? 'warn' : ''));
+        return `<div class="kb-tl-item"><span class="kb-tl-dot ${cls}"></span><div class="row-wrap" style="gap:8px;font-size:11.5px;"><strong class="kb-mono" style="text-transform:uppercase;">${esc(ev.phase)}</strong><span class="kb-muted kb-mono">+${ev.offset_ms || 0}ms</span></div><div class="kb-mono" style="font-size:11.5px;color:var(--ink-2);word-break:break-word;">${esc(ev.detail || '')}</div></div>`;
+      }).join('')}</div>` : `<div class="kb-muted">${t('暂无事件', 'No trace events')}</div>`;
+      const subsHtml = subs.length ? `<div><strong>${t('关联子请求 (MITM)', 'Sub-Requests (MITM)')} (${subs.length})</strong>${subs.map((s) => `
+        <div class="kb-cap-item" style="margin-top:6px;">
+          <div class="row-wrap" style="justify-content:space-between;gap:6px;">
+            <div class="row-wrap" style="gap:5px;"><span class="kb-badge muted">#${s.seq || s.id}</span><span class="kb-badge info">${esc(s.method)}</span><span class="kb-badge ${s.status >= 400 ? 'err' : 'ok'}">${s.status || 0}</span>${s.rewritten ? `<span class="kb-badge warn">REWRITTEN</span>` : ''}</div>
+            <span class="kb-muted kb-mono">${s.ttfb_ms ? 'TTFB ' + s.ttfb_ms + 'ms' : (s.duration_ms || 0) + 'ms'}</span>
+          </div>
+          <div class="kb-mono" style="font-size:11.5px;word-break:break-all;">${esc(s.url || '')}</div>
+          ${renderDiffCards(s.rewrite_diffs)}
+        </div>`).join('')}</div>` : `<div class="kb-muted">${t('暂无关联 HTTP/HTTPS 子请求', 'No correlated MITM sub-requests')}</div>`;
+      if ($('kb-trace-body')) $('kb-trace-body').innerHTML = `<div class="row-wrap" style="gap:6px;">${pills}</div><strong>${t('生命周期时间线', 'Lifecycle Timeline')}</strong>${tlHtml}${subsHtml}`;
+    } catch (err) {
+      if ($('kb-trace-sub')) $('kb-trace-sub').textContent = t('拉取失败', 'Failed');
+      if ($('kb-trace-body')) $('kb-trace-body').innerHTML = `<div class="kb-mono" style="color:var(--danger);">${esc(err?.message || err)}</div>`;
+    }
   }
 
   /* ---------------- External Controller Adapter ---------------- */
@@ -1085,10 +1183,13 @@
         <td class="kb-mono">${esc(c.chain)}</td>
         <td class="kb-mono">${fmtBytes(c.up)} / ${fmtBytes(c.down)}</td>
         <td class="kb-mono">${c.ageSec || 0}s</td>
-        <td>${isClosed ? '' : `<button type="button" class="pill-btn" data-kb-kill="${esc(c.id)}" style="height:24px;font-size:11px;color:var(--danger);">Kill</button>`}</td>
+        <td>${state.detectedCore === 'kwik' ? `<button type="button" class="pill-btn" data-kb-trace="${esc(c.id)}" style="height:24px;font-size:11px;margin-right:4px;">Trace</button>` : ''}${isClosed ? '' : `<button type="button" class="pill-btn" data-kb-kill="${esc(c.id)}" style="height:24px;font-size:11px;color:var(--danger);">Kill</button>`}</td>
       </tr>
     `).join('') : `<tr><td colspan="7" class="kb-muted">${isClosed ? t('暂无已关闭连接', 'No closed connections') : t('暂无活跃连接', 'No active connections')}</td></tr>`;
 
+    body.querySelectorAll('[data-kb-trace]').forEach((b) => {
+      b.onclick = () => openKwikTrace(b.dataset.kbTrace);
+    });
     body.querySelectorAll('[data-kb-kill]').forEach((b) => {
       b.onclick = async () => {
         const id = b.dataset.kbKill;
@@ -1299,6 +1400,7 @@
     });
 
     document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && $('kb-trace-drawer')?.classList.contains('open')) { closeKwikTrace(); return; }
       const boardView = $('view-board');
       if (!boardView || !boardView.classList.contains('active')) return;
       const tag = (document.activeElement?.tagName || '').toLowerCase();
@@ -1459,6 +1561,17 @@
         const r = await req('kwik', 'GET', `/explain?host=${encodeURIComponent(host)}&port=443`);
         $('kb-exp-out').textContent = JSON.stringify(r, null, 2);
       } catch (err) { $('kb-exp-out').textContent = err?.message || String(err); }
+    };
+    if ($('kb-btn-close-trace')) $('kb-btn-close-trace').onclick = closeKwikTrace;
+    if ($('kb-trace-backdrop')) $('kb-trace-backdrop').onclick = closeKwikTrace;
+    if ($('kb-btn-ref-caps')) $('kb-btn-ref-caps').onclick = () => refreshKwikCaptures().catch((e) => toast(e.message));
+    if ($('kb-chk-rw-only')) $('kb-chk-rw-only').onchange = renderKwikCaptures;
+    if ($('kb-btn-mitm-toggle')) $('kb-btn-mitm-toggle').onclick = async () => {
+      try {
+        const r = await req('kwik', 'POST', '/mitm/toggle', { enabled: !state.mitmOn });
+        state.mitmOn = Boolean(r?.enabled);
+        $('kb-btn-mitm-toggle').textContent = 'MITM: ' + (state.mitmOn ? 'ON' : 'OFF');
+      } catch (err) { toast(err?.message || String(err)); }
     };
 
     document.querySelectorAll('.kb-subtab[data-kb-tab]').forEach((b) => {
