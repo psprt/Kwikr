@@ -55,6 +55,7 @@
     health: null,
     runtimeCfg: null,
     groups: [],
+    kwikNodeTypes: {},
     proxiesMap: {},
     conns: [],
     closedConns: [],
@@ -393,7 +394,18 @@
 
   /* ---------------- Kwik Adapter ---------------- */
   async function connectKwik(initialHealth) {
+    state.kwikNodeTypes = {};
     renderKwikHealth(initialHealth || await req('kwik', 'GET', '/health'));
+    req('kwik', 'GET', '/proxies').then((p) => {
+      const pm = (p && p.proxies) || {};
+      const nt = {};
+      Object.keys(pm).forEach((k) => { if (pm[k] && pm[k].type) nt[k] = pm[k].type; });
+      state.kwikNodeTypes = nt;
+      state.groups.forEach((g) => (g.members || []).forEach((m) => {
+        if (m && nt[m.name]) m.type = nt[m.name];
+      }));
+      renderGroups();
+    }).catch(() => {});
     await Promise.allSettled([
       refreshKwikConns(),
       refreshKwikReqs(),
@@ -692,7 +704,7 @@
           const lat = (m && typeof m === 'object' && typeof m.latency_ms === 'number' && m.latency_ms > 0)
             ? m.latency_ms
             : (prevDelay.has(g.tag + '\0' + name) ? prevDelay.get(g.tag + '\0' + name) : null);
-          return { name, type: (m && m.type) || 'outbound', delay: lat };
+          return { name, type: (m && m.type) || (state.kwikNodeTypes && state.kwikNodeTypes[name]) || 'outbound', delay: lat };
         }).filter((m) => m.name),
       };
     });

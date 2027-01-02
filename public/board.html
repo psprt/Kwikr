@@ -210,10 +210,16 @@
         <div class="card"><div class="muted"><span data-zh>内核版本</span><span data-en>Version</span></div><div class="stat-v" id="stVer">—</div><div class="muted mono" id="stCore">—</div></div>
       </div>
       <div class="card">
-        <div class="row-between" style="margin-bottom:8px;">
+        <div class="row-between" style="margin-bottom:8px;flex-wrap:wrap;gap:8px;">
           <strong><span data-zh>实时吞吐</span><span data-en>Live Throughput</span></strong>
-          <div class="row" style="gap:6px;">
+          <div class="row" style="gap:6px;flex-wrap:wrap;">
             <div class="row" id="modeBtns" style="gap:6px;"></div>
+            <div class="row" id="kwikQuickBar" style="display:none;gap:6px;flex-wrap:wrap;">
+              <button id="btnOvGw" class="sm" type="button">Gateway: OFF</button>
+              <button id="btnOvMitm" class="sm" type="button">MITM: OFF</button>
+              <button id="btnOvFlushFakeIP" class="sm" type="button"><span data-zh>清空 FakeIP</span><span data-en>Flush FakeIP</span></button>
+              <button id="btnOvReload" class="sm primary" type="button"><span data-zh>热重载规则</span><span data-en>Reload</span></button>
+            </div>
             <button id="btnPauseChart" class="sm" type="button"><span data-zh>暂停</span><span data-en>Pause</span></button>
           </div>
         </div>
@@ -223,8 +229,9 @@
 
     <!-- POLICIES -->
     <div class="panel" id="p-px">
-      <div class="row-between">
-        <input id="fltPx" type="search" style="flex:1;min-width:180px;max-width:340px;" placeholder="搜索策略组 / 节点…" />
+      <div class="row-between" style="flex-wrap:wrap;gap:8px;">
+        <input id="fltPx" type="search" style="flex:1;min-width:160px;max-width:300px;" placeholder="搜索策略组 / 节点…" />
+        <input id="inpTestUrl" type="url" class="mono" value="http://cp.cloudflare.com/generate_204" style="flex:1;min-width:190px;max-width:300px;" placeholder="Test URL…" />
         <div class="row" style="gap:6px;">
           <button id="btnSortDelay" class="sm" type="button"><span data-zh>排序: 默认</span><span data-en>Sort: Default</span></button>
           <button id="btnExpandAll" class="sm" type="button"><span data-zh>展开</span><span data-en>Expand</span></button>
@@ -398,6 +405,41 @@
             </div>
           </div>
           <div id="aiGatewayBox" class="muted mono" style="font-size:11.5px;line-height:1.6;">—</div>
+        </div>
+
+        <div class="card" style="grid-column:1/-1;display:flex;flex-direction:column;gap:10px;">
+          <div class="row-between">
+            <strong><span data-zh>NL 规则编译 (/nl-rule)</span><span data-en>NL Rule Compiler (/nl-rule)</span></strong>
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap;">
+            <input id="kwikNlInp" type="text" style="flex:1;min-width:180px;" placeholder="route github through direct" />
+            <button id="btnNlCompile" class="primary sm" type="button"><span data-zh>编译</span><span data-en>Compile</span></button>
+          </div>
+          <pre class="out" id="kwikNlOut">—</pre>
+        </div>
+
+        <div class="card" style="grid-column:1/-1;display:flex;flex-direction:column;gap:10px;">
+          <div class="row-between" style="flex-wrap:wrap;gap:8px;">
+            <div class="row" style="gap:8px;flex-wrap:wrap;">
+              <strong><span data-zh>KTP/1 与 AI Sandbox 审计</span><span data-en>KTP/1 &amp; AI Sandbox Audit</span></strong>
+              <div class="row" id="kwikKtpCaps" style="gap:4px;flex-wrap:wrap;"></div>
+            </div>
+            <button id="btnRefKtpSb" class="sm" type="button"><span data-zh>刷新</span><span data-en>Refresh</span></button>
+          </div>
+          <div class="tbl-wrap">
+            <table>
+              <thead><tr><th>TIME</th><th>DECISION</th><th>TARGET</th><th>REASON</th></tr></thead>
+              <tbody id="kwikSbBody"><tr><td colspan="4" class="muted">—</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card" style="grid-column:1/-1;display:flex;flex-direction:column;gap:10px;">
+          <div class="row-between">
+            <strong>Prometheus (/metrics)</strong>
+            <button id="btnRefMetrics" class="sm" type="button"><span data-zh>刷新</span><span data-en>Refresh</span></button>
+          </div>
+          <pre class="out" id="kwikMetricsOut" style="max-height:220px;">—</pre>
         </div>
 
         <div class="card" style="grid-column:1/-1;display:flex;flex-direction:column;gap:10px;">
@@ -599,53 +641,51 @@
       });
     }
 
+    function getTestUrl() {
+      return ($('inpTestUrl')?.value || '').trim() || 'http://cp.cloudflare.com/generate_204';
+    }
+
+    async function testSingleNode(groupName, nodeName, badgeEl) {
+      if (badgeEl) badgeEl.textContent = '…';
+      const u = getTestUrl();
+      try {
+        const r = await api('GET', `/proxies/${encodeURIComponent(nodeName)}/delay?timeout=5000&url=${encodeURIComponent(u)}`, undefined, 8000);
+        const grp = S.groups.find((g) => g.name === groupName);
+        const mem = grp && grp.members.find((m) => m.name === nodeName);
+        if (mem) mem.delay = (r && typeof r.delay === 'number') ? r.delay : 0;
+      } catch (_) {
+        const grp = S.groups.find((g) => g.name === groupName);
+        const mem = grp && grp.members.find((m) => m.name === nodeName);
+        if (mem) mem.delay = 0;
+      }
+      renderGroups();
+    }
+
     async function testGroupDelay(groupName, btn) {
       const orig = btn.textContent;
       btn.disabled = true; btn.textContent = t('测速中…', 'Testing…');
+      const u = getTestUrl();
       try {
-        if (S.core === 'kwik') {
-          let delays = null;
-          try {
-            delays = await api('GET', `/group/${encodeURIComponent(groupName)}/delay?timeout=5000&url=${encodeURIComponent('http://cp.cloudflare.com/generate_204')}`, undefined, 15000);
-          } catch (_) {
-            const grp = S.groups.find((g) => g.name === groupName);
-            if (grp) {
-              delays = {};
-              await Promise.allSettled(grp.members.slice(0, 24).map(async (m) => {
-                const r = await api('GET', `/proxies/${encodeURIComponent(m.name)}/delay?timeout=5000&url=${encodeURIComponent('http://cp.cloudflare.com/generate_204')}`, undefined, 8000);
-                if (r && typeof r.delay === 'number') delays[m.name] = r.delay;
-              }));
-            }
-          }
+        let delays = null;
+        try {
+          delays = await api('GET', `/group/${encodeURIComponent(groupName)}/delay?timeout=5000&url=${encodeURIComponent(u)}`, undefined, 15000);
+        } catch (_) {
           const grp = S.groups.find((g) => g.name === groupName);
-          if (grp && delays && typeof delays === 'object') {
-            grp.members.forEach((m) => {
-              if (typeof delays[m.name] === 'number') m.delay = delays[m.name];
-            });
+          if (grp) {
+            delays = {};
+            await Promise.allSettled(grp.members.slice(0, 24).map(async (m) => {
+              const r = await api('GET', `/proxies/${encodeURIComponent(m.name)}/delay?timeout=5000&url=${encodeURIComponent(u)}`, undefined, 8000);
+              if (r && typeof r.delay === 'number') delays[m.name] = r.delay;
+            }));
           }
-          toast(`${t('测速完成', 'Delay test done')}: ${groupName}`);
-        } else {
-          let delays = null;
-          try {
-            delays = await api('GET', `/group/${encodeURIComponent(groupName)}/delay?timeout=5000&url=${encodeURIComponent('http://www.gstatic.com/generate_204')}`, undefined, 12000);
-          } catch (_) {
-            const grp = S.groups.find((g) => g.name === groupName);
-            if (grp) {
-              delays = {};
-              await Promise.allSettled(grp.members.slice(0, 24).map(async (m) => {
-                const r = await api('GET', `/proxies/${encodeURIComponent(m.name)}/delay?timeout=5000&url=${encodeURIComponent('http://www.gstatic.com/generate_204')}`, undefined, 6000);
-                if (r && typeof r.delay === 'number') delays[m.name] = r.delay;
-              }));
-            }
-          }
-          const grp = S.groups.find((g) => g.name === groupName);
-          if (grp && delays && typeof delays === 'object') {
-            grp.members.forEach((m) => {
-              if (typeof delays[m.name] === 'number') m.delay = delays[m.name];
-            });
-          }
-          toast(`${t('测速完成', 'Delay test done')}: ${groupName}`);
         }
+        const grp = S.groups.find((g) => g.name === groupName);
+        if (grp && delays && typeof delays === 'object') {
+          grp.members.forEach((m) => {
+            if (typeof delays[m.name] === 'number') m.delay = delays[m.name];
+          });
+        }
+        toast(`${t('测速完成', 'Delay test done')}: ${groupName}`);
         renderGroups();
       } catch (err) {
         toast(err.message);
@@ -688,7 +728,11 @@
             btn.type = 'button'; btn.className = 'node' + (m.name === g.now ? ' sel' : '');
             const dClass = m.delay === null ? 'muted' : (m.delay === 0 ? 'bad' : (m.delay < 180 ? 'ok' : 'warn'));
             const dTxt = m.delay === null ? '—' : (m.delay === 0 ? 'timeout' : m.delay + ' ms');
-            btn.innerHTML = `<div class="node-n">${esc(m.name)}</div><div class="node-m"><span>${esc(m.type)}</span><span class="${dClass}">${dTxt}</span></div>`;
+            btn.innerHTML = `<div class="node-n">${esc(m.name)}</div><div class="node-m"><span>${esc(m.type)}</span><span class="${dClass}" data-ping="${esc(m.name)}" title="Ping" style="cursor:pointer;padding:0 3px;">${dTxt}</span></div>`;
+            const pingEl = btn.querySelector('[data-ping]');
+            if (pingEl) {
+              pingEl.onclick = (ev) => { ev.stopPropagation(); testSingleNode(g.name, m.name, pingEl); };
+            }
             btn.onclick = async () => {
               try {
                 if (S.core === 'kwik') await api('POST', '/select', { group: g.name, outbound: m.name });
@@ -1043,6 +1087,7 @@
         $('toolsEmpty').style.display = 'none';
         $('toolsExt').style.display = S.core === 'kwik' ? 'none' : 'grid';
         $('toolsKwik').style.display = S.core === 'kwik' ? 'grid' : 'none';
+        if ($('kwikQuickBar')) $('kwikQuickBar').style.display = S.core === 'kwik' ? 'flex' : 'none';
 
         if (S.core === 'kwik') {
           const h = det.health;
@@ -1052,8 +1097,11 @@
           S.mitmOn = Boolean(h.mitm_enabled);
           $('stVer').textContent = h.version || 'Kwik'; $('stCore').textContent = 'Kwik';
           $('stExtra').textContent = `up ${h.uptime_sec || 0}s · MITM ${S.mitmOn ? 'ON' : 'OFF'}`;
-          $('btnKwikGw').textContent = 'Gateway: ' + (S.gatewayOn ? 'ON' : 'OFF');
-          $('btnKwikMitm').textContent = 'MITM: ' + (S.mitmOn ? 'ON' : 'OFF');
+          syncKwikToggleLabels();
+          api('GET', '/rules').then((rl) => {
+            S.rules = (rl && rl.rules) || [];
+            renderRules();
+          }).catch(() => {});
           api('GET', '/requests?limit=80').then((r) => {
             S.logs = ((r && r.requests) || []).map((x) => ({
               time: String(x.time || '').slice(11, 19) || '—',
@@ -1073,6 +1121,8 @@
           refreshCacheAndEBPF().catch(() => {});
           refreshAIGateway().catch(() => {});
           refreshHITLApprovals().catch(() => {});
+          refreshKtpAndSandbox().catch(() => {});
+          refreshMetrics().catch(() => {});
         } else {
           const cfg = det.cfg || {};
           S.mode = cfg.mode || 'rule';
@@ -1193,21 +1243,81 @@
       try { $('kwikDiagOut').textContent = JSON.stringify(await api('GET', `/doctor?host=${encodeURIComponent(h)}&port=443`), null, 2); }
       catch(err) { $('kwikDiagOut').textContent = err.message; }
     };
-    $('btnKwikReload').onclick = async () => {
+    function syncKwikToggleLabels() {
+      const gwTxt = 'Gateway: ' + (S.gatewayOn ? 'ON' : 'OFF');
+      const mitmTxt = 'MITM: ' + (S.mitmOn ? 'ON' : 'OFF');
+      if ($('btnKwikGw')) $('btnKwikGw').textContent = gwTxt;
+      if ($('btnOvGw')) $('btnOvGw').textContent = gwTxt;
+      if ($('btnKwikMitm')) $('btnKwikMitm').textContent = mitmTxt;
+      if ($('btnOvMitm')) $('btnOvMitm').textContent = mitmTxt;
+    }
+    async function doKwikReload() {
       try { const r = await api('POST', '/reload', {}); toast(`Reloaded #${r?.reload_count ?? 1}`); }
       catch(err) { toast(err.message); }
-    };
-    $('btnKwikGw').onclick = async () => {
-      try { const r = await api('POST', '/gateway', { enabled: !S.gatewayOn }); S.gatewayOn = Boolean(r?.enabled); $('btnKwikGw').textContent = 'Gateway: ' + (S.gatewayOn ? 'ON' : 'OFF'); }
+    }
+    async function doToggleKwikGw() {
+      try { const r = await api('POST', '/gateway', { enabled: !S.gatewayOn }); S.gatewayOn = Boolean(r?.enabled); syncKwikToggleLabels(); toast(`Gateway: ${S.gatewayOn ? 'ON' : 'OFF'}`); }
       catch(err) { toast(err.message); }
-    };
-    $('btnKwikMitm').onclick = async () => {
+    }
+    async function doToggleKwikMitm() {
       try {
         const r = await api('POST', '/mitm/toggle', { enabled: !S.mitmOn });
-        S.mitmOn = Boolean(r?.enabled); $('btnKwikMitm').textContent = 'MITM: ' + (S.mitmOn ? 'ON' : 'OFF');
+        S.mitmOn = Boolean(r?.enabled); syncKwikToggleLabels();
         $('kwikMitmOut').textContent = JSON.stringify(await api('GET', '/mitm/status'), null, 2);
+        toast(`MITM: ${S.mitmOn ? 'ON' : 'OFF'}`);
       } catch(err) { toast(err.message); }
+    }
+    async function doFlushFakeIP() {
+      try { await api('POST', '/cache/fakeip/flush', {}); toast(t('已清空 Fake-IP', 'Fake-IP flushed')); }
+      catch(err) { toast(err.message); }
+    }
+    async function refreshKtpAndSandbox() {
+      const [kRes, sRes] = await Promise.allSettled([api('GET', '/ktp/status'), api('GET', '/sandbox/audit?limit=50')]);
+      const capsEl = $('kwikKtpCaps');
+      if (capsEl) {
+        const k = kRes.status === 'fulfilled' && kRes.value ? kRes.value : null;
+        if (!k || !k.enabled) {
+          capsEl.innerHTML = `<span class="pill">KTP OFF</span>`;
+        } else {
+          const c = k.capabilities || {};
+          const tags = [k.nodeName || 'KTP/1', c.exitNode && 'exit', c.directUdp && 'direct-udp', c.funnel && 'funnel', c.ssh && 'ssh', c.grants && 'grants', c.mcp && 'mcp'].filter(Boolean);
+          capsEl.innerHTML = tags.map((x, i) => `<span class="pill ${i === 0 ? 'ok' : ''}">${esc(x)}</span>`).join('');
+        }
+      }
+      const sbBody = $('kwikSbBody');
+      if (sbBody) {
+        const evs = (sRes.status === 'fulfilled' && sRes.value && Array.isArray(sRes.value.events)) ? sRes.value.events : [];
+        sbBody.innerHTML = evs.length ? evs.map((e) => `<tr>
+          <td class="mono">${esc(String(e.time || '').slice(11, 19) || '—')}</td>
+          <td><span class="pill ${e.decision === 'allow' ? 'ok' : 'bad'}">${esc(e.decision || '—')}</span></td>
+          <td class="mono">${esc(e.target || e.host || '—')}</td>
+          <td class="muted">${esc(e.reason || '—')}</td>
+        </tr>`).join('') : `<tr><td colspan="4" class="muted">${esc(t('暂无 Sandbox 审计记录', 'No sandbox audit events'))}</td></tr>`;
+      }
+    }
+    async function refreshMetrics() {
+      const el = $('kwikMetricsOut'); if (!el) return;
+      try {
+        const txt = await api('GET', '/metrics');
+        el.textContent = typeof txt === 'string' ? txt : JSON.stringify(txt, null, 2);
+      } catch (err) {
+        el.textContent = err.message;
+      }
+    }
+    $('btnKwikReload').onclick = doKwikReload;
+    $('btnKwikGw').onclick = doToggleKwikGw;
+    $('btnKwikMitm').onclick = doToggleKwikMitm;
+    if ($('btnOvReload')) $('btnOvReload').onclick = doKwikReload;
+    if ($('btnOvGw')) $('btnOvGw').onclick = doToggleKwikGw;
+    if ($('btnOvMitm')) $('btnOvMitm').onclick = doToggleKwikMitm;
+    if ($('btnOvFlushFakeIP')) $('btnOvFlushFakeIP').onclick = doFlushFakeIP;
+    if ($('btnNlCompile')) $('btnNlCompile').onclick = async () => {
+      const intent = ($('kwikNlInp')?.value || '').trim(); if (!intent) return;
+      try { $('kwikNlOut').textContent = JSON.stringify(await api('POST', '/nl-rule', { intent }), null, 2); }
+      catch (err) { $('kwikNlOut').textContent = err.message; }
     };
+    if ($('btnRefKtpSb')) $('btnRefKtpSb').onclick = () => refreshKtpAndSandbox().catch((err) => toast(err.message));
+    if ($('btnRefMetrics')) $('btnRefMetrics').onclick = () => refreshMetrics().catch((err) => toast(err.message));
     $('btnRefCaps').onclick = () => refreshCaptures().catch((err) => toast(err.message));
     $('chkRewrittenOnly').onchange = renderCaptures;
     $('btnCloseTrace').onclick = closeConnTrace;

@@ -1,4 +1,4 @@
-const CACHE = 'kwikr-shell-v53';
+const CACHE = 'kwikr-shell-v54';
 const SHELL = [
   './',
   './index.html',
@@ -49,7 +49,9 @@ self.addEventListener('fetch', (e) => {
   if (
     e.request.mode === 'navigate' ||
     u.pathname === '/' ||
-    u.pathname.endsWith('/index.html')
+    u.pathname.endsWith('/index.html') ||
+    u.pathname.endsWith('/board.html') ||
+    u.pathname.endsWith('.js')
   ) {
     e.respondWith(
       caches.open(CACHE).then((cache) =>
