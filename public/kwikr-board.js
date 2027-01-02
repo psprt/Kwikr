@@ -395,6 +395,8 @@
       refreshKwikSandbox(),
       refreshKwikCaptures(),
       refreshKwikBenchHistory(),
+      refreshKwikSubs(),
+      refreshKwikCacheEBPF(),
     ]);
     const es = new EventSource(baseUrl() + '/events' + (state.secret ? '?secret=' + encodeURIComponent(state.secret) : ''));
     es.addEventListener('metrics', (e) => {
@@ -467,7 +469,89 @@
     return ` <span style="color:${color};font-weight:600;">(${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%)</span>`;
   }
 
+  async function refreshKwikSubs() {
+    const r = await req('kwik', 'GET', '/subscriptions');
+    renderKwikSubs((r && r.subscriptions) || []);
+  }
+
+  function renderKwikSubs(list) {
+    const box = $('kb-subs-box');
+    if (!box) return;
+    if (!Array.isArray(list) || list.length === 0) {
+      box.innerHTML = `<div class="kb-muted">${esc(t('未配置远程订阅源。', 'No remote subscription feeds configured.'))}</div>`;
+      return;
+    }
+    const rows = list.map((f) => {
+      const badgeColor = f.rolled_back ? '#f59e0b' : (f.last_error ? '#f87171' : '#34d399');
+      const badgeTxt = f.rolled_back ? 'rolled back' : (f.last_error ? 'error' : 'ok');
+      const ts = f.last_ok_at ? String(f.last_ok_at).replace('T', ' ').slice(0, 19) : '—';
+      return `<tr>
+        <td class="kb-mono">${esc(f.tag)}</td>
+        <td class="kb-mono">${esc(f.group_tag || '—')}</td>
+        <td class="kb-mono">${f.node_count || 0}</td>
+        <td><span style="font-size:11px;font-weight:700;color:${badgeColor};">${badgeTxt}</span>${f.last_error ? ` <span class="kb-muted">${esc(f.last_error)}</span>` : ''}</td>
+        <td class="kb-mono kb-muted">${esc(ts)}</td>
+        <td><button type="button" class="pill-btn" style="height:26px;font-size:11px;" data-kb-sub-ref="${esc(f.tag)}">${esc(t('刷新', 'Refresh'))}</button></td>
+      </tr>`;
+    }).join('');
+    box.innerHTML = `<table class="kb-table"><thead><tr><th>TAG</th><th>GROUP</th><th>NODES</th><th>STATUS</th><th>LAST OK</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+    box.querySelectorAll('[data-kb-sub-ref]').forEach((b) => {
+      b.onclick = async () => {
+        const tag = b.getAttribute('data-kb-sub-ref');
+        b.disabled = true;
+        try {
+          const r = await req('kwik', 'POST', '/subscriptions/refresh?tag=' + encodeURIComponent(tag), {});
+          renderKwikSubs((r && r.subscriptions) || []);
+          toast(`${tag}: ${r?.applied_nodes ?? 0} nodes`);
+        } catch (err) { toast(err?.message || String(err)); }
+        finally { b.disabled = false; }
+      };
+    });
+  }
+
+  async function refreshKwikCacheEBPF() {
+    const box = $('kb-cache-ebpf-box');
+    if (!box) return;
+    const [cRes, eRes] = await Promise.allSettled([
+      req('kwik', 'GET', '/cache/status'),
+      req('kwik', 'GET', '/ebpf/status'),
+    ]);
+    const c = cRes.status === 'fulfilled' && cRes.value && cRes.value.cache ? cRes.value.cache : {};
+    const e = eRes.status === 'fulfilled' && eRes.value ? eRes.value : {};
+    const cLine = c.enabled
+      ? `cache_file: ${esc(c.path || 'enabled')} · FakeIP4=${c.fakeip4_entries || 0} · FakeIP6=${c.fakeip6_entries || 0} · DNS=${c.dns_entries || 0} · Selected=${c.selected_groups || 0} · Bench=${c.bench_runs || 0}`
+      : `cache_file: disabled · FakeIP4=${c.dns_fakeip_enabled ? 'on' : 'off'} · FakeIP6=${c.dns_fakeip6_enabled ? 'on' : 'off'}`;
+    const eLine = `eBPF: active=${Boolean(e.active)} · supported=${Boolean(e.supported)} · kernel=${esc(e.kernel || '—')} · ${esc(e.reason || 'ok')}`;
+    box.innerHTML = `<div>${cLine}</div><div>${eLine}</div>`;
+  }
+
+  function renderKwikBenchTrendSVG(list) {
+    const wrap = $('kb-bench-trend');
+    if (!wrap) return;
+    if (!Array.isArray(list) || list.length < 2) { wrap.style.display = 'none'; wrap.innerHTML = ''; return; }
+    const byPath = (r) => { const m = {}; ((r && r.results) || []).forEach((x) => { m[x.path] = x.throughput_mib_s || 0; }); return m; };
+    const spPts = list.map((r) => byPath(r)['tcp-splice'] || 0);
+    const tuPts = list.map((r) => byPath(r)['tun-userspace'] || 0);
+    const maxV = Math.max(1, ...spPts, ...tuPts);
+    const W = 640, H = 96, pad = 10;
+    const toXY = (vals) => vals.map((v, i) => {
+      const x = pad + (i / Math.max(1, vals.length - 1)) * (W - pad * 2);
+      const y = H - pad - (v / maxV) * (H - pad * 2);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    }).join(' ');
+    wrap.style.display = 'block';
+    wrap.innerHTML = `<div class="kb-mono kb-muted" style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:4px;">
+      <span><span style="color:#38bdf8;">●</span> tcp-splice &nbsp; <span style="color:#10b981;">●</span> tun-userspace</span>
+      <span>max ${maxV.toFixed(0)} MiB/s (${list.length} runs)</span>
+    </div>
+    <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:96px;background:var(--surface);border:1px solid var(--line);border-radius:10px;">
+      <polyline fill="none" stroke="#38bdf8" stroke-width="2.2" points="${toXY(spPts)}"/>
+      <polyline fill="none" stroke="#10b981" stroke-width="2.2" points="${toXY(tuPts)}"/>
+    </svg>`;
+  }
+
   function renderKwikBenchHistory(list) {
+    renderKwikBenchTrendSVG(list);
     const box = $('kb-bench-hist');
     if (!box) return;
     if (!Array.isArray(list) || list.length === 0) {
@@ -1599,6 +1683,29 @@
       finally { btn.disabled = false; }
     };
     if ($('kb-btn-ref-bench')) $('kb-btn-ref-bench').onclick = () => refreshKwikBenchHistory().catch(() => {});
+    if ($('kb-btn-ref-all-subs')) $('kb-btn-ref-all-subs').onclick = async () => {
+      const btn = $('kb-btn-ref-all-subs'); btn.disabled = true;
+      try {
+        const r = await req('kwik', 'POST', '/subscriptions/refresh', {});
+        renderKwikSubs((r && r.subscriptions) || []);
+        toast(t(`已刷新并应用 ${r?.applied_nodes ?? 0} 个节点`, `Applied ${r?.applied_nodes ?? 0} node(s)`));
+      } catch (err) { toast(err?.message || String(err)); }
+      finally { btn.disabled = false; }
+    };
+    if ($('kb-btn-flush-cache')) $('kb-btn-flush-cache').onclick = async () => {
+      try {
+        await req('kwik', 'POST', '/cache/flush', {});
+        await refreshKwikCacheEBPF();
+        toast(t('已清空缓存', 'Cache flushed'));
+      } catch (err) { toast(err?.message || String(err)); }
+    };
+    if ($('kb-btn-sys-doctor')) $('kb-btn-sys-doctor').onclick = async () => {
+      try {
+        const r = await req('kwik', 'GET', '/doctor/system');
+        if ($('kb-exp-out')) $('kb-exp-out').textContent = JSON.stringify(r, null, 2);
+        toast(`System Doctor: ${r?.overall_status || 'ok'}`);
+      } catch (err) { toast(err?.message || String(err)); }
+    };
 
     if ($('kb-btn-gateway')) $('kb-btn-gateway').onclick = async () => {
       const next = !state.gatewayOn;

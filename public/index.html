@@ -2609,6 +2609,23 @@
             </div>
             <div id="kb-caps-list" style="display:flex;flex-direction:column;gap:8px;max-height:360px;overflow-y:auto;"></div>
           </div>
+          <div class="kb-card" id="kb-subs-card">
+            <div class="kb-card-head">
+              <strong><span data-zh>订阅源 (Subscriptions)</span><span data-en>Subscriptions</span></strong>
+              <button type="button" class="btn primary" id="kb-btn-ref-all-subs" style="height:28px;font-size:11px;"><span data-zh>全部刷新</span><span data-en>Refresh All</span></button>
+            </div>
+            <div class="kb-table-wrap" id="kb-subs-box"><div class="kb-muted">—</div></div>
+          </div>
+          <div class="kb-card" id="kb-cache-ebpf-card">
+            <div class="kb-card-head">
+              <strong><span data-zh>缓存、eBPF 与系统巡检</span><span data-en>Cache, eBPF &amp; System Doctor</span></strong>
+              <div class="kb-toolbar">
+                <button type="button" class="pill-btn" id="kb-btn-flush-cache" style="height:28px;font-size:11px;"><span data-zh>清空缓存</span><span data-en>Flush Cache</span></button>
+                <button type="button" class="btn primary" id="kb-btn-sys-doctor" style="height:28px;font-size:11px;"><span data-zh>系统巡检</span><span data-en>System Doctor</span></button>
+              </div>
+            </div>
+            <div id="kb-cache-ebpf-box" class="kb-muted kb-mono" style="font-size:11.5px;line-height:1.6;">—</div>
+          </div>
           <div class="kb-card">
             <div class="kb-card-head">
               <strong><span data-zh>性能基准历史对比 (splice vs TUN)</span><span data-en>Bench History (splice vs TUN)</span></strong>
@@ -2617,6 +2634,7 @@
                 <button type="button" class="pill-btn" id="kb-btn-ref-bench" style="height:28px;font-size:11px;"><span data-zh>刷新</span><span data-en>Refresh</span></button>
               </div>
             </div>
+            <div id="kb-bench-trend" style="display:none;margin-bottom:8px;"></div>
             <div class="kb-table-wrap" id="kb-bench-hist"><div class="kb-muted">—</div></div>
           </div>
           <div class="kb-card">

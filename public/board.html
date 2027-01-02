@@ -359,12 +359,32 @@
 
         <div class="card" style="grid-column:1/-1;display:flex;flex-direction:column;gap:10px;">
           <div class="row-between">
+            <strong><span data-zh>订阅源 (Subscriptions)</span><span data-en>Subscriptions</span></strong>
+            <button id="btnRefAllSubs" class="primary sm" type="button"><span data-zh>全部刷新</span><span data-en>Refresh All</span></button>
+          </div>
+          <div class="tbl-wrap" id="subsBox"><div class="muted">—</div></div>
+        </div>
+
+        <div class="card" style="grid-column:1/-1;display:flex;flex-direction:column;gap:10px;">
+          <div class="row-between">
+            <strong><span data-zh>缓存、eBPF 与系统巡检</span><span data-en>Cache, eBPF &amp; System Doctor</span></strong>
+            <div class="row" style="gap:6px;">
+              <button id="btnFlushCache" class="sm" type="button"><span data-zh>清空缓存</span><span data-en>Flush Cache</span></button>
+              <button id="btnSysDoctor" class="primary sm" type="button"><span data-zh>系统巡检</span><span data-en>System Doctor</span></button>
+            </div>
+          </div>
+          <div id="cacheEbpfBox" class="muted mono" style="font-size:11.5px;line-height:1.6;">—</div>
+        </div>
+
+        <div class="card" style="grid-column:1/-1;display:flex;flex-direction:column;gap:10px;">
+          <div class="row-between">
             <strong><span data-zh>性能基准历史对比 (splice vs TUN)</span><span data-en>Bench History (splice vs TUN)</span></strong>
             <div class="row" style="gap:6px;">
               <button id="btnRunBench" class="primary sm" type="button"><span data-zh>运行基准</span><span data-en>Run Bench</span></button>
               <button id="btnRefBench" class="sm" type="button"><span data-zh>刷新历史</span><span data-en>Refresh</span></button>
             </div>
           </div>
+          <div id="benchTrendWrap" style="display:none;"></div>
           <div class="tbl-wrap" id="benchHistBox"><div class="muted">—</div></div>
         </div>
       </div>
@@ -958,6 +978,8 @@
           startKwikSSE();
           refreshCaptures().catch(() => {});
           refreshBenchHistory().catch(() => {});
+          refreshSubs().catch(() => {});
+          refreshCacheAndEBPF().catch(() => {});
         } else {
           const cfg = det.cfg || {};
           S.mode = cfg.mode || 'rule';
@@ -1115,6 +1137,102 @@
       finally { btn.disabled = false; }
     };
     $('btnRefBench').onclick = () => refreshBenchHistory().catch((err) => toast(err.message));
+    $('btnRefAllSubs').onclick = async () => {
+      const btn = $('btnRefAllSubs'); btn.disabled = true;
+      try {
+        const r = await api('POST', '/subscriptions/refresh', {});
+        renderSubs((r && r.subscriptions) || []);
+        toast(t(`已刷新并应用 ${r?.applied_nodes ?? 0} 个节点`, `Applied ${r?.applied_nodes ?? 0} node(s)`));
+      } catch(err) { toast(err.message); }
+      finally { btn.disabled = false; }
+    };
+    $('btnFlushCache').onclick = async () => {
+      try {
+        await api('POST', '/cache/flush', {});
+        await refreshCacheAndEBPF();
+        toast(t('已清空缓存', 'Cache flushed'));
+      } catch(err) { toast(err.message); }
+    };
+    $('btnSysDoctor').onclick = async () => {
+      try {
+        const r = await api('GET', '/doctor/system');
+        $('kwikDiagOut').textContent = JSON.stringify(r, null, 2);
+        toast(`System Doctor: ${r?.overall_status || 'ok'}`);
+      } catch(err) { $('kwikDiagOut').textContent = err.message; }
+    };
+
+    async function refreshSubs() {
+      const r = await api('GET', '/subscriptions');
+      renderSubs((r && r.subscriptions) || []);
+    }
+    function renderSubs(list) {
+      const box = $('subsBox'); if (!box) return;
+      if (!Array.isArray(list) || list.length === 0) {
+        box.innerHTML = `<div class="muted">${esc(t('未配置远程订阅源。', 'No remote subscription feeds configured.'))}</div>`;
+        return;
+      }
+      const rows = list.map((f) => {
+        const stPill = f.rolled_back
+          ? `<span class="pill warn">rolled back</span>`
+          : (f.last_error ? `<span class="pill bad">error</span>` : `<span class="pill ok">ok</span>`);
+        const ts = f.last_ok_at ? String(f.last_ok_at).replace('T', ' ').slice(0, 19) : '—';
+        return `<tr>
+          <td class="mono">${esc(f.tag)}</td>
+          <td class="mono">${esc(f.group_tag || '—')}</td>
+          <td class="mono">${f.node_count || 0}</td>
+          <td>${stPill}${f.last_error ? ` <span class="muted">${esc(f.last_error)}</span>` : ''}</td>
+          <td class="mono muted">${esc(ts)}</td>
+          <td><button type="button" class="sm" data-sub-ref="${esc(f.tag)}">${esc(t('刷新', 'Refresh'))}</button></td>
+        </tr>`;
+      }).join('');
+      box.innerHTML = `<table><thead><tr><th>TAG</th><th>GROUP</th><th>NODES</th><th>STATUS</th><th>LAST OK</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+      box.querySelectorAll('[data-sub-ref]').forEach((b) => {
+        b.onclick = async () => {
+          const tag = b.getAttribute('data-sub-ref');
+          b.disabled = true;
+          try {
+            const r = await api('POST', '/subscriptions/refresh?tag=' + encodeURIComponent(tag), {});
+            renderSubs((r && r.subscriptions) || []);
+            toast(`${tag}: ${r?.applied_nodes ?? 0} nodes`);
+          } catch(err) { toast(err.message); }
+          finally { b.disabled = false; }
+        };
+      });
+    }
+    async function refreshCacheAndEBPF() {
+      const box = $('cacheEbpfBox'); if (!box) return;
+      const [cRes, eRes] = await Promise.allSettled([api('GET', '/cache/status'), api('GET', '/ebpf/status')]);
+      const c = cRes.status === 'fulfilled' && cRes.value && cRes.value.cache ? cRes.value.cache : {};
+      const e = eRes.status === 'fulfilled' && eRes.value ? eRes.value : {};
+      const cLine = c.enabled
+        ? `cache_file: ${esc(c.path || 'enabled')} · FakeIP4=${c.fakeip4_entries || 0} · FakeIP6=${c.fakeip6_entries || 0} · DNS=${c.dns_entries || 0} · Selected=${c.selected_groups || 0} · Bench=${c.bench_runs || 0}`
+        : `cache_file: disabled · FakeIP4=${c.dns_fakeip_enabled ? 'on' : 'off'} · FakeIP6=${c.dns_fakeip6_enabled ? 'on' : 'off'}`;
+      const eLine = `eBPF: active=${Boolean(e.active)} · supported=${Boolean(e.supported)} · kernel=${esc(e.kernel || '—')} · ${esc(e.reason || 'ok')}`;
+      box.innerHTML = `<div>${cLine}</div><div>${eLine}</div>`;
+    }
+    function renderBenchTrendSVG(list) {
+      const wrap = $('benchTrendWrap'); if (!wrap) return;
+      if (!Array.isArray(list) || list.length < 2) { wrap.style.display = 'none'; wrap.innerHTML = ''; return; }
+      const byPath = (r) => { const m = {}; ((r && r.results) || []).forEach((x) => { m[x.path] = x.throughput_mib_s || 0; }); return m; };
+      const spPts = list.map((r) => byPath(r)['tcp-splice'] || 0);
+      const tuPts = list.map((r) => byPath(r)['tun-userspace'] || 0);
+      const maxV = Math.max(1, ...spPts, ...tuPts);
+      const W = 640, H = 96, pad = 10;
+      const toXY = (vals) => vals.map((v, i) => {
+        const x = pad + (i / Math.max(1, vals.length - 1)) * (W - pad * 2);
+        const y = H - pad - (v / maxV) * (H - pad * 2);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(' ');
+      wrap.style.display = 'block';
+      wrap.innerHTML = `<div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-bottom:4px;" class="mono">
+        <span><span style="color:#38bdf8;">●</span> tcp-splice &nbsp; <span style="color:#10b981;">●</span> tun-userspace</span>
+        <span>max ${maxV.toFixed(0)} MiB/s (${list.length} runs)</span>
+      </div>
+      <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:96px;background:var(--surface);border:1px solid var(--line);border-radius:10px;">
+        <polyline fill="none" stroke="#38bdf8" stroke-width="2.2" points="${toXY(spPts)}"/>
+        <polyline fill="none" stroke="#10b981" stroke-width="2.2" points="${toXY(tuPts)}"/>
+      </svg>`;
+    }
 
     let kwikES = null;
     function showReloadAlert(msg) {
@@ -1151,6 +1269,7 @@
       return ` <span class="${cls}">(${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%)</span>`;
     }
     function renderBenchHistory(list) {
+      renderBenchTrendSVG(list);
       const box = $('benchHistBox'); if (!box) return;
       if (!Array.isArray(list) || list.length === 0) {
         box.innerHTML = `<div class="muted">${esc(t('暂无历史记录，点击右上角运行基准。', 'No benchmark runs yet. Click Run Bench.'))}</div>`;
