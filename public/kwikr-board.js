@@ -31,11 +31,13 @@
     statusEn: 'Disconnected',
     subTab: 'overview',
     connTab: 'active',
+    connTabUserChosen: false,
     sortNodesByDelay: false,
     chartPaused: false,
     connsPaused: false,
     logsPaused: false,
     expandedGroups: new Set(),
+    groupsInitialized: false,
     es: null,
     wsTraffic: null,
     wsConns: null,
@@ -251,6 +253,8 @@
     if (state.extPollTimer) { clearInterval(state.extPollTimer); state.extPollTimer = null; }
     state.wsFallbackActive = false;
     state.connected = false;
+    state.groupsInitialized = false;
+    state.connTabUserChosen = false;
     state.prevConnMap = new Map();
   }
 
@@ -358,6 +362,9 @@
       state.detectedVersion = det.version;
       state.connected = true;
       state.expandedGroups = new Set();
+      state.groupsInitialized = false;
+      state.connTabUserChosen = false;
+      state.connTab = 'active';
       syncMixedHint(state.api);
       updateCoreUI();
       if (det.kind === 'kwik') {
@@ -670,15 +677,26 @@
       ver: formatCleanVersion('kwik', h.version),
       verSub: `up ${h.uptime_sec || 0}s · reloads ${h.reload_count || 0}`,
     });
+    const prevDelay = new Map();
+    state.groups.forEach((g) => (g.members || []).forEach((m) => {
+      if (m && typeof m.delay === 'number') prevDelay.set(g.name + '\0' + m.name, m.delay);
+    }));
     state.groups = (h.groups || []).map((g, idx) => {
-      if (state.expandedGroups.size === 0 && idx < 2) state.expandedGroups.add(g.tag);
+      if (!state.groupsInitialized && idx < 2) state.expandedGroups.add(g.tag);
       return {
         name: g.tag,
         type: g.type,
-        now: g.selected,
-        members: (g.members || []).map((m) => ({ name: m, type: 'outbound', delay: null })),
+        now: g.active || g.selected || '',
+        members: (g.members || []).map((m) => {
+          const name = typeof m === 'string' ? m : (m && (m.tag || m.name) || '');
+          const lat = (m && typeof m === 'object' && typeof m.latency_ms === 'number' && m.latency_ms > 0)
+            ? m.latency_ms
+            : (prevDelay.has(g.tag + '\0' + name) ? prevDelay.get(g.tag + '\0' + name) : null);
+          return { name, type: (m && m.type) || 'outbound', delay: lat };
+        }).filter((m) => m.name),
       };
     });
+    state.groupsInitialized = true;
     renderGroups();
   }
 
@@ -701,7 +719,12 @@
   async function refreshKwikReqs() {
     const d = await req('kwik', 'GET', '/requests?limit=100');
     state.reqs = d?.requests || [];
-    state.closedConns = state.reqs.filter((r) => r.status !== 'open').slice(0, 100).map((r) => ({
+    const seen = new Set();
+    state.closedConns = state.reqs.filter((r) => {
+      if (!r || r.status === 'open' || (r.id && seen.has(r.id))) return false;
+      if (r.id) seen.add(r.id);
+      return true;
+    }).slice(0, 100).map((r) => ({
       id: r.id,
       net: r.network || 'tcp',
       target: `${r.host}:${r.port}`,
@@ -710,8 +733,10 @@
       up: r.up_bytes || 0,
       down: r.down_bytes || 0,
       ageSec: Math.round((r.duration_ms || 0) / 1000),
+      startMs: r.time ? Date.parse(r.time) || 0 : 0,
     }));
     renderRulesAndLogs();
+    renderConns();
   }
 
   async function refreshKwikMetrics() {
@@ -976,13 +1001,14 @@
       });
       groups.push({ name, type: item.type || 'Selector', now: item.now || '', members });
     }
-    // Keep primary groups expanded on first load; collapse GLOBAL unless global mode
-    if (state.expandedGroups.size === 0) {
+    // Keep primary groups expanded on first load only; never snap back open after user collapses all
+    if (!state.groupsInitialized) {
       groups.forEach((g, idx) => {
         if ((g.name !== 'GLOBAL' && idx < 4) || (g.name === 'GLOBAL' && String(state.mode).toLowerCase() === 'global')) {
           state.expandedGroups.add(g.name);
         }
       });
+      state.groupsInitialized = true;
     }
     state.groups = groups;
   }
@@ -1242,7 +1268,7 @@
     const el = $('kb-groups');
     if (!el) return;
     const q = ($('kb-node-filter')?.value || '').trim().toLowerCase();
-    const isExt = Boolean(state.detectedCore && state.detectedCore !== 'kwik');
+    const canTest = Boolean(state.detectedCore);
     const filtered = state.groups.map((g) => {
       const groupHit = !q || g.name.toLowerCase().includes(q);
       let members = g.members.filter((m) => groupHit || m.name.toLowerCase().includes(q));
@@ -1273,7 +1299,7 @@
             <span class="kb-badge ok kb-mono" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;">${esc(g.now || '—')}</span>
           </div>
           <div class="kb-group-right">
-            ${isExt ? `<button type="button" class="pill-btn" data-kb-test-grp="${esc(g.name)}" style="height:26px;font-size:11px;">${t('测速', 'Test')}</button>` : ''}
+            ${canTest ? `<button type="button" class="pill-btn" data-kb-test-grp="${esc(g.name)}" style="height:26px;font-size:11px;">${t('测速', 'Test')}</button>` : ''}
           </div>
         </div>
         <div class="kb-group-body">
@@ -1286,7 +1312,7 @@
                 <div class="kb-node-name" title="${esc(m.name)}">${esc(m.name)}</div>
                 <div class="kb-node-meta">
                   <span>${esc(m.type || 'Node')}</span>
-                  ${isExt
+                  ${canTest
                     ? `<button type="button" class="kb-node-ping ${dCls}" data-kb-ping="${esc(m.name)}" data-kb-ping-grp="${esc(g.name)}" title="Ping">${dTxt || 'ping'}</button>`
                     : `<span class="kb-delay ${dCls}">${dTxt}</span>`}
                 </div>
@@ -1335,7 +1361,9 @@
   }
 
   function delayTestUrl() {
-    return ($('kb-test-url')?.value || '').trim() || 'https://www.gstatic.com/generate_204';
+    const raw = ($('kb-test-url')?.value || '').trim();
+    if (raw) return raw;
+    return state.detectedCore === 'kwik' ? 'http://cp.cloudflare.com/generate_204' : 'https://www.gstatic.com/generate_204';
   }
 
   async function testSingleNode(groupName, nodeName) {
@@ -1383,7 +1411,18 @@
   function renderConns() {
     const body = $('kb-conn-body');
     if (!body) return;
+    if (state.detectedCore === 'kwik' && !state.connTabUserChosen && state.connTab === 'active' && !state.conns.length && state.closedConns.length) {
+      state.connTab = 'closed';
+    }
     const isClosed = state.connTab === 'closed';
+    if ($('kb-conn-tab-active')) {
+      $('kb-conn-tab-active').classList.toggle('active', !isClosed);
+      $('kb-conn-tab-active').textContent = `${t('活跃', 'Active')} (${state.conns.length})`;
+    }
+    if ($('kb-conn-tab-closed')) {
+      $('kb-conn-tab-closed').classList.toggle('active', isClosed);
+      $('kb-conn-tab-closed').textContent = `${t('已关闭', 'Closed')} (${state.closedConns.length})`;
+    }
     const src = isClosed ? state.closedConns : state.conns;
     const q = ($('kb-conn-filter')?.value || '').trim().toLowerCase();
     const sortBy = $('kb-conn-sort')?.value || 'time';
@@ -1678,12 +1717,14 @@
 
     if ($('kb-conn-tab-active')) $('kb-conn-tab-active').onclick = () => {
       state.connTab = 'active';
+      state.connTabUserChosen = true;
       $('kb-conn-tab-active').classList.add('active');
       $('kb-conn-tab-closed').classList.remove('active');
       renderConns();
     };
     if ($('kb-conn-tab-closed')) $('kb-conn-tab-closed').onclick = () => {
       state.connTab = 'closed';
+      state.connTabUserChosen = true;
       $('kb-conn-tab-closed').classList.add('active');
       $('kb-conn-tab-active').classList.remove('active');
       renderConns();

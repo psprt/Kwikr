@@ -238,7 +238,11 @@
     <!-- CONNECTIONS -->
     <div class="panel" id="p-cn">
       <div class="row-between">
-        <input id="fltCn" type="search" style="flex:1;min-width:180px;max-width:340px;" placeholder="筛选目标 / 规则 / 链路…" />
+        <div class="row" style="gap:6px;flex:1;min-width:220px;flex-wrap:wrap;">
+          <button id="btnCnAll" class="sm active" type="button" style="display:none;"><span data-zh>全部</span><span data-en>All</span></button>
+          <button id="btnCnActive" class="sm" type="button" style="display:none;"><span data-zh>活跃</span><span data-en>Active</span></button>
+          <input id="fltCn" type="search" style="flex:1;min-width:160px;max-width:320px;" placeholder="筛选目标 / 规则 / 链路…" />
+        </div>
         <div class="row" style="gap:6px;">
           <button id="btnPauseCn" class="sm" type="button"><span data-zh>暂停</span><span data-en>Pause</span></button>
           <button id="btnKill" class="sm" type="button"><span data-zh>断开全部</span><span data-en>Kill All</span></button>
@@ -445,7 +449,7 @@
     const S = {
       api: '', secret: '', core: '', tab: 'ov', mode: 'rule', modes: ['rule','global','direct'],
       statCls: '', statZh: '未连接', statEn: 'Disconnected',
-      groups: [], expanded: new Set(), sortDelay: false, rules: [], conns: [], logs: [], captures: [],
+      groups: [], expanded: new Set(), groupsInitialized: false, sortDelay: false, rules: [], conns: [], recentConns: [], connFilter: 'all', logs: [], captures: [],
       ruleProviders: [], proxyProviders: [],
       tx: new Array(60).fill(0), rx: new Array(60).fill(0),
       prevUp: 0, prevDown: 0, prevTs: 0,
@@ -600,13 +604,26 @@
       btn.disabled = true; btn.textContent = t('测速中…', 'Testing…');
       try {
         if (S.core === 'kwik') {
-          const r = await api('GET', '/probe?outbound=' + encodeURIComponent(groupName), undefined, 10000);
-          toast(`${groupName}: ${r && r.ok ? r.latency_ms + ' ms' : (r && r.error) || 'failed'}`);
-          const grp = S.groups.find((g) => g.name === groupName);
-          if (grp && r) {
-            const mem = grp.members.find((m) => m.name === grp.now);
-            if (mem) mem.delay = r.ok ? r.latency_ms : 0;
+          let delays = null;
+          try {
+            delays = await api('GET', `/group/${encodeURIComponent(groupName)}/delay?timeout=5000&url=${encodeURIComponent('http://cp.cloudflare.com/generate_204')}`, undefined, 15000);
+          } catch (_) {
+            const grp = S.groups.find((g) => g.name === groupName);
+            if (grp) {
+              delays = {};
+              await Promise.allSettled(grp.members.slice(0, 24).map(async (m) => {
+                const r = await api('GET', `/proxies/${encodeURIComponent(m.name)}/delay?timeout=5000&url=${encodeURIComponent('http://cp.cloudflare.com/generate_204')}`, undefined, 8000);
+                if (r && typeof r.delay === 'number') delays[m.name] = r.delay;
+              }));
+            }
           }
+          const grp = S.groups.find((g) => g.name === groupName);
+          if (grp && delays && typeof delays === 'object') {
+            grp.members.forEach((m) => {
+              if (typeof delays[m.name] === 'number') m.delay = delays[m.name];
+            });
+          }
+          toast(`${t('测速完成', 'Delay test done')}: ${groupName}`);
         } else {
           let delays = null;
           try {
@@ -775,13 +792,40 @@
 
     function renderConns() {
       const q = ($('fltCn').value || '').toLowerCase();
-      const rows = S.conns.filter((c) => !q || `${c.target} ${c.chain} ${c.rule}`.toLowerCase().includes(q)).slice(0, 150);
-      $('cnBody').innerHTML = rows.map((c) => `<tr>
-        <td class="mono">${esc(c.target)}</td><td>${esc(c.net)}</td>
+      const showAll = S.core === 'kwik' && S.connFilter !== 'active';
+      const activeIds = new Set(S.conns.map((c) => c.id));
+      let src = S.conns;
+      if (showAll) {
+        const extra = (S.recentConns || []).filter((c) => !activeIds.has(c.id));
+        src = S.conns.concat(extra);
+      }
+      if ($('btnCnAll') && $('btnCnActive')) {
+        const isKwik = S.core === 'kwik';
+        $('btnCnAll').style.display = isKwik ? 'inline-block' : 'none';
+        $('btnCnActive').style.display = isKwik ? 'inline-block' : 'none';
+        const allCnt = S.conns.length + (S.recentConns || []).filter((c) => !activeIds.has(c.id)).length;
+        $('btnCnAll').textContent = `${t('全部', 'All')} (${allCnt})`;
+        $('btnCnActive').textContent = `${t('活跃', 'Active')} (${S.conns.length})`;
+        $('btnCnAll').classList.toggle('active', S.connFilter !== 'active');
+        $('btnCnActive').classList.toggle('active', S.connFilter === 'active');
+      }
+      const rows = src.filter((c) => !q || `${c.target} ${c.chain} ${c.rule} ${c.status || ''}`.toLowerCase().includes(q)).slice(0, 150);
+      if (!rows.length) {
+        $('cnBody').innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;padding:18px;">${S.connFilter === 'active' ? t('暂无活跃连接', 'No active connections') : t('暂无连接记录', 'No connection records yet')}</td></tr>`;
+        return;
+      }
+      $('cnBody').innerHTML = rows.map((c) => {
+        const isActive = activeIds.has(c.id);
+        const stBadge = c.status && !isActive
+          ? ` <span class="pill ${c.status === 'error' ? 'bad' : ''}">${esc(c.status)}</span>`
+          : (isActive && showAll ? ` <span class="pill ok">open</span>` : '');
+        return `<tr>
+        <td class="mono">${esc(c.target)}${stBadge}</td><td>${esc(c.net)}</td>
         <td>${esc(c.chain)}</td><td class="muted">${esc(c.rule)}</td>
         <td class="mono">${fmt(c.up)} / ${fmt(c.down)}</td>
-        <td style="white-space:nowrap;">${S.core === 'kwik' ? `<button type="button" class="sm" data-tr="${esc(c.id)}" style="margin-right:4px;">Trace</button>` : ''}<button type="button" class="sm" data-k="${esc(c.id)}">×</button></td>
-      </tr>`).join('');
+        <td style="white-space:nowrap;">${S.core === 'kwik' ? `<button type="button" class="sm" data-tr="${esc(c.id)}" style="margin-right:4px;">Trace</button>` : ''}${isActive ? `<button type="button" class="sm" data-k="${esc(c.id)}">×</button>` : ''}</td>
+      </tr>`;
+      }).join('');
       $('cnBody').querySelectorAll('[data-tr]').forEach((b) => {
         b.onclick = () => openConnTrace(b.dataset.tr);
       });
@@ -859,20 +903,36 @@
     }
 
     async function refreshProxies() {
+      const prevDelay = new Map();
+      S.groups.forEach((g) => (g.members || []).forEach((m) => {
+        if (m && typeof m.delay === 'number') prevDelay.set(g.name + '\0' + m.name, m.delay);
+      }));
       if (S.core === 'kwik') {
-        const h = await api('GET', '/health');
+        const [hRes, pRes] = await Promise.allSettled([api('GET', '/health'), api('GET', '/proxies')]);
+        const h = (hRes.status === 'fulfilled' && hRes.value) || {};
+        const pMap = (pRes.status === 'fulfilled' && pRes.value && pRes.value.proxies) || {};
         S.groups = (h.groups || []).map((g, idx) => {
-          if (!S.expanded.size && idx < 2) S.expanded.add(g.tag);
+          if (!S.groupsInitialized && idx < 2) S.expanded.add(g.tag);
           return {
-            name: g.tag, type: g.type, now: g.selected,
-            members: (g.members || []).map((n) => ({ name: n, type: 'outbound', delay: null }))
+            name: g.tag,
+            type: g.type,
+            now: g.active || g.selected || '',
+            members: (g.members || []).map((m) => {
+              const name = typeof m === 'string' ? m : (m && (m.tag || m.name) || '');
+              const pInfo = pMap[name] || {};
+              const lat = (m && typeof m === 'object' && typeof m.latency_ms === 'number' && m.latency_ms > 0)
+                ? m.latency_ms
+                : (prevDelay.has(g.tag + '\0' + name) ? prevDelay.get(g.tag + '\0' + name) : null);
+              return { name, type: pInfo.type || 'outbound', delay: lat };
+            }).filter((m) => m.name)
           };
         });
+        S.groupsInitialized = true;
       } else {
         const p = await api('GET', '/proxies');
         const map = (p && p.proxies) || {};
         S.groups = Object.entries(map).filter(([,v]) => Array.isArray(v.all)).map(([name, v], idx) => {
-          if (!S.expanded.size && idx < 3 && name !== 'GLOBAL') S.expanded.add(name);
+          if (!S.groupsInitialized && idx < 3 && name !== 'GLOBAL') S.expanded.add(name);
           return {
             name, type: v.type || 'Selector', now: v.now || '',
             members: v.all.map((n) => {
@@ -882,19 +942,37 @@
             })
           };
         });
+        S.groupsInitialized = true;
       }
       renderGroups();
     }
 
     async function refreshConns() {
       if (S.connsPaused) return;
-      const d = await api('GET', '/connections');
       const now = Date.now();
       if (S.core === 'kwik') {
-        const list = d.connections || [];
-        S.conns = list.map((c) => ({ id: c.id, net: c.network, target: c.host + ':' + c.port, chain: c.outbound, rule: c.rule_summary || '—', up: c.up_bytes || 0, down: c.down_bytes || 0 }));
-        $('stConns').textContent = String(list.length);
+        const [cRes, rRes] = await Promise.allSettled([api('GET', '/connections'), api('GET', '/requests?limit=150')]);
+        if (cRes.status === 'fulfilled' && cRes.value) {
+          const d = cRes.value;
+          const list = d.connections || [];
+          S.conns = list.map((c) => ({ id: c.id, net: c.network, target: c.host + ':' + c.port, chain: c.outbound, rule: c.rule_summary || '—', up: c.up_bytes || 0, down: c.down_bytes || 0, status: 'open' }));
+          $('stConns').textContent = String(list.length);
+        }
+        if (rRes.status === 'fulfilled' && rRes.value) {
+          const reqs = rRes.value.requests || [];
+          const seen = new Set();
+          S.recentConns = reqs.filter((r) => {
+            if (!r || !r.id || seen.has(r.id)) return false;
+            seen.add(r.id);
+            return true;
+          }).map((r) => ({
+            id: r.id, net: r.network || 'tcp', target: r.host + ':' + r.port,
+            chain: r.outbound || '—', rule: r.rule_summary || r.status || '—',
+            up: r.up_bytes || 0, down: r.down_bytes || 0, status: r.status || 'closed'
+          }));
+        }
       } else {
+        const d = await api('GET', '/connections');
         const up = Number(d.uploadTotal) || 0, down = Number(d.downloadTotal) || 0;
         if (S.prevTs > 0 && now > S.prevTs) {
           const dt = (now - S.prevTs) / 1000;
@@ -957,6 +1035,9 @@
         }
         S.core = det.core;
         S.expanded = new Set();
+        S.groupsInitialized = false;
+        S.connFilter = 'all';
+        S.recentConns = [];
         S.logs = [];
         $('coreBadge').style.display = 'inline-block'; $('coreBadge').textContent = S.core;
         $('toolsEmpty').style.display = 'none';
@@ -1065,6 +1146,8 @@
     $('logLevel').onchange = () => { renderLogs(); startLogsStream(); };
     $('btnPauseChart').onclick = () => { S.chartPaused = !S.chartPaused; $('btnPauseChart').textContent = S.chartPaused ? t('继续','Resume') : t('暂停','Pause'); };
     $('btnPauseCn').onclick = () => { S.connsPaused = !S.connsPaused; $('btnPauseCn').textContent = S.connsPaused ? t('继续','Resume') : t('暂停','Pause'); };
+    if ($('btnCnAll')) $('btnCnAll').onclick = () => { S.connFilter = 'all'; renderConns(); };
+    if ($('btnCnActive')) $('btnCnActive').onclick = () => { S.connFilter = 'active'; renderConns(); };
     $('btnPauseLg').onclick = () => { S.logsPaused = !S.logsPaused; $('btnPauseLg').textContent = S.logsPaused ? t('继续','Resume') : t('暂停','Pause'); };
     $('btnClearLg').onclick = () => { S.logs = []; renderLogs(); };
     $('btnKill').onclick = async () => {
