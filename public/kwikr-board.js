@@ -397,6 +397,8 @@
       refreshKwikBenchHistory(),
       refreshKwikSubs(),
       refreshKwikCacheEBPF(),
+      refreshKwikAIGateway(),
+      refreshKwikHITL(),
     ]);
     const es = new EventSource(baseUrl() + '/events' + (state.secret ? '?secret=' + encodeURIComponent(state.secret) : ''));
     es.addEventListener('metrics', (e) => {
@@ -411,6 +413,8 @@
     es.addEventListener('reload', () => {
       hideKwikReloadAlert();
     });
+    es.addEventListener('sandbox_approval_pending', () => { refreshKwikHITL().catch(() => {}); });
+    es.addEventListener('sandbox_approval_resolved', () => { refreshKwikHITL().catch(() => {}); });
     es.addEventListener('request', (e) => {
       try {
         state.reqs.unshift(JSON.parse(e.data));
@@ -455,6 +459,56 @@
   function hideKwikReloadAlert() {
     const el = $('kb-reload-alert');
     if (el) el.style.display = 'none';
+  }
+
+  async function refreshKwikHITL() {
+    const r = await req('kwik', 'GET', '/sandbox/approvals');
+    renderKwikHITL((r && r.approvals) || []);
+  }
+
+  function renderKwikHITL(list) {
+    const el = $('kb-hitl-alert');
+    const msg = $('kb-hitl-alert-msg');
+    const acts = $('kb-hitl-actions');
+    if (!el || !msg || !acts) return;
+    if (!Array.isArray(list) || list.length === 0) { el.style.display = 'none'; return; }
+    const item = list[0];
+    msg.textContent = `${item.target || item.host} (${list.length} pending)`;
+    acts.innerHTML = '';
+    [['allow_once', t('一次', 'Once')], ['allow_10m', '10m'], ['allow_1h', '1h'], ['deny', t('拒绝', 'Deny')]].forEach(([dec, label]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = dec === 'deny' ? 'pill-btn' : 'btn primary';
+      b.style.cssText = 'height:26px;font-size:11px;padding:0 10px;';
+      b.textContent = label;
+      b.onclick = async () => {
+        try {
+          await req('kwik', 'POST', '/sandbox/decide', { id: item.id, decision: dec });
+          refreshKwikHITL().catch(() => {});
+        } catch (err) { toast(err?.message || String(err)); }
+      };
+      acts.appendChild(b);
+    });
+    el.style.display = 'flex';
+  }
+
+  async function refreshKwikAIGateway() {
+    const box = $('kb-ai-gw-box');
+    if (!box) return;
+    const [lRes, dRes, cRes] = await Promise.allSettled([
+      req('kwik', 'GET', '/llm/stats'),
+      req('kwik', 'GET', '/dlp/stats'),
+      req('kwik', 'GET', '/mitm/cassette'),
+    ]);
+    const l = lRes.status === 'fulfilled' && lRes.value && lRes.value.stats ? lRes.value.stats : {};
+    const d = dRes.status === 'fulfilled' && dRes.value && dRes.value.stats ? dRes.value.stats : {};
+    const c = cRes.status === 'fulfilled' && cRes.value && cRes.value.cassette ? cRes.value.cassette : { mode: 'off' };
+    const cost = Number(l.estimated_cost_usd || 0).toFixed(4);
+    const ttft = Number(l.avg_ttft_ms || 0).toFixed(1);
+    const tps = Number(l.avg_tokens_per_sec || 0).toFixed(1);
+    box.innerHTML = `<div>LLM: ${l.enabled ? 'on' : 'off'} · req=${l.requests || 0} · tokens=${l.total_tokens || 0} (in=${l.prompt_tokens || 0}/out=${l.completion_tokens || 0}) · cost=$${cost} · TTFT=${ttft}ms · ${tps} tok/s · 429=${l.rate_limited || 0} · retries=${l.retries || 0}</div>`
+      + `<div>DLP: mode=${esc(d.mode || 'off')} · scanned=${d.scanned || 0} · hits=${d.hits || 0} · redacted=${d.redacted || 0} · blocked=${d.blocked || 0}</div>`
+      + `<div>Cassette: mode=${esc(c.mode || 'off')} · entries=${c.entries || 0} · rec=${c.recorded || 0} · replay=${c.replayed || 0} · miss=${c.replay_miss || 0}${c.path ? ' · ' + esc(c.path) : ''}</div>`;
   }
 
   async function refreshKwikBenchHistory() {
@@ -1683,6 +1737,23 @@
       finally { btn.disabled = false; }
     };
     if ($('kb-btn-ref-bench')) $('kb-btn-ref-bench').onclick = () => refreshKwikBenchHistory().catch(() => {});
+    if ($('kb-btn-ref-ai')) $('kb-btn-ref-ai').onclick = () => refreshKwikAIGateway().catch((err) => toast(err?.message || String(err)));
+    if ($('kb-btn-cas-rec')) $('kb-btn-cas-rec').onclick = async () => {
+      const p = prompt(t('录制 Cassette 文件路径：', 'Cassette file path to record:'), 'kwik-llm.cassette.json');
+      if (!p) return;
+      try { await req('kwik', 'POST', '/mitm/cassette/record', { path: p }); refreshKwikAIGateway(); toast(t('开始录制', 'Recording')); }
+      catch (err) { toast(err?.message || String(err)); }
+    };
+    if ($('kb-btn-cas-play')) $('kb-btn-cas-play').onclick = async () => {
+      const p = prompt(t('回放 Cassette 文件路径：', 'Cassette file path to replay:'), 'kwik-llm.cassette.json');
+      if (!p) return;
+      try { const r = await req('kwik', 'POST', '/mitm/cassette/replay', { path: p }); refreshKwikAIGateway(); toast(`Replay (${r?.loaded ?? 0})`); }
+      catch (err) { toast(err?.message || String(err)); }
+    };
+    if ($('kb-btn-cas-stop')) $('kb-btn-cas-stop').onclick = async () => {
+      try { await req('kwik', 'POST', '/mitm/cassette/stop', {}); refreshKwikAIGateway(); toast(t('已停止', 'Stopped')); }
+      catch (err) { toast(err?.message || String(err)); }
+    };
     if ($('kb-btn-ref-all-subs')) $('kb-btn-ref-all-subs').onclick = async () => {
       const btn = $('kb-btn-ref-all-subs'); btn.disabled = true;
       try {

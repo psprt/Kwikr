@@ -185,6 +185,13 @@
       </div>
     </div>
 
+    <div class="alert-banner" id="hitlAlertBanner" role="alert" style="border-color:rgba(245,158,11,0.55);background:rgba(245,158,11,0.10);">
+      <span class="pill warn" data-zh>沙盒待审批</span>
+      <span class="pill warn" data-en>HITL Approval</span>
+      <span class="alert-msg" id="hitlAlertMsg" style="color:var(--ink);">—</span>
+      <div class="row" id="hitlActions" style="gap:6px;"></div>
+    </div>
+
     <div class="tabs" role="tablist">
       <button class="tab active" data-t="ov" type="button"><span data-zh>概览</span><span data-en>Overview</span></button>
       <button class="tab" data-t="px" type="button"><span data-zh>策略组</span><span data-en>Policies</span></button>
@@ -374,6 +381,19 @@
             </div>
           </div>
           <div id="cacheEbpfBox" class="muted mono" style="font-size:11.5px;line-height:1.6;">—</div>
+        </div>
+
+        <div class="card" style="grid-column:1/-1;display:flex;flex-direction:column;gap:10px;">
+          <div class="row-between">
+            <strong><span data-zh>AI 网关 (LLM / DLP / Cassette)</span><span data-en>AI Gateway (LLM / DLP / Cassette)</span></strong>
+            <div class="row" style="gap:6px;">
+              <button id="btnRefAI" class="sm" type="button"><span data-zh>刷新</span><span data-en>Refresh</span></button>
+              <button id="btnCasRec" class="sm" type="button"><span data-zh>录制</span><span data-en>Record</span></button>
+              <button id="btnCasPlay" class="sm" type="button"><span data-zh>回放</span><span data-en>Replay</span></button>
+              <button id="btnCasStop" class="sm" type="button"><span data-zh>停止</span><span data-en>Stop</span></button>
+            </div>
+          </div>
+          <div id="aiGatewayBox" class="muted mono" style="font-size:11.5px;line-height:1.6;">—</div>
         </div>
 
         <div class="card" style="grid-column:1/-1;display:flex;flex-direction:column;gap:10px;">
@@ -907,17 +927,7 @@
       } catch(_) {}
       const [v, cfg] = await Promise.all([api('GET', '/version', undefined, 3000), api('GET', '/configs', undefined, 3000).catch(() => ({}))]);
       if (v && typeof v === 'object' && 'version' in v) {
-        const vs = String(v.version || '').toLowerCase();
-        const cfgObj = cfg || {};
-        let core = 'Clash';
-        if (vs.includes('sing-box')) {
-          core = 'sing-box';
-        } else if (vs.includes('mihomo') || (v.meta === true && ('mixed-port' in cfgObj || 'socks-port' in cfgObj || 'bind-address' in cfgObj))) {
-          core = 'Mihomo';
-        } else if (v.meta === true) {
-          core = 'sing-box';
-        }
-        return { core, version: String(v.version || core), cfg: cfgObj };
+        return { core: 'controller', version: String(v.version || 'Controller'), cfg: cfg || {} };
       }
       throw new Error(t('无法识别控制器 API', 'Unrecognized controller API'));
     }
@@ -980,6 +990,8 @@
           refreshBenchHistory().catch(() => {});
           refreshSubs().catch(() => {});
           refreshCacheAndEBPF().catch(() => {});
+          refreshAIGateway().catch(() => {});
+          refreshHITLApprovals().catch(() => {});
         } else {
           const cfg = det.cfg || {};
           S.mode = cfg.mode || 'rule';
@@ -1160,6 +1172,62 @@
         toast(`System Doctor: ${r?.overall_status || 'ok'}`);
       } catch(err) { $('kwikDiagOut').textContent = err.message; }
     };
+    if ($('btnRefAI')) $('btnRefAI').onclick = () => refreshAIGateway().catch((err) => toast(err.message));
+    if ($('btnCasRec')) $('btnCasRec').onclick = async () => {
+      const p = prompt(t('录制 Cassette 文件路径：', 'Cassette file path to record:'), 'kwik-llm.cassette.json');
+      if (!p) return;
+      try { await api('POST', '/mitm/cassette/record', { path: p }); refreshAIGateway(); toast(t('开始录制', 'Recording')); }
+      catch (err) { toast(err.message); }
+    };
+    if ($('btnCasPlay')) $('btnCasPlay').onclick = async () => {
+      const p = prompt(t('回放 Cassette 文件路径：', 'Cassette file path to replay:'), 'kwik-llm.cassette.json');
+      if (!p) return;
+      try { const r = await api('POST', '/mitm/cassette/replay', { path: p }); refreshAIGateway(); toast(`Replay (${r?.loaded ?? 0})`); }
+      catch (err) { toast(err.message); }
+    };
+    if ($('btnCasStop')) $('btnCasStop').onclick = async () => {
+      try { await api('POST', '/mitm/cassette/stop', {}); refreshAIGateway(); toast(t('已停止', 'Stopped')); }
+      catch (err) { toast(err.message); }
+    };
+
+    async function refreshHITLApprovals() {
+      const r = await api('GET', '/sandbox/approvals');
+      renderHITLBanner((r && r.approvals) || []);
+    }
+    function renderHITLBanner(list) {
+      const el = $('hitlAlertBanner'); const msg = $('hitlAlertMsg'); const acts = $('hitlActions');
+      if (!el || !msg || !acts) return;
+      if (!Array.isArray(list) || list.length === 0) { el.classList.remove('show'); return; }
+      const item = list[0];
+      msg.textContent = `${item.target || item.host} (${list.length} pending)`;
+      acts.innerHTML = '';
+      [['allow_once', t('一次', 'Once')], ['allow_10m', '10m'], ['allow_1h', '1h'], ['deny', t('拒绝', 'Deny')]].forEach(([dec, label]) => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = dec === 'deny' ? 'sm' : 'sm primary';
+        b.textContent = label;
+        b.onclick = async () => {
+          try {
+            await api('POST', '/sandbox/decide', { id: item.id, decision: dec });
+            refreshHITLApprovals().catch(() => {});
+          } catch (err) { toast(err.message); }
+        };
+        acts.appendChild(b);
+      });
+      el.classList.add('show');
+    }
+    async function refreshAIGateway() {
+      const box = $('aiGatewayBox'); if (!box) return;
+      const [lRes, dRes, cRes] = await Promise.allSettled([api('GET', '/llm/stats'), api('GET', '/dlp/stats'), api('GET', '/mitm/cassette')]);
+      const l = lRes.status === 'fulfilled' && lRes.value && lRes.value.stats ? lRes.value.stats : {};
+      const d = dRes.status === 'fulfilled' && dRes.value && dRes.value.stats ? dRes.value.stats : {};
+      const c = cRes.status === 'fulfilled' && cRes.value && cRes.value.cassette ? cRes.value.cassette : { mode: 'off' };
+      const cost = Number(l.estimated_cost_usd || 0).toFixed(4);
+      const ttft = Number(l.avg_ttft_ms || 0).toFixed(1);
+      const tps = Number(l.avg_tokens_per_sec || 0).toFixed(1);
+      box.innerHTML = `<div>LLM: ${l.enabled ? 'on' : 'off'} · req=${l.requests || 0} · tokens=${l.total_tokens || 0} (in=${l.prompt_tokens || 0}/out=${l.completion_tokens || 0}) · cost=$${cost} · TTFT=${ttft}ms · ${tps} tok/s · 429=${l.rate_limited || 0} · retries=${l.retries || 0}</div>`
+        + `<div>DLP: mode=${esc(d.mode || 'off')} · scanned=${d.scanned || 0} · hits=${d.hits || 0} · redacted=${d.redacted || 0} · blocked=${d.blocked || 0}</div>`
+        + `<div>Cassette: mode=${esc(c.mode || 'off')} · entries=${c.entries || 0} · rec=${c.recorded || 0} · replay=${c.replayed || 0} · miss=${c.replay_miss || 0}${c.path ? ' · ' + esc(c.path) : ''}</div>`;
+    }
 
     async function refreshSubs() {
       const r = await api('GET', '/subscriptions');
@@ -1256,6 +1324,8 @@
           } catch(_) { showReloadAlert(ev.data || 'Reload failed'); }
         });
         kwikES.addEventListener('reload', () => hideReloadAlert());
+        kwikES.addEventListener('sandbox_approval_pending', () => refreshHITLApprovals().catch(() => {}));
+        kwikES.addEventListener('sandbox_approval_resolved', () => refreshHITLApprovals().catch(() => {}));
       } catch(_) {}
     }
     async function refreshBenchHistory() {

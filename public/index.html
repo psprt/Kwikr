@@ -2441,6 +2441,11 @@
           <button type="button" class="pill-btn" id="kb-btn-dismiss-reload" style="height:28px;font-size:11px;">×</button>
         </div>
       </div>
+      <div id="kb-hitl-alert" role="alert" style="display:none;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;border-radius:12px;border:1px solid rgba(245,158,11,0.55);background:rgba(245,158,11,0.10);margin:8px 0;">
+        <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;background:rgba(245,158,11,0.22);color:#fbbf24;"><span data-zh>沙盒待审批</span><span data-en>HITL Approval</span></span>
+        <span id="kb-hitl-alert-msg" class="kb-mono" style="flex:1;min-width:180px;font-size:11.5px;word-break:break-word;">—</span>
+        <div class="row-wrap" id="kb-hitl-actions" style="gap:6px;"></div>
+      </div>
 
       <div class="kb-subtabs" role="tablist">
         <button type="button" class="kb-subtab active" data-kb-tab="overview"><span data-zh>概览</span><span data-en>Overview</span></button>
@@ -2608,6 +2613,18 @@
               </div>
             </div>
             <div id="kb-caps-list" style="display:flex;flex-direction:column;gap:8px;max-height:360px;overflow-y:auto;"></div>
+          </div>
+          <div class="kb-card" id="kb-ai-gw-card">
+            <div class="kb-card-head">
+              <strong><span data-zh>AI 网关 (LLM / DLP / Cassette)</span><span data-en>AI Gateway (LLM / DLP / Cassette)</span></strong>
+              <div class="kb-toolbar">
+                <button type="button" class="pill-btn" id="kb-btn-ref-ai" style="height:28px;font-size:11px;"><span data-zh>刷新</span><span data-en>Refresh</span></button>
+                <button type="button" class="pill-btn" id="kb-btn-cas-rec" style="height:28px;font-size:11px;"><span data-zh>录制</span><span data-en>Record</span></button>
+                <button type="button" class="pill-btn" id="kb-btn-cas-play" style="height:28px;font-size:11px;"><span data-zh>回放</span><span data-en>Replay</span></button>
+                <button type="button" class="pill-btn" id="kb-btn-cas-stop" style="height:28px;font-size:11px;"><span data-zh>停止</span><span data-en>Stop</span></button>
+              </div>
+            </div>
+            <div id="kb-ai-gw-box" class="kb-muted kb-mono" style="font-size:11.5px;line-height:1.6;">—</div>
           </div>
           <div class="kb-card" id="kb-subs-card">
             <div class="kb-card-head">
