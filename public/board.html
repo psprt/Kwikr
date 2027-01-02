@@ -102,6 +102,11 @@
     .log-row { padding:5px 8px; border-bottom:1px solid var(--line); display:flex; gap:8px; word-break:break-all; }
     .log-lvl { min-width:52px; font-weight:700; text-transform:uppercase; font-size:10.5px; flex-shrink:0; }
     pre.out { margin:8px 0 0; padding:10px; border-radius:10px; background:var(--surface); border:1px solid var(--line); font-family:var(--mono); font-size:11.5px; overflow-x:auto; white-space:pre-wrap; word-break:break-word; max-height:280px; }
+    .alert-banner { display:none; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:10px 14px; border-radius:12px; border:1px solid rgba(220,38,38,0.45); background:rgba(220,38,38,0.10); color:var(--ink); font-size:12.5px; }
+    .alert-banner.show { display:flex; }
+    .alert-banner .alert-msg { font-family:var(--mono); font-size:11.5px; color:var(--bad); word-break:break-word; flex:1; min-width:180px; }
+    .delta-up { color:var(--ok); font-weight:600; }
+    .delta-down { color:var(--bad); font-weight:600; }
     .tools-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:12px; }
     .toast { position:fixed; left:50%; bottom:18px; transform:translateX(-50%); background:var(--ink); color:var(--bg); padding:8px 15px; border-radius:999px; font-size:12.5px; font-weight:600; opacity:0; pointer-events:none; transition:opacity 0.2s; z-index:50; max-width:90vw; text-align:center; }
     .toast.show { opacity:1; }
@@ -168,6 +173,16 @@
       <input id="inpApi" type="text" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" style="flex:2;min-width:200px;" placeholder="http://127.0.0.1:10811" />
       <input id="inpSec" type="password" style="flex:1;min-width:120px;" placeholder="Secret（可选）" autocomplete="off" />
       <button id="btnConn" class="primary" type="button"><span data-zh>连接</span><span data-en>Connect</span></button>
+    </div>
+
+    <div class="alert-banner" id="reloadAlertBanner" role="alert">
+      <span class="pill bad" data-zh>热重载失败</span>
+      <span class="pill bad" data-en>Reload Failed</span>
+      <span class="alert-msg" id="reloadAlertMsg">—</span>
+      <div class="row" style="gap:6px;">
+        <button type="button" class="sm primary" id="btnRetryReload"><span data-zh>重试重载</span><span data-en>Retry</span></button>
+        <button type="button" class="sm" id="btnDismissReload">×</button>
+      </div>
     </div>
 
     <div class="tabs" role="tablist">
@@ -340,6 +355,17 @@
           </div>
           <pre class="kb-code out" id="kwikMitmOut" style="max-height:110px;">—</pre>
           <div class="cap-list" id="capList"></div>
+        </div>
+
+        <div class="card" style="grid-column:1/-1;display:flex;flex-direction:column;gap:10px;">
+          <div class="row-between">
+            <strong><span data-zh>性能基准历史对比 (splice vs TUN)</span><span data-en>Bench History (splice vs TUN)</span></strong>
+            <div class="row" style="gap:6px;">
+              <button id="btnRunBench" class="primary sm" type="button"><span data-zh>运行基准</span><span data-en>Run Bench</span></button>
+              <button id="btnRefBench" class="sm" type="button"><span data-zh>刷新历史</span><span data-en>Refresh</span></button>
+            </div>
+          </div>
+          <div class="tbl-wrap" id="benchHistBox"><div class="muted">—</div></div>
         </div>
       </div>
     </div>
@@ -927,7 +953,11 @@
           }).catch(() => {});
           api('GET', '/mitm/status').then((m) => { $('kwikMitmOut').textContent = JSON.stringify(m, null, 2); }).catch(() => {});
           if ($('lnkKwikCa')) { $('lnkKwikCa').href = S.api + '/mitm/ca.crt'; $('lnkKwikCa').style.display = 'inline-block'; }
+          if (h.reload && h.reload.last_error) showReloadAlert(h.reload.last_error);
+          else hideReloadAlert();
+          startKwikSSE();
           refreshCaptures().catch(() => {});
+          refreshBenchHistory().catch(() => {});
         } else {
           const cfg = det.cfg || {};
           S.mode = cfg.mode || 'rule';
@@ -1065,6 +1095,91 @@
     $('chkRewrittenOnly').onchange = renderCaptures;
     $('btnCloseTrace').onclick = closeConnTrace;
     $('traceBackdrop').onclick = closeConnTrace;
+    $('btnRetryReload').onclick = async () => {
+      try {
+        const r = await api('POST', '/reload', {});
+        hideReloadAlert();
+        toast(`Reloaded #${r?.reload_count ?? 1}`);
+      } catch(err) {
+        showReloadAlert(err.message);
+      }
+    };
+    $('btnDismissReload').onclick = hideReloadAlert;
+    $('btnRunBench').onclick = async () => {
+      const btn = $('btnRunBench'); btn.disabled = true;
+      try {
+        const r = await api('POST', '/bench', { size_mb: 4, tun_mb: 1, lat_iters: 15 });
+        renderBenchHistory((r && r.history) || []);
+        toast(t('基准测试完成', 'Benchmark finished'));
+      } catch(err) { toast(err.message); }
+      finally { btn.disabled = false; }
+    };
+    $('btnRefBench').onclick = () => refreshBenchHistory().catch((err) => toast(err.message));
+
+    let kwikES = null;
+    function showReloadAlert(msg) {
+      const el = $('reloadAlertBanner'); const txt = $('reloadAlertMsg');
+      if (txt) txt.textContent = String(msg || 'Reload failed');
+      if (el) el.classList.add('show');
+    }
+    function hideReloadAlert() {
+      const el = $('reloadAlertBanner');
+      if (el) el.classList.remove('show');
+    }
+    function startKwikSSE() {
+      if (kwikES) { try { kwikES.close(); } catch(_) {} kwikES = null; }
+      try {
+        const qs = S.secret ? ('?secret=' + encodeURIComponent(S.secret)) : '';
+        kwikES = new EventSource(S.api + '/events' + qs);
+        kwikES.addEventListener('reload_error', (ev) => {
+          try {
+            const d = JSON.parse(ev.data || '{}');
+            showReloadAlert(d.error || 'Reload dry-run failed; active router preserved');
+          } catch(_) { showReloadAlert(ev.data || 'Reload failed'); }
+        });
+        kwikES.addEventListener('reload', () => hideReloadAlert());
+      } catch(_) {}
+    }
+    async function refreshBenchHistory() {
+      const r = await api('GET', '/bench/history');
+      renderBenchHistory((r && r.history) || []);
+    }
+    function fmtDelta(cur, prev) {
+      if (!prev || !isFinite(prev) || prev <= 0) return '';
+      const pct = ((cur - prev) / prev) * 100;
+      const cls = pct >= 0 ? 'delta-up' : 'delta-down';
+      return ` <span class="${cls}">(${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%)</span>`;
+    }
+    function renderBenchHistory(list) {
+      const box = $('benchHistBox'); if (!box) return;
+      if (!Array.isArray(list) || list.length === 0) {
+        box.innerHTML = `<div class="muted">${esc(t('暂无历史记录，点击右上角运行基准。', 'No benchmark runs yet. Click Run Bench.'))}</div>`;
+        return;
+      }
+      const rows = list.slice().reverse().map((rep, idx, arr) => {
+        const prev = arr[idx + 1];
+        const byPath = (r) => {
+          const m = {};
+          ((r && r.results) || []).forEach((x) => { m[x.path] = x; });
+          return m;
+        };
+        const curM = byPath(rep);
+        const prvM = prev ? byPath(prev) : {};
+        const sp = curM['tcp-splice']; const psp = prvM['tcp-splice'];
+        const tu = curM['tun-userspace']; const ptu = prvM['tun-userspace'];
+        const ts = String(rep.timestamp || '').replace('T', ' ').slice(0, 19);
+        const ratio = rep.throughput_ratio_splice_vs_tun ? `${rep.throughput_ratio_splice_vs_tun.toFixed(2)}x` : '—';
+        return `<tr>
+          <td class="mono muted">${esc(ts || '—')}</td>
+          <td class="mono">${sp ? sp.throughput_mib_s.toFixed(1) + fmtDelta(sp.throughput_mib_s, psp && psp.throughput_mib_s) : '—'}</td>
+          <td class="mono">${tu ? tu.throughput_mib_s.toFixed(1) + fmtDelta(tu.throughput_mib_s, ptu && ptu.throughput_mib_s) : '—'}</td>
+          <td class="mono">${ratio}</td>
+          <td class="mono">${sp ? sp.latency_p50_ms.toFixed(3) : '—'} / ${tu ? tu.latency_p50_ms.toFixed(3) : '—'}</td>
+          <td class="mono">${sp ? Math.round(sp.allocs_per_mib) : '—'} / ${tu ? Math.round(tu.allocs_per_mib) : '—'}</td>
+        </tr>`;
+      }).join('');
+      box.innerHTML = `<table><thead><tr><th>TIME</th><th>SPLICE MiB/s</th><th>TUN MiB/s</th><th>RATIO</th><th>p50 (ms)</th><th>Alloc/MiB</th></tr></thead><tbody>${rows}</tbody></table>`;
+    }
 
     $('btnLang').onclick = () => {
       const next = isZh() ? 'en' : 'zh';

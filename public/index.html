@@ -2433,6 +2433,15 @@
         <div id="kb-profiles-list" style="display:flex;flex-direction:column;gap:6px;"></div>
       </div>
 
+      <div id="kb-reload-alert" role="alert" style="display:none;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;border-radius:12px;border:1px solid rgba(220,38,38,0.45);background:rgba(220,38,38,0.10);margin:8px 0;">
+        <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;background:rgba(220,38,38,0.18);color:#f87171;"><span data-zh>热重载失败</span><span data-en>Reload Failed</span></span>
+        <span id="kb-reload-alert-msg" class="kb-mono" style="flex:1;min-width:180px;font-size:11.5px;color:#fca5a5;word-break:break-word;">—</span>
+        <div class="row-wrap" style="gap:6px;">
+          <button type="button" class="btn primary" id="kb-btn-retry-reload" style="height:28px;font-size:11px;"><span data-zh>重试重载</span><span data-en>Retry</span></button>
+          <button type="button" class="pill-btn" id="kb-btn-dismiss-reload" style="height:28px;font-size:11px;">×</button>
+        </div>
+      </div>
+
       <div class="kb-subtabs" role="tablist">
         <button type="button" class="kb-subtab active" data-kb-tab="overview"><span data-zh>概览</span><span data-en>Overview</span></button>
         <button type="button" class="kb-subtab" data-kb-tab="policies"><span data-zh>策略组</span><span data-en>Policies</span></button>
@@ -2599,6 +2608,16 @@
               </div>
             </div>
             <div id="kb-caps-list" style="display:flex;flex-direction:column;gap:8px;max-height:360px;overflow-y:auto;"></div>
+          </div>
+          <div class="kb-card">
+            <div class="kb-card-head">
+              <strong><span data-zh>性能基准历史对比 (splice vs TUN)</span><span data-en>Bench History (splice vs TUN)</span></strong>
+              <div class="kb-toolbar">
+                <button type="button" class="btn primary" id="kb-btn-run-bench" style="height:28px;font-size:11px;"><span data-zh>运行基准</span><span data-en>Run Bench</span></button>
+                <button type="button" class="pill-btn" id="kb-btn-ref-bench" style="height:28px;font-size:11px;"><span data-zh>刷新</span><span data-en>Refresh</span></button>
+              </div>
+            </div>
+            <div class="kb-table-wrap" id="kb-bench-hist"><div class="kb-muted">—</div></div>
           </div>
           <div class="kb-card">
             <div class="kb-card-head"><strong>Prometheus (/metrics)</strong></div>

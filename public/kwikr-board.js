@@ -394,10 +394,20 @@
       refreshKwikKtp(),
       refreshKwikSandbox(),
       refreshKwikCaptures(),
+      refreshKwikBenchHistory(),
     ]);
     const es = new EventSource(baseUrl() + '/events' + (state.secret ? '?secret=' + encodeURIComponent(state.secret) : ''));
     es.addEventListener('metrics', (e) => {
       try { renderKwikHealth(JSON.parse(e.data)); } catch (_) {}
+    });
+    es.addEventListener('reload_error', (e) => {
+      try {
+        const d = JSON.parse(e.data || '{}');
+        showKwikReloadAlert(d.error || 'Reload dry-run failed; active router preserved');
+      } catch (_) { showKwikReloadAlert(e.data || 'Reload failed'); }
+    });
+    es.addEventListener('reload', () => {
+      hideKwikReloadAlert();
     });
     es.addEventListener('request', (e) => {
       try {
@@ -433,6 +443,62 @@
     }, 2500);
   }
 
+  function showKwikReloadAlert(msg) {
+    const el = $('kb-reload-alert');
+    const txt = $('kb-reload-alert-msg');
+    if (txt) txt.textContent = String(msg || 'Reload failed');
+    if (el) el.style.display = 'flex';
+  }
+
+  function hideKwikReloadAlert() {
+    const el = $('kb-reload-alert');
+    if (el) el.style.display = 'none';
+  }
+
+  async function refreshKwikBenchHistory() {
+    const r = await req('kwik', 'GET', '/bench/history');
+    renderKwikBenchHistory((r && r.history) || []);
+  }
+
+  function fmtBenchDelta(cur, prev) {
+    if (!prev || !isFinite(prev) || prev <= 0) return '';
+    const pct = ((cur - prev) / prev) * 100;
+    const color = pct >= 0 ? '#34d399' : '#f87171';
+    return ` <span style="color:${color};font-weight:600;">(${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%)</span>`;
+  }
+
+  function renderKwikBenchHistory(list) {
+    const box = $('kb-bench-hist');
+    if (!box) return;
+    if (!Array.isArray(list) || list.length === 0) {
+      box.innerHTML = `<div class="kb-muted">${esc(t('暂无历史记录，点击右上角运行基准。', 'No benchmark runs yet. Click Run Bench.'))}</div>`;
+      return;
+    }
+    const rows = list.slice().reverse().map((rep, idx, arr) => {
+      const prev = arr[idx + 1];
+      const byPath = (r) => {
+        const m = {};
+        ((r && r.results) || []).forEach((x) => { m[x.path] = x; });
+        return m;
+      };
+      const curM = byPath(rep);
+      const prvM = prev ? byPath(prev) : {};
+      const sp = curM['tcp-splice']; const psp = prvM['tcp-splice'];
+      const tu = curM['tun-userspace']; const ptu = prvM['tun-userspace'];
+      const ts = String(rep.timestamp || '').replace('T', ' ').slice(0, 19);
+      const ratio = rep.throughput_ratio_splice_vs_tun ? `${rep.throughput_ratio_splice_vs_tun.toFixed(2)}x` : '—';
+      return `<tr>
+        <td class="kb-mono kb-muted">${esc(ts || '—')}</td>
+        <td class="kb-mono">${sp ? sp.throughput_mib_s.toFixed(1) + fmtBenchDelta(sp.throughput_mib_s, psp && psp.throughput_mib_s) : '—'}</td>
+        <td class="kb-mono">${tu ? tu.throughput_mib_s.toFixed(1) + fmtBenchDelta(tu.throughput_mib_s, ptu && ptu.throughput_mib_s) : '—'}</td>
+        <td class="kb-mono">${ratio}</td>
+        <td class="kb-mono">${sp ? sp.latency_p50_ms.toFixed(3) : '—'} / ${tu ? tu.latency_p50_ms.toFixed(3) : '—'}</td>
+        <td class="kb-mono">${sp ? Math.round(sp.allocs_per_mib) : '—'} / ${tu ? Math.round(tu.allocs_per_mib) : '—'}</td>
+      </tr>`;
+    }).join('');
+    box.innerHTML = `<table class="kb-table"><thead><tr><th>TIME</th><th>SPLICE MiB/s</th><th>TUN MiB/s</th><th>RATIO</th><th>p50 (ms)</th><th>Alloc/MiB</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }
+
   function renderKwikHealth(h) {
     state.health = h;
     const now = Date.now();
@@ -447,6 +513,8 @@
     state.prevTs = now;
     state.gatewayOn = Boolean(h.gateway_active);
     updateGatewayBtn();
+    if (h.reload && h.reload.last_error) showKwikReloadAlert(h.reload.last_error);
+    else if (h.reload && !h.reload.last_error) hideKwikReloadAlert();
     if (h.outbound_mode) state.mode = String(h.outbound_mode).trim();
     if (Array.isArray(h.outbound_modes) && h.outbound_modes.length) {
       state.modes = h.outbound_modes;
@@ -1506,9 +1574,31 @@
     if ($('kb-btn-reload')) $('kb-btn-reload').onclick = async () => {
       try {
         const r = await req('kwik', 'POST', '/reload', {});
+        hideKwikReloadAlert();
         toast(`Reloaded #${r?.reload_count ?? 1}`);
-      } catch (err) { toast(err?.message || String(err)); }
+      } catch (err) {
+        showKwikReloadAlert(err?.message || String(err));
+        toast(err?.message || String(err));
+      }
     };
+    if ($('kb-btn-retry-reload')) $('kb-btn-retry-reload').onclick = async () => {
+      try {
+        const r = await req('kwik', 'POST', '/reload', {});
+        hideKwikReloadAlert();
+        toast(`Reloaded #${r?.reload_count ?? 1}`);
+      } catch (err) { showKwikReloadAlert(err?.message || String(err)); }
+    };
+    if ($('kb-btn-dismiss-reload')) $('kb-btn-dismiss-reload').onclick = hideKwikReloadAlert;
+    if ($('kb-btn-run-bench')) $('kb-btn-run-bench').onclick = async () => {
+      const btn = $('kb-btn-run-bench'); btn.disabled = true;
+      try {
+        const r = await req('kwik', 'POST', '/bench', { size_mb: 4, tun_mb: 1, lat_iters: 15 });
+        renderKwikBenchHistory((r && r.history) || []);
+        toast(t('基准测试完成', 'Benchmark finished'));
+      } catch (err) { toast(err?.message || String(err)); }
+      finally { btn.disabled = false; }
+    };
+    if ($('kb-btn-ref-bench')) $('kb-btn-ref-bench').onclick = () => refreshKwikBenchHistory().catch(() => {});
 
     if ($('kb-btn-gateway')) $('kb-btn-gateway').onclick = async () => {
       const next = !state.gatewayOn;
